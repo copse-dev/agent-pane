@@ -8,7 +8,14 @@ import {
   unsandboxedHostApprovals,
   unsandboxedTerminalConfirmation,
 } from '../services/high-risk-confirmations.ts'
-import { resolveThreadTerminalExecutionContext } from '../services/thread-execution-context.ts'
+import {
+  confirmProtectedAction,
+  supportsProtectedActionConfirmation,
+} from '../windows/protected-confirmation-overlay.ts'
+import {
+  inspectThreadReadContext,
+  resolveThreadTerminalExecutionContext,
+} from '../services/thread-execution-context.ts'
 import { getProjectRoot, resolveSshHostForWorkspaceRoot } from '../services/workspace.ts'
 import { NativeTerminalIntent } from '../services/native-terminal-intent.ts'
 import { z } from 'zod'
@@ -141,25 +148,61 @@ export function initTerminal(win: BrowserWindow): () => void {
       // explicit local-home console, or any ask carrying a gate warning (such
       // as a sandbox that failed to start), is asked for each launch and never
       // answered from an earlier yes.
-      const confirmFullAccountAccess = (root: string, warning?: string): Promise<boolean> => {
-        const ask = (): Promise<boolean> =>
-          confirmHighRiskAction(
-            event.sender,
-            unsandboxedTerminalConfirmation(root, {
-              warning,
-              remembered: explicitLocalRoot === null && !warning,
-            }),
-          )
-        return explicitLocalRoot !== null || warning
-          ? ask()
-          : unsandboxedHostApprovals.confirm('terminal', root, ask)
-      }
-      const { execution, confined } = await authorizeTerminalOpening(
+      const askFullAccountAccess = (root: string, warning?: string): Promise<boolean> =>
+        confirmHighRiskAction(
+          event.sender,
+          unsandboxedTerminalConfirmation(root, {
+            warning,
+            remembered: explicitLocalRoot === null && !warning,
+          }),
+        )
+      const confirmFullAccountAccess = (root: string, warning?: string): Promise<boolean> =>
+        explicitLocalRoot !== null || warning
+          ? askFullAccountAccess(root, warning)
+          : unsandboxedHostApprovals.confirm('terminal', root, () =>
+              askFullAccountAccess(root, warning),
+            )
+      const fullAccountAccessDetails = (
+        root: string,
+        warning?: string,
+      ): { title: string; detail: string; approveLabel: string } => ({
+        title: 'Open an unsandboxed terminal?',
+        detail: warning
+          ? `Open a terminal in ${JSON.stringify(root)}? ${warning}`
+          : `Open a terminal in ${JSON.stringify(root)}? Commands in this terminal run with your account’s filesystem and network access outside the project sandbox.`,
+        approveLabel: 'Open terminal',
+      })
+      const { execution, confined, revalidateProjectConsent } = await authorizeTerminalOpening(
         { projectRoot, explicitLocalRoot },
         {
           checkGate: ensureTerminalPermitted,
           confirmFullAccountAccess,
+          // Main's protected Copse view where it exists; otherwise Copse's own
+          // window. Either way this is asked for each launch, never remembered.
+          confirmUnconfinedProject: (root, warning) =>
+            supportsProtectedActionConfirmation()
+              ? confirmProtectedAction(event.sender, fullAccountAccessDetails(root, warning))
+              : confirmHighRiskAction(
+                  event.sender,
+                  unsandboxedTerminalConfirmation(root, { warning, remembered: false }),
+                ),
           resolveExecution: () => resolveTerminalRoot(meta),
+          ...(meta.executionTarget !== 'local' &&
+          projectRoot &&
+          !resolveSshHostForWorkspaceRoot(projectRoot)
+            ? {
+                inspectLocalProjectExecution: async (): Promise<Awaited<
+                  ReturnType<typeof resolveTerminalRoot>
+                > | null> =>
+                  meta.threadId
+                    ? await inspectThreadReadContext(meta.projectId, meta.threadId)
+                    : { root: projectRoot, checkoutMode: 'shared' as const },
+                isLocalProjectExecution: (execution: { root: string }): boolean =>
+                  getProjectRoot(meta.projectId) === projectRoot &&
+                  !resolveSshHostForWorkspaceRoot(projectRoot) &&
+                  !spawnRunsOnSshTarget(execution.root),
+              }
+            : {}),
           isConfined: (execution): boolean => {
             // Renderer controls are not a trusted witness to a human gesture. A
             // regular local pane gets a confined project shell; full account access
@@ -197,6 +240,11 @@ export function initTerminal(win: BrowserWindow): () => void {
         // Every other terminal op is already keyed on `event.sender.id`; only the
         // output target was not, so a pane pop-out's shell wrote to the main window
         // — which had no tab for that session and dropped it (#1705).
+        // Recheck inside the thread fence, immediately before routing the PTY.
+        if (revalidateProjectConsent) {
+          await revalidateProjectConsent()
+          if (event.sender.isDestroyed()) throw new Error('The terminal window closed')
+        }
         trackOwnerTeardown(event.sender)
         const sessionId = await createTerminalSession(
           event.sender,

@@ -228,10 +228,15 @@ const metafiles: esbuild.Metafile[] = []
 async function bundle(options: esbuild.BuildOptions): Promise<void> {
   const { metafile } = await esbuild.build({ ...options, metafile: true })
   metafiles.push(metafile)
+  if (isRelease) {
+    for (const [path, output] of Object.entries(metafile.outputs)) {
+      console.log(`[bundle-size] ${path}: ${String(output.bytes)} bytes`)
+    }
+  }
 }
 
 if (!isDemo) {
-  await buildMobileAssets()
+  await buildMobileAssets('dist/mobile', { release: isRelease })
   const bundledCursorSkills = await assertBundledCursorSkillsSnapshot()
   console.log(
     `[build] bundled Cursor skills verified @ ${bundledCursorSkills.commit.slice(0, 12)} ` +

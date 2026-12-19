@@ -136,8 +136,9 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     filenames: ['scroll-to-bottom-dark.png', 'scroll-to-bottom-light.png'],
   },
   'tests/e2e/settings-acp-agents-list.e2e.ts': {
-    sourceSha256: 'fa0f3bf081ce67f79504e92b6fda07364508dbdcd444028f517e839462a3489e',
+    sourceSha256: '9b41be6b747f2b188cc411d87c42f8bdccd8c214ab97ca269fef9f7faab1db21',
     filenames: [
+      'settings-acp-agents-list-codex-check-failed.png',
       'settings-acp-agents-list-codex-ready.png',
       'settings-acp-agents-list-page-2.png',
       'settings-acp-agents-list.png',
@@ -210,7 +211,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     filenames: ['sidebar-unopened-activity-1600.png', 'sidebar-unopened-activity-800.png'],
   },
   'tests/e2e/terminal-display.e2e.ts': {
-    sourceSha256: 'fc84593f0beb78a50d18b41d739149af0fae651d2a236b5fa821a5a131ebdde4',
+    sourceSha256: '02f331ea4b8043dcb4decee56a40f78a1eed1d38bea6460dc2edb060c5775500',
     filenames: ['terminal-copse-strong-dark.png', 'terminal-copse-strong-light.png'],
   },
   'tests/e2e/thread-explainer-drawing.e2e.ts': {

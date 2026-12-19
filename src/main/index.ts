@@ -162,6 +162,7 @@ import {
   setCloseConfirmStoppingThreads,
   initCloseConfirm,
 } from './services/close-confirm.ts'
+import { beforeQuitStep, QUIT_CLEANUP_DEADLINE_MS } from './services/quit-cleanup.ts'
 import {
   CLIENT_ONLY_THREAD_PROMPT_REFUSAL,
   clientOnlyMode,
@@ -212,7 +213,11 @@ import { initSshAskpassServer } from './services/ssh-workspace/askpass.ts'
 import { onPersistentStoreWrite } from '@copse/store-kit/persistent-store.ts'
 import { initSshWorkspaceIpc } from './services/ssh-workspace/ssh-workspace-ipc.ts'
 import { initCopseMachinesIpc, noticeCopseMachinesOnQuit } from './ipc/copse-machines-handlers.ts'
-import { sshThreadHandOffDependencies } from './services/ssh-worker/thread-hand-off-host.ts'
+import {
+  restoreOrphanedParks,
+  sshThreadHandOffDependencies,
+  unparkPlacement,
+} from './services/ssh-worker/thread-hand-off-host.ts'
 import {
   bringThreadsBackFrom,
   onThreadHandsChanged,
@@ -249,6 +254,7 @@ import {
   onThreadHandOffNotice,
   recordThreadHandOffNotice,
   setPlacedThreadsRelease,
+  threadPlacementOf,
   sshTurnPlaceOf,
 } from './services/ssh-worker/thread-placements.ts'
 import { onMachineHistoryStripped } from './services/ssh-worker/machine-history.ts'
@@ -403,6 +409,11 @@ import {
 } from './services/exec/background-process.ts'
 import { recoverIsolatedDesktops } from './services/isolated-desktop/desktop-recovery.ts'
 import { stopAllIsolatedDesktops } from './services/isolated-desktop/desktop-service.ts'
+import {
+  setTurnHostCodeCells,
+  stopAllCodeCellContainers,
+  syncCodeCellPool,
+} from './services/code-mode/code-mode-service.ts'
 import {
   BACKGROUND_PROCESS_HANDLER,
   cancelAllSupervisedBackgroundProcesses,
@@ -1508,15 +1519,21 @@ app
         foreignTurns.isFollowing(threadId) ||
         sshTurnHosts?.runningThreadIds().includes(threadId) === true ||
         hasBackgroundCompletionWake({ projectId, threadId }),
+      unpark: unparkPlacement,
     })
     // A machine going away brings its threads back first, while it can.
     setPlacedThreadsRelease(async (hostId, options) => {
       const deps = threadHandOff()
       return deps === null ? [] : bringThreadsBackFrom(deps, hostId, options)
-    })
-    // What happened to a thread while nobody watched shows natively too; the
-    // window shows it once it looks.
+    }, unparkPlacement)
+    // What happened to a thread while nobody watched shows natively, and the
+    // window shows it once it looks. A window in front shows it only as its
+    // toast, once: it is told to look now.
     onThreadHandOffNotice((notice) => {
+      if (!win.isDestroyed() && win.isFocused()) {
+        win.webContents.send('copse-machines:threads-changed')
+        return
+      }
       if (!Notification.isSupported()) return
       new Notification({ title: 'Copse machine', body: notice.text, silent: true }).show()
     })
@@ -1524,6 +1541,13 @@ app
     // main's own (at launch, the sweep) as much as its.
     onThreadHandsChanged(() => {
       if (!win.isDestroyed()) win.webContents.send('copse-machines:threads-changed')
+    })
+    // A move out that stopped after parking a worktree's changes takes them
+    // back. Only the parks a move noted are looked at.
+    void restoreOrphanedParks(storageGet('projects'), (line) => {
+      console.warn(line)
+    }).catch((error: unknown) => {
+      console.warn('[hand-off] could not look for parked changes:', error)
     })
     // A move back a crash cut short runs again from the start.
     const resumedHandOff = threadHandOff()
@@ -1649,6 +1673,12 @@ app
         forgetAgentHistory: (projectId, threadId) => {
           agentDispatcher.forgetHistory(projectId, threadId)
           // A deleted thread no longer takes its project's place on a machine.
+          // What it parked here stays under its ref, which the log names.
+          const parked = threadPlacementOf(projectId, threadId)?.checkout
+          if (typeof parked?.parked === 'string')
+            console.warn(
+              `[hand-off] deleted thread ${threadId} was on a machine; its uncommitted changes from before the move stay under refs/copse/parked/${threadId} in ${parked.workspace}`,
+            )
           void forgetThreadPlacement(projectId, threadId).catch((error: unknown) => {
             console.warn('[hand-off] could not forget a deleted thread on its machine:', error)
           })
@@ -1753,6 +1783,14 @@ app
       return (await hostLink.process('logs', processId, owner))?.logs ?? null
     })
     disposeContainerRunSupervisor = getContainerRunService().installSupervisor(taskSupervisor)
+    // A turn the host runs keeps its code cells in the host's own pool, which
+    // archive, delete and turning code mode off reach over the line.
+    setTurnHostCodeCells(attachedHostLink)
+    // Code mode keeps one spare container warm while its setting is on. In the
+    // background: a missing engine or a first image build must not hold start-up.
+    void syncCodeCellPool().catch((error: unknown) => {
+      console.error('[code-mode] Could not prepare a spare container:', error)
+    })
     disposeDarkFactorySensor = installDarkFactorySensor(taskSupervisor)
     disposeTaskSupervisorEvents = taskSupervisor.subscribe((task) => {
       if (isHostTask(task)) attachedHostLink()?.taskChanged(task)
@@ -3175,23 +3213,7 @@ app
 let quitCleanupStarted = false
 let quitCleanupFinished = false
 
-/**
- * Ceiling on quit cleanup, past which the app exits hard.
- *
- * Deliberately generous, because the hard exit is not free: `cleanupBeforeQuit`
- * awaits `drainWriteQueue` partway through, so exiting early can drop writes a
- * thread has not yet persisted. The steps that can realistically hang are the
- * ones that talk to other processes (ACP sessions, the task supervisor, the VNC
- * and preview servers, then MCP/sandbox/gortex), and 30s is well past their
- * honest worst case while still being an amount of time a person will wait.
- *
- * The trade this makes: data loss becomes possible in a case where it was not
- * before, in exchange for a wedged process becoming impossible. That is the
- * right way round — the old behaviour hung forever holding the same unwritten
- * data, and did so silently.
- */
-const QUIT_CLEANUP_DEADLINE_MS = 30_000
-/** How long a quit waits for stopped host turns to end, within the deadline above. */
+/** How long a quit waits for stopped host turns to end, within `QUIT_CLEANUP_DEADLINE_MS`. */
 const HOST_TURN_QUIT_DRAIN_MS = 10_000
 let disposeTerminal: (() => void) | undefined
 let disposeVnc: (() => Promise<void>) | undefined
@@ -3287,6 +3309,16 @@ async function cleanupBeforeQuit(): Promise<void> {
   await stopAllIsolatedDesktops().catch((error: unknown) => {
     console.error('[isolated-desktop] Shutdown VM cleanup failed:', error)
   })
+  // Bounded: container removal goes through the engine CLI, and the quit
+  // deadline must leave time for the steps below (persisted writes among them).
+  // A container left behind exits once its link closes with this process,
+  // unless a cell that escaped `vm` holds its runner (`code-cell-worker.ts`).
+  await Promise.race([
+    stopAllCodeCellContainers().catch((error: unknown) => {
+      console.error('[code-mode] Shutdown container cleanup failed:', error)
+    }),
+    new Promise<void>((resolve) => setTimeout(resolve, 5_000).unref()),
+  ])
   stopEventLoopWatchdog()
   perfMark('main:quit')
   perfDumpCounters('quit')
@@ -3362,7 +3394,15 @@ async function cleanupBeforeQuit(): Promise<void> {
 }
 
 app.on('before-quit', (event) => {
-  if (quitCleanupFinished) return
+  const step = beforeQuitStep({ started: quitCleanupStarted, finished: quitCleanupFinished })
+  if (step === 'let-through') return
+  // A second quit during the cleanup (a signal, or the desktop shell going)
+  // waits for it. Recomputing below would turn a quit the user chose into an
+  // unattended one under a cleanup that reads those flags later.
+  if (step === 'hold') {
+    event.preventDefault()
+    return
+  }
   // Ask before anything below runs: the cleanup this handler starts is what
   // kills the in-flight turns the user is being warned about, so a prompt after
   // it would come too late to save them. Re-issues the quit once confirmed.
@@ -3383,7 +3423,6 @@ app.on('before-quit', (event) => {
   // closes it — left open it would keep the app alive past the last quit.
   closeVideoDecoder()
   event.preventDefault()
-  if (quitCleanupStarted) return
   quitCleanupStarted = true
   // Asks Docker whether a machine still runs, so it waits (a few seconds at most) with the cleanup.
   const machineNotice = quitAttended

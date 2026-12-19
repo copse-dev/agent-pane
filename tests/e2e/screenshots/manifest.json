@@ -541,6 +541,10 @@
       "sha256": "96ea0e750ecc130db3e6a2c07443291c1fdae208414beace8c91bffa557b4d92",
       "bytes": 360251
     },
+    "annotation-toolstrip-compact-fit.png": {
+      "sha256": "1908ebfaec9dde28d29ff0469eec90d49f73aa9f6b7ea4144d81aed7df89295e",
+      "bytes": 5054
+    },
     "annotation-toolstrip-ink-menu.png": {
       "sha256": "a9dc6ac4bbe588ec7bee194647c6c50b1f1d0460028b1db53c1de8e9303f8e1c",
       "bytes": 40827
@@ -1058,8 +1062,8 @@
       "bytes": 332910
     },
     "balanced-acp-default-menu.png": {
-      "sha256": "74de805bf9ca78628a7a2d221b395bd5f13346d1ed3d74ec7015ea3366fb613f",
-      "bytes": 70571
+      "sha256": "b869349d75c5598dbbb4f0215045060d22b5ba4d3223d22b3ea956b9e8d0576a",
+      "bytes": 70250
     },
     "balanced-model-label.png": {
       "sha256": "97115a77582ef104dd83a9d3400b377f66fccddfaa994cf1d8566fa5f9dc7886",
@@ -1136,6 +1140,14 @@
     "browser-canvas-annotation-after-send.png": {
       "sha256": "5737ad4aaa2d2e2cb026b4eb2659f614da06c7e92f29fd4185ced6b4c6f7a95e",
       "bytes": 975187
+    },
+    "browser-canvas-annotation-resized-expanded.png": {
+      "sha256": "fd10e2b81316741d3e7f87b2ae1dd94da8a642e2cbbb4f5cb50d0f80d8314585",
+      "bytes": 35627
+    },
+    "browser-canvas-annotation-resized-narrow.png": {
+      "sha256": "3d1d74e0d7550ace0ca9dbe68188458fc31ddaa65d12bf582a766573729435ea",
+      "bytes": 30085
     },
     "browser-canvas-annotation-scrolled.png": {
       "sha256": "66327a303f695ce991c677da52dc2649c0e32f603ed85ecdd6a4135eb56f9570",
@@ -1930,12 +1942,12 @@
       "bytes": 29689
     },
     "demo-agent-verification-failed.png": {
-      "sha256": "e64953054e6ad4c7c9cf0a5fb96475809fd5c95ddd78b811b7df36b6e949aa40",
-      "bytes": 15731
+      "sha256": "ab7351d42ad3eb670f46cf18a15394a6fa91e54abb5e93ebf88d30120e66da16",
+      "bytes": 15310
     },
     "demo-agent-verification-ready.png": {
-      "sha256": "b1873f86069a0c64b5ff4a85770ba5c7a2ac0051c0ad653958ffeddfd980a3bb",
-      "bytes": 8509
+      "sha256": "150ee6cec8087587462cd93db97e38e853d54bf19930e87fa8c467a8553fa631",
+      "bytes": 8383
     },
     "demo-models-agents-add.png": {
       "sha256": "a039c0175440cb4b43da4c2078d2a7e51471e2a572891ca34ca1bc1f57f0e733",
@@ -2453,6 +2465,10 @@
       "sha256": "2aa0cb2eb58d7b239dcb14028c818644264029b3eab0f55405893517134d02b9",
       "bytes": 100563
     },
+    "github-write-approval-comment-dialog.png": {
+      "sha256": "b3cb77d6c95183b15323df07c18bc582987501cec892a892291b0b9bae5c887f",
+      "bytes": 60662
+    },
     "github-write-approval-create-dialog.png": {
       "sha256": "058aebc8c770e25549f09458a52761ef3ad652d9a502cc61b45aeae2ed3a60f8",
       "bytes": 92207
@@ -2716,6 +2732,22 @@
     "markdown-ordered-list-before.png": {
       "sha256": "6bf740eef94ea25342c6eef8d01ac92beba0a6b11813094107f0b0a753728315",
       "bytes": 160044
+    },
+    "markdown-settled-code.png": {
+      "sha256": "62cafef442e1b0717011ff424cceca394b0c528044d7167db66b58a8431e7e51",
+      "bytes": 294515
+    },
+    "markdown-settled-paragraph.png": {
+      "sha256": "2a6f1c6cdc813a7e86b249f7b8fe8af629aa9db5ddfb34264d4975df91f54aa2",
+      "bytes": 252108
+    },
+    "markdown-settled-reply.png": {
+      "sha256": "fe4f8185b380ca14b5850e2ba62a5fee6afa6a600b191a152da7143362416bbe",
+      "bytes": 297765
+    },
+    "markdown-settled-table.png": {
+      "sha256": "7b7a51d876030dd63fb30f74e7faf13a1bd48afe39f649ae441a41dd7737d0dd",
+      "bytes": 302424
     },
     "markdown-sprint-retro-nbsp.png": {
       "sha256": "cbd504af4a066b924b1df685e41b75b6cdaf0eb221d0de8fee38252380d7c134",
@@ -4481,6 +4513,10 @@
       "sha256": "4b68ff49d43985800746430f6bf0c5202ffd731134e1a7f04d3f1192a83a01b2",
       "bytes": 371556
     },
+    "run-code-card.png": {
+      "sha256": "25c29b964aff3d3da314f72488a6931960e296265192273f4e53c7f09f340a4d",
+      "bytes": 195120
+    },
     "screenshot-motion-frame.png": {
       "sha256": "57cf6a15625e12c6105aaa94f80f6e7b67003353e40b5753df921947f67f4608",
       "bytes": 4566
@@ -4540,6 +4576,10 @@
     "settings-about.png": {
       "sha256": "8c64f12f656c53a79e9265763783d7079c40f9fe9dcd0995de421b5fece760a8",
       "bytes": 251927
+    },
+    "settings-acp-agents-list-codex-check-failed.png": {
+      "sha256": "a5d34f9d8995fae688d7a91e060ad0ba16d3d14c3de3b955426186cb8086a30a",
+      "bytes": 285882
     },
     "settings-acp-agents-list-codex-ready.png": {
       "sha256": "a97f23a051ed2f7ff387eeff7a54cb8e7715eb57fd7367988b7b323528cd017f",
@@ -4920,6 +4960,10 @@
     "settings-environment-setup-review.png": {
       "sha256": "982ebb395c07386c880a7ee8170447a1201b5ff5ffe7cc93909a5fa9632bea64",
       "bytes": 21450
+    },
+    "settings-experimental-code-mode.png": {
+      "sha256": "90a5907d77bd8fd202b21b763d32aa99cc17ec861147839d2be65d80a5592e08",
+      "bytes": 53616
     },
     "settings-experimental-desktop-copy.png": {
       "sha256": "516612d537685a9189144d5a159951631096602578825cbd2c9bf79617e61839",
@@ -6137,6 +6181,10 @@
       "sha256": "ace878ab617be370df8643164543dc1dbac5fa221b48147c6044e10dd3743323",
       "bytes": 41092
     },
+    "terminal-pr-link.png": {
+      "sha256": "4a51b321ca732ca83a07b69f20dc94245ea68c49345777e0709ba6df64f6cd96",
+      "bytes": 4392
+    },
     "terminal-read-coverage-approval.png": {
       "sha256": "3d5e0bc0c6147038e78da2ddc632aaf284a0d5acb729a604b68ba330813f681e",
       "bytes": 70771
@@ -6308,6 +6356,30 @@
     "thread-hydration-running-notice.png": {
       "sha256": "6ef18d273f0de95ae54203209710f85afa13372b5bf627f79d1b3dd3e421031f",
       "bytes": 109270
+    },
+    "thread-machine-placement-footer-compact.png": {
+      "sha256": "56cac57ef2465ea6c17c37d26aac652d56442ab11adc9e2fa8fa708f82b74508",
+      "bytes": 8989
+    },
+    "thread-machine-placement-footer.png": {
+      "sha256": "389909d379a8ad61e3ded69fe2f90b0f04ae6c6d8c8ec9ad839ec4640a32283c",
+      "bytes": 16080
+    },
+    "thread-machine-placement-menu-choose.png": {
+      "sha256": "a7b71e555c11a47dda0c1738c41b085574a2ec9aa75d1755807ce84adf3b3143",
+      "bytes": 30180
+    },
+    "thread-machine-placement-menu-placed.png": {
+      "sha256": "b331e8a9f21ec07e47a56decdb45344f66717644040e5c54dfe1b35529b5708c",
+      "bytes": 21564
+    },
+    "thread-machine-placement-menu-shared.png": {
+      "sha256": "dfcf08b93878da6d79e3c646f74c7d5c8839dd76a245303b93751e6896463661",
+      "bytes": 25163
+    },
+    "thread-machine-placement-sidebar.png": {
+      "sha256": "d5d2f2d38fd61db406edf2166a85fe18530d35852700fce06bff8fd391fdd411",
+      "bytes": 47009
     },
     "thread-manual-title-preserved.png": {
       "sha256": "04575c63d48f1055be113887c9d2c89a1a63c26ea07454b354c80300d541798d",

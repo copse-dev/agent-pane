@@ -5,6 +5,7 @@ import { storageGet, storageUpdate } from '../storage/storage.ts'
 import { threadDirectoryPath } from '../thread-store.ts'
 import { dropHiddenMachineHistory } from './machine-history.ts'
 import type { SeededProject } from './ssh-worker-seed.ts'
+import type { CarriedCheckout } from './thread-checkout-carry.ts'
 import { oneHandAtATime, type BroughtBack } from './thread-hand-off.ts'
 
 /**
@@ -29,11 +30,22 @@ export interface ThreadPlacement {
   root: string
   placedAt: number
   phase: ThreadPlacementPhase
+  /** The checkout that went with it (R10 step 2), to bring back by. */
+  checkout?: CarriedCheckout
 }
 
 export const THREAD_PLACEMENTS_KEY = 'threadPlacements'
 
 const id = z.string().regex(/^[\w-]{1,128}$/)
+const sha = z.string().regex(/^[a-f0-9]{40}$/)
+const checkoutSchema = z.object({
+  workspace: z.string().startsWith('/').max(4096),
+  branch: z.string().min(1).max(200),
+  base: sha,
+  snapshot: sha,
+  parked: sha.nullable(),
+  back: z.object({ notice: z.string().max(8000) }).optional(),
+})
 const placementSchema = z.object({
   projectId: id,
   threadId: id,
@@ -41,13 +53,18 @@ const placementSchema = z.object({
   root: z.string().startsWith('/').max(4096),
   placedAt: z.number().int().nonnegative(),
   phase: z.enum(['placed', 'coming-back']).default('placed'),
+  checkout: checkoutSchema.optional(),
 })
 
 function parsePlacements(value: unknown): ThreadPlacement[] {
   if (!Array.isArray(value)) return []
   return value.flatMap((entry) => {
     const parsed = placementSchema.safeParse(entry)
-    return parsed.success ? [parsed.data] : []
+    if (!parsed.success) return []
+    const { checkout, ...placement } = parsed.data
+    if (checkout === undefined) return [placement]
+    const { back, ...carried } = checkout
+    return [{ ...placement, checkout: back === undefined ? carried : { ...carried, back } }]
   })
 }
 
@@ -107,6 +124,19 @@ export function setThreadPlacementPhase(
   )
 }
 
+/** Record that a placed thread's checkout came back, and what the user was told. */
+export function setThreadPlacementCheckout(
+  projectId: string,
+  threadId: string,
+  checkout: CarriedCheckout,
+): Promise<void> {
+  return storageUpdate(THREAD_PLACEMENTS_KEY, (current) =>
+    parsePlacements(current).map((entry) =>
+      entry.projectId === projectId && entry.threadId === threadId ? { ...entry, checkout } : entry,
+    ),
+  )
+}
+
 /**
  * Forget where the thread lives. `leftOn` is the machine a let-go leaves the
  * thread's copy on, still holding what it did since its last copy back: kept
@@ -142,6 +172,61 @@ export async function forgetThreadPlacement(
     ),
   )
   if (placed) await dropHiddenMachineHistory(projectId, threadId)
+}
+
+/**
+ * Threads whose worktree changes a move is parking, or parked, before its
+ * placement was recorded (R10 step 2). A launch looks for parks a stopped
+ * move left only in the projects these name, so a launch with none runs no
+ * git. Recorded before the park, and dropped once the placement is recorded
+ * or the changes are back.
+ */
+export const THREAD_PARKS_KEY = 'threadParksInFlight'
+const MAX_PARKS = 200
+
+export interface PendingPark {
+  projectId: string
+  threadId: string
+}
+
+const pendingParkSchema = z.object({ projectId: id, threadId: id })
+
+function parseParks(value: unknown): PendingPark[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry) => {
+    const parsed = pendingParkSchema.safeParse(entry)
+    return parsed.success ? [parsed.data] : []
+  })
+}
+
+/** The parks a move may have left without a placement. */
+export function pendingParks(
+  read: () => unknown = () => storageGet(THREAD_PARKS_KEY),
+): PendingPark[] {
+  return parseParks(read())
+}
+
+/** Note a park about to start, before anything is parked. */
+export function recordPendingPark(projectId: string, threadId: string): Promise<void> {
+  return storageUpdate(THREAD_PARKS_KEY, (current) =>
+    [
+      ...parseParks(current).filter(
+        (entry) => entry.projectId !== projectId || entry.threadId !== threadId,
+      ),
+      { projectId, threadId },
+    ].slice(-MAX_PARKS),
+  )
+}
+
+/** The park is recorded with a placement, or its changes are back: nothing to look for. */
+export async function clearPendingPark(projectId: string, threadId: string): Promise<void> {
+  if (!pendingParks().some((entry) => entry.projectId === projectId && entry.threadId === threadId))
+    return
+  await storageUpdate(THREAD_PARKS_KEY, (current) =>
+    parseParks(current).filter(
+      (entry) => entry.projectId !== projectId || entry.threadId !== threadId,
+    ),
+  )
 }
 
 /** Threads a let-go left on a machine, with what the machine did since their last copy back. */
@@ -190,10 +275,18 @@ export async function forgetThreadsLeftOn(hostId: string): Promise<void> {
 type BringBackFrom = (hostId: string, options: { letGo: boolean }) => Promise<BroughtBack[]>
 
 let bringBackFrom: BringBackFrom | null = null
+let unparkLeft: ((placed: ThreadPlacement) => Promise<string | null>) | null = null
 
-/** How the app brings a machine's threads back; null while it cannot. */
-export function setPlacedThreadsRelease(release: BringBackFrom | null): void {
+/**
+ * How the app brings a machine's threads back, and takes a thread's parked
+ * changes back into its folder when it is let go of; null while it cannot.
+ */
+export function setPlacedThreadsRelease(
+  release: BringBackFrom | null,
+  unpark: ((placed: ThreadPlacement) => Promise<string | null>) | null = null,
+): void {
   bringBackFrom = release
+  unparkLeft = unpark
 }
 
 /** Something that happened to a thread that nobody was watching: kept until the window shows it. */
@@ -337,6 +430,8 @@ export async function releasePlacedThreads(
     await oneHandAtATime(left.projectId, left.threadId, async () => {
       if (threadPlacementOf(left.projectId, left.threadId)?.hostId !== hostId) return
       log(`[hand-off] let go of ${left.threadId} on ${hostId}, which is going away`)
+      // Its parked changes go back first; a second try finds none left to put back.
+      const kept = await unparkLeft?.(left).catch((error: unknown) => String(error))
       try {
         await forgetThreadPlacement(left.projectId, left.threadId)
       } catch (error) {
@@ -346,7 +441,7 @@ export async function releasePlacedThreads(
       }
       await tellOf(
         { ...left, result: { ok: false, error: '' }, letGo: true },
-        letGoNotice(hostId, undefined),
+        withNotice(letGoNotice(hostId, undefined), kept ?? undefined),
         log,
       )
     })
