@@ -287,7 +287,15 @@ describe('ci.yml workflow invariants', () => {
 
   it('keeps queue candidate jobs read-only and excludes privileged model and write jobs', () => {
     assert.match(workflow, /^permissions:\n {2}contents: read$/m)
-    for (const name of ['precheck', 'check', 'bench', 'build', 'e2e', 'review-cell']) {
+    for (const name of [
+      'precheck',
+      'check',
+      'bench',
+      'build',
+      'native-dist',
+      'e2e',
+      'review-cell',
+    ]) {
       const job = jobBlock(name)
       assert.doesNotMatch(job, /secrets\.|contents: write|statuses: write|pull-requests: write/)
       const credentials = job.match(/persist-credentials: ([^\n]+)/)?.[1]
@@ -638,6 +646,24 @@ describe('ci.yml workflow invariants', () => {
     )
   })
 
+  it('lets Electron shards start from the unchanged dist transport while browser evidence stays required', () => {
+    const native = jobBlock('native-dist')
+    const browser = jobBlock('build')
+    const normalize = (job: string): string | undefined =>
+      job.match(/^ {4}if: >-\n(?: {6}[^\n]+\n)+/m)?.[0]
+    assert.ok(normalize(native))
+    assert.equal(normalize(native), normalize(browser))
+    assert.match(native, /needs: precheck/)
+    assert.match(native, /npm run build\n/)
+    assert.match(native, /tar -cf dist.tar dist/)
+    assert.match(native, /name: dist-tar/)
+    assert.doesNotMatch(browser, /name: dist-tar/)
+    assert.doesNotMatch(native, /npm run test:demo|screenshot-r2-v1/)
+    assert.match(jobBlock('e2e'), /needs: \[native-dist, precheck\]/)
+    assert.match(jobBlock('e2e'), /name: dist-tar/)
+    assert.match(jobBlock('screenshot-artifacts'), /needs: \[precheck, build, e2e\]/)
+  })
+
   it('runs the strict streaming motion eval once after the parallel browser suite', () => {
     const build = jobBlock('build')
     const commands = [...build.matchAll(/^ {6}(?:- | {2})run: (npm run test:demo.*)$/gm)].map(
@@ -670,7 +696,7 @@ describe('ci.yml workflow invariants', () => {
     const aggregate = jobBlock('ci-passed')
     assert.match(
       aggregate,
-      /needs:\s+\[\s*verification-reuse,\s*precheck,\s*screenshot-baselines,\s*check,\s*review-cell,\s*bench,\s*build,\s*e2e,\s*screenshot-artifacts,?\s*\]/,
+      /needs:\s+\[\s*verification-reuse,\s*precheck,\s*screenshot-baselines,\s*check,\s*review-cell,\s*bench,\s*build,\s*native-dist,\s*e2e,\s*screenshot-artifacts,?\s*\]/,
       'the aggregate must wait until immutable screenshot evidence is published',
     )
   })
