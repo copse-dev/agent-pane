@@ -92220,6 +92220,9 @@ function createTranscriptReducer(store2, hooks = {}) {
             appendReasoning(store2, ensureFreshAfterTools(threadId, st), chunk.content.text);
             st.writing = false;
           } else {
+            if (chunk.messageId !== void 0 && chunk.messageId === previousId && acpOwner(st, "message", chunk.messageId) === st.msgId) {
+              st.toolSinceText = false;
+            }
             const text = appendText(threadId, st, chunk.content.text);
             if (text === null) break;
             st.writing = text.trim().length > 0;
