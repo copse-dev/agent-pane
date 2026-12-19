@@ -1,3 +1,4 @@
+import { inspectReadOnlyCiRun } from './read-only-ci-pilot.ts'
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -562,22 +563,53 @@ describe('Studio read-only Branch CI automation entry point', () => {
     const inspectionIds: number[] = []
     const emitted: Array<{ threadId: string; headlessSettled?: true }> = []
     let snapshot: BranchCiSnapshot = { headSha: SHA_A, runs: [run(1, SHA_A)] }
+    const targets = [{ slug: 'copse-dev/agent-pane', workflow: '.github/workflows/ci.yml' }]
+    let githubReads = 0
     const service = createBranchCiAutomationService({
       now: () => Date.parse('2026-12-19T00:00:00Z'),
       isPluginEnabled: () => true,
       repositoryForProject: () => Promise.resolve('github.com/copse-dev/agent-pane'),
       snapshot: () => Promise.resolve(snapshot),
-      readOnlyCiTargets: [{ slug: 'copse-dev/agent-pane', workflow: '.github/workflows/ci.yml' }],
-      inspectReadOnlyCi: (_definition, { runId }) => {
+      readOnlyCiTargets: targets,
+      inspectReadOnlyCi: (_definition, candidate) => {
+        const { runId, attempt, headSha } = candidate
         inspectionIds.push(runId)
-        return Promise.resolve(
-          runId === 4
-            ? null
-            : {
-                jobId: 81,
-                job: 'check',
-                kind: 'test-failed',
-              },
+        return inspectReadOnlyCiRun(
+          root,
+          'github.com/copse-dev/agent-pane',
+          candidate,
+          targets,
+          (args) => {
+            githubReads++
+            const jobs = args[3]?.includes('/jobs?')
+            const current = snapshot.runs.find(({ id }) => id === runId)
+            return Promise.resolve({
+              code: 0,
+              stderr: '',
+              stdout: JSON.stringify(
+                jobs
+                  ? {
+                      total_count: 1,
+                      jobs: [{ id: 81, name: 'private unit job', conclusion: current?.conclusion }],
+                    }
+                  : {
+                      id: runId,
+                      run_attempt: attempt,
+                      head_sha: headSha,
+                      head_branch: 'main',
+                      path: '.github/workflows/ci.yml',
+                      event: runId === 4 ? 'pull_request' : 'push',
+                      status: 'completed',
+                      conclusion: current?.conclusion,
+                    },
+              ),
+            })
+          },
+          {
+            fetcher: () => {
+              assert.fail('The default pilot must not contact a local model')
+            },
+          },
         )
       },
       loadProjectThreadMetas: () => Promise.resolve([...threads.values()]),
@@ -622,18 +654,26 @@ describe('Studio read-only Branch CI automation entry point', () => {
       enabled: true,
     })
     // #3 is a failed old run superseded by the latest run on the same current head.
-    // #4 is noise (the adapter does not identify a known actionable diagnostic).
+    // #4 is a PR workflow with the same branch name; the adapter refuses it.
     snapshot = { headSha: SHA_A, runs: [run(4, SHA_A), run(3, SHA_A), run(2, SHA_A)] }
     await service.poll()
     assert.deepEqual(inspectionIds, [4])
     assert.equal(threads.size, 0)
 
-    snapshot = { headSha: SHA_B, runs: [run(5, SHA_B), run(4, SHA_A)] }
+    snapshot = {
+      headSha: SHA_B,
+      runs: [
+        { ...run(6, SHA_B), name: 'Cancelled workflow', conclusion: 'cancelled' },
+        { ...run(5, SHA_B), conclusion: 'timed_out' },
+        run(4, SHA_A),
+      ],
+    }
     await service.poll()
     await supervisor.waitForIdle()
     await service.poll()
     await supervisor.waitForIdle()
     assert.deepEqual(inspectionIds, [4, 5])
+    assert.equal(githubReads, 4)
     assert.equal(threads.size, 1)
     const thread = [...threads.values()][0]
     assert.ok(thread)
@@ -653,5 +693,7 @@ describe('Studio read-only Branch CI automation entry point', () => {
     assert.equal(report.role, 'assistant')
     assert.deepEqual(report.toolCalls, [])
     assert.match(report.content, /github\.com\/copse-dev\/agent-pane\/actions\/runs\/5\/job\/81/)
+    assert.match(report.content, /GitHub marked the job as timed out/)
+    assert.doesNotMatch(report.content, /private unit job/)
   })
 })

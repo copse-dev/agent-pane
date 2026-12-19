@@ -306,7 +306,7 @@ function currentPilotFailure(
     run &&
     run.head_sha === expected.headSha &&
     run.head_branch === 'main' &&
-    run.conclusion === 'failure' &&
+    (run.conclusion === 'failure' || run.conclusion === 'timed_out') &&
     run.status === 'completed' &&
     run.run_attempt === expected.attempt &&
     !snapshot.runs.some(
@@ -2105,6 +2105,7 @@ export function getBranchCiAutomationService(): BranchCiAutomationService {
     process.env['COPSE_READ_ONLY_CI_PILOT'] === '1'
       ? readOnlyCiTargets(process.env['COPSE_READ_ONLY_CI_TARGETS'])
       : []
+  const rankWithModel = process.env['COPSE_READ_ONLY_CI_MODEL_RANKING'] === '1'
   singleton = createBranchCiAutomationService({
     now: Date.now,
     isPluginEnabled: () => getPluginService().registry.isEnabled(AUTOMATIONS_PLUGIN_ID),
@@ -2115,7 +2116,16 @@ export function getBranchCiAutomationService(): BranchCiAutomationService {
           readOnlyCiTargets: pilotTargets,
           inspectReadOnlyCi: (definition, candidate): ReturnType<typeof inspectReadOnlyCiRun> =>
             projectGithub(definition, (root) =>
-              inspectReadOnlyCiRun(root, definition.trigger.repository, candidate, pilotTargets),
+              inspectReadOnlyCiRun(
+                root,
+                definition.trigger.repository,
+                candidate,
+                pilotTargets,
+                undefined,
+                {
+                  rankWithModel,
+                },
+              ),
             ),
         }
       : {}),

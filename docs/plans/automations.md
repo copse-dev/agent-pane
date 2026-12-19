@@ -309,13 +309,8 @@ It watches only the canonical `main` branch on GitHub.com, using the existing
 Copse Event automations editor. It is not a PR watcher and does not use the
 normal agent loop.
 
-1. Run Muse Glimmer 1.5 on the same Mac as Copse:
-   `muse-inference pull glimmer_1_5`, then
-   `muse-inference serve --host 127.0.0.1 --port 18160`. Check
-   `curl --fail http://127.0.0.1:18160/v1/models` lists `glimmer_1_5`.
-   Leave this endpoint on loopback; do not expose it to your LAN. Sign in to
-   GitHub CLI with access to read Actions metadata and logs for the selected
-   repositories.
+1. Sign in to GitHub CLI with access to read Actions metadata and logs for the
+   selected repositories. No model or model server is required.
 2. Start your Copse build with the following process environment, replacing
    the example with the exact repositories and `main` push workflows you
    want it to watch. The list can contain up to four repositories and one
@@ -335,9 +330,7 @@ normal agent loop.
    **Event automations** and save a disabled **When CI fails on a branch**
    automation. Choose branch `main`, leave the pull request field empty, and
    put exactly `@copse/read-only-ci-v1` in the prompt. Name it **Studio CI
-   assistant**. Select the local model in the model control for clarity;
-   the pilot itself only uses the fixed loopback endpoint and does not use a
-   cloud provider or fallback.
+   assistant**. The normal model control does not affect this report.
 4. Use **Test match** to verify the GitHub branch connection without firing a
    turn. Review the selected scope, then enable the automation when ready.
    Existing completed runs are baselined; a new actionable failure appears as
@@ -347,15 +340,22 @@ normal agent loop.
    Copse to stop it.
 
 The pilot checks the current GitHub commit and latest completed workflow
-attempt before surfacing a report. It recognizes a small set of dependency,
-formatting, compiler and test failure signatures. Cancelled, superseded, and
-unrecognized jobs do not create reports. It reads only pinned failed job logs;
-raw data and credentials stay outside the model request and transcript. The
-model selects one predefined diagnostic by index and cannot provide a command,
-URL, raw rationale or tool call. Missing or invalid local responses fail
-closed; the existing automation problem display shows the failure. No
-unattended permission, repository writes, checkout, shell command execution by
-the model, or third-party delivery is added.
+attempt before surfacing a report. It recognizes dependency, formatting, compiler
+and test failures and uses a generic report when no supported diagnosis is
+available. It calls a job timed out only when GitHub’s structured job status
+says so. Cancelled and superseded runs do not create reports. It reads only
+bounded logs for known failed jobs; raw logs, unknown job names and credentials
+stay outside the transcript and any model request. No unattended permission,
+repository writes, checkout, shell command execution by the model, or third-party
+delivery is added.
+
+Optional: set `COPSE_READ_ONLY_CI_MODEL_RANKING=1` before launching Copse to try
+Muse Glimmer 1.5 as a tie-breaker when multiple known log diagnoses are present.
+Run `muse-inference pull glimmer_1_5`, then
+`muse-inference serve --host 127.0.0.1 --port 18160`. Keep the endpoint on
+loopback, not the LAN. The model can only choose a predefined diagnostic by
+index. If the model is unavailable or its answer fails validation, Copse uses
+the deterministic report; it does not retry the GitHub reads to wait for a model.
 
 Local validation can exercise the Branch CI polling path with
 `pnpm test -- branch-ci-automation-service read-only-ci-pilot` without GitHub

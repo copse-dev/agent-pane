@@ -99,8 +99,23 @@ const knownJobs = [
   'e2e',
 ] as const
 
-const kinds = ['dependency-timeout', 'test-failed', 'format-failed', 'compile-failed'] as const
+const kinds = [
+  'job-timeout',
+  'dependency-timeout',
+  'test-failed',
+  'format-failed',
+  'compile-failed',
+  'job-failed',
+] as const
 const guidance = {
+  'job-timeout': {
+    cause: 'GitHub marked the job as timed out.',
+    next: 'Open the job and check its duration and the last completed step before retrying.',
+  },
+  'job-failed': {
+    cause: 'GitHub marked the job as failed. No supported diagnostic was identified.',
+    next: 'Open the job and inspect the first failed step.',
+  },
   'dependency-timeout': {
     cause: 'The job logged a dependency download or connection timeout.',
     next: 'Check the pinned dependency is reachable, then retry only the failed job on the same commit.',
@@ -120,9 +135,13 @@ const guidance = {
 } satisfies Record<(typeof kinds)[number], { cause: string; next: string }>
 
 const diagnosisSchema = z
-  .object({ jobId: id, job: z.enum(knownJobs), kind: z.enum(kinds) })
+  .object({ jobId: id, job: z.enum([...knownJobs, 'CI job']), kind: z.enum(kinds) })
   .strict()
 type Diagnosis = z.infer<typeof diagnosisSchema>
+type InspectionOptions = {
+  readonly rankWithModel?: boolean
+  readonly fetcher?: typeof directFetch
+}
 const requestSchema = z.object({ runId: id, attempt: id, headSha: sha })
 type Request = z.infer<typeof requestSchema>
 const modelResponseSchema = z.object({
@@ -220,7 +239,7 @@ export async function inspectReadOnlyCiRun(
   request: Request,
   targets: ReadOnlyCiTargets,
   gh: typeof runGh = runGh,
-  fetcher: typeof directFetch = directFetch,
+  options: InspectionOptions = {},
 ): Promise<Diagnosis | null> {
   const config = repositoryConfig(repository, targets)
   const checked = requestSchema.safeParse(request)
@@ -254,7 +273,7 @@ export async function inspectReadOnlyCiRun(
       run.event === 'push' &&
       run.path === config.workflow &&
       run.status === 'completed' &&
-      run.conclusion === 'failure'
+      (run.conclusion === 'failure' || run.conclusion === 'timed_out')
     )
   }
   if (!(await current())) return null
@@ -269,13 +288,19 @@ export async function inspectReadOnlyCiRun(
     throw new Error('GitHub returned incomplete CI job metadata')
   const choices: Diagnosis[] = []
   let logsRead = 0
-  for (const job of jobs.jobs) {
-    if (job.conclusion !== 'failure') continue
+  let fallback: Diagnosis | undefined
+  for (const job of [...jobs.jobs].sort((a, b) => a.id - b.id)) {
+    if (job.conclusion !== 'failure' && job.conclusion !== 'timed_out') continue
     const name = knownJobs.find(
       (known) => known === job.name || (known === 'e2e' && /^e2e \([1-9][0-9]?\)$/.test(job.name)),
     )
-    if (!name) continue
-    if (logsRead >= 5) break
+    const label = name ?? 'CI job'
+    if (job.conclusion === 'timed_out') {
+      choices.push({ jobId: job.id, job: label, kind: 'job-timeout' })
+      continue
+    }
+    fallback ??= { jobId: job.id, job: label, kind: 'job-failed' }
+    if (!name || logsRead >= 5 || choices.length >= 3) continue
     logsRead++
     const log = await gh(
       [
@@ -291,15 +316,24 @@ export async function inspectReadOnlyCiRun(
       ],
       { cwd: root, timeout_ms: 15_000, stdoutMaxBytes: 96_000 },
     )
-    if (log.code !== 0) throw new Error('Read-only GitHub CI log unavailable')
-    const kind = classify(log.stdout)
+    const kind = log.code === 0 ? classify(log.stdout) : null
     if (kind) choices.push({ jobId: job.id, job: name, kind })
-    if (choices.length >= 3) break
   }
-  if (choices.length === 0) return null
-  const index = await modelChoice(choices, fetcher)
-  if (index === null || !(await current())) return null
-  return choices[index] ?? null
+  // Rank verified structured timeouts first. Explicitly opt in to a model only for
+  // genuinely ambiguous log diagnoses. An unavailable model cannot suppress the report.
+  const firstTimeout = choices.find(({ kind }) => kind === 'job-timeout')
+  const logChoices = choices.filter(({ kind }) => kind !== 'job-timeout')
+  let selected =
+    firstTimeout ??
+    logChoices.find(({ kind }) => kind === 'dependency-timeout') ??
+    logChoices[0] ??
+    fallback
+  if (!firstTimeout && options.rankWithModel === true && logChoices.length > 1) {
+    const index = await modelChoice(logChoices, options.fetcher ?? directFetch).catch(() => null)
+    if (index !== null) selected = logChoices[index] ?? selected
+  }
+  if (!selected || !(await current())) return null
+  return selected
 }
 
 export function readOnlyCiReport(
