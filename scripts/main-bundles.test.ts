@@ -4,6 +4,15 @@ import { STANDALONE_MAIN_BUNDLES } from './main-bundles.mts'
 import { MAIN_EXTERNALS, MAIN_LOG_OVERRIDE } from './main-externals.mts'
 
 describe('main bundle config (#2432)', () => {
+  it('compresses only worker payloads that are deployed before execution', () => {
+    assert.deepEqual(
+      STANDALONE_MAIN_BUNDLES.filter((bundle) => bundle.compressReleasePayload)
+        .map((bundle) => bundle.outfile)
+        .sort(),
+      ['dist/main/ssh-worker.cjs', 'dist/main/thread-container-worker.cjs'],
+    )
+  })
+
   it('elevates require-resolve-not-external to a build error by default', () => {
     assert.equal(MAIN_LOG_OVERRIDE['require-resolve-not-external'], 'error')
   })
