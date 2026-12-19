@@ -239,9 +239,13 @@ describe('demo preview push eligibility', () => {
         writeFileSync(join(root, 'dist/demo/mermaid-frame.js'), '/* Mermaid JS */')
         const sharedAssetScript = 'scripts/share-demo-assets.mts'
         copyFileSync(sharedAssetScript, join(root, sharedAssetScript))
-        execFileSync(process.execPath, [sharedAssetScript, 'prepare', 'dist/demo', 'dist/demo-shared-assets'], {
-          cwd: root,
-        })
+        execFileSync(
+          process.execPath,
+          [sharedAssetScript, 'prepare', 'dist/demo', 'dist/demo-shared-assets'],
+          {
+            cwd: root,
+          },
+        )
         writeFileSync(join(root, 'site/index.html'), '<a href="demo/main/">demo</a>')
         writeFileSync(join(root, 'scripts/mark-noindex.mts'), '')
         writeFileSync(output, '')
@@ -337,7 +341,10 @@ exec /usr/bin/sed "$@"
               new RegExp(String.raw`content="\.\./(vendor/demo-assets/${kind}/[a-f0-9]{64}/)"`),
             )?.[1]
             assert.ok(assetDir)
-            assert.equal(git(root, '--git-dir', remote, 'show', `${tip}:${assetDir}${name}`), contents)
+            assert.equal(
+              git(root, '--git-dir', remote, 'show', `${tip}:${assetDir}${name}`),
+              contents,
+            )
           }
           assert.equal(readFileSync(output, 'utf8').trim(), 'published=true')
         } else {
