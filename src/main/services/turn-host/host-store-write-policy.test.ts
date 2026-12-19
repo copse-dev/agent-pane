@@ -237,3 +237,43 @@ describe("a host's schedule run records", () => {
     assert.equal(runs(schedule, { ...schedule, permissions: [] }), true)
   })
 })
+
+describe("a host's probe of an ACP agent", () => {
+  const option = (category: string): Record<string, unknown> => ({
+    configId: 'mode',
+    name: 'Mode',
+    category,
+    currentValue: 'default',
+    choices: [],
+  })
+  const agent = { id: 'a', title: 'A', command: 'a', availableConfigOptions: [option('mode')] }
+  const write = (category: string, extra: object[] = []): boolean =>
+    refusesHostChange(
+      'settings',
+      {
+        key: 'registeredAcpAgents',
+        value: [{ ...agent, availableConfigOptions: [option(category), ...extra] }],
+      },
+      [agent],
+    )
+
+  it('may refresh and add options but not relabel a stored one', () => {
+    assert.equal(write('mode'), false)
+    assert.equal(write('mode', [{ ...option('model'), configId: 'model' }]), false)
+    assert.equal(write('model'), true)
+  })
+
+  it('may not drop an option that is asked about, only an effort one', () => {
+    const drop = (category: string): boolean => {
+      const stored = { ...agent, availableConfigOptions: [option(category)] }
+      return refusesHostChange(
+        'settings',
+        { key: 'registeredAcpAgents', value: [{ ...agent, availableConfigOptions: [] }] },
+        [stored],
+      )
+    }
+    assert.equal(drop('mode'), true)
+    assert.equal(drop('other'), true)
+    assert.equal(drop('thought_level'), false)
+  })
+})
