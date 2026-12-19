@@ -2733,6 +2733,22 @@
       "sha256": "6bf740eef94ea25342c6eef8d01ac92beba0a6b11813094107f0b0a753728315",
       "bytes": 160044
     },
+    "markdown-settled-code.png": {
+      "sha256": "62cafef442e1b0717011ff424cceca394b0c528044d7167db66b58a8431e7e51",
+      "bytes": 294515
+    },
+    "markdown-settled-paragraph.png": {
+      "sha256": "2a6f1c6cdc813a7e86b249f7b8fe8af629aa9db5ddfb34264d4975df91f54aa2",
+      "bytes": 252108
+    },
+    "markdown-settled-reply.png": {
+      "sha256": "fe4f8185b380ca14b5850e2ba62a5fee6afa6a600b191a152da7143362416bbe",
+      "bytes": 297765
+    },
+    "markdown-settled-table.png": {
+      "sha256": "7b7a51d876030dd63fb30f74e7faf13a1bd48afe39f649ae441a41dd7737d0dd",
+      "bytes": 302424
+    },
     "markdown-sprint-retro-nbsp.png": {
       "sha256": "cbd504af4a066b924b1df685e41b75b6cdaf0eb221d0de8fee38252380d7c134",
       "bytes": 378549
@@ -4497,6 +4513,10 @@
       "sha256": "4b68ff49d43985800746430f6bf0c5202ffd731134e1a7f04d3f1192a83a01b2",
       "bytes": 371556
     },
+    "run-code-card.png": {
+      "sha256": "25c29b964aff3d3da314f72488a6931960e296265192273f4e53c7f09f340a4d",
+      "bytes": 195120
+    },
     "screenshot-motion-frame.png": {
       "sha256": "57cf6a15625e12c6105aaa94f80f6e7b67003353e40b5753df921947f67f4608",
       "bytes": 4566
@@ -4940,6 +4960,10 @@
     "settings-environment-setup-review.png": {
       "sha256": "982ebb395c07386c880a7ee8170447a1201b5ff5ffe7cc93909a5fa9632bea64",
       "bytes": 21450
+    },
+    "settings-experimental-code-mode.png": {
+      "sha256": "90a5907d77bd8fd202b21b763d32aa99cc17ec861147839d2be65d80a5592e08",
+      "bytes": 53616
     },
     "settings-experimental-desktop-copy.png": {
       "sha256": "516612d537685a9189144d5a159951631096602578825cbd2c9bf79617e61839",
@@ -6156,6 +6180,10 @@
     "terminal-popout-output.png": {
       "sha256": "ace878ab617be370df8643164543dc1dbac5fa221b48147c6044e10dd3743323",
       "bytes": 41092
+    },
+    "terminal-pr-link.png": {
+      "sha256": "4a51b321ca732ca83a07b69f20dc94245ea68c49345777e0709ba6df64f6cd96",
+      "bytes": 4392
     },
     "terminal-read-coverage-approval.png": {
       "sha256": "3d5e0bc0c6147038e78da2ddc632aaf284a0d5acb729a604b68ba330813f681e",
