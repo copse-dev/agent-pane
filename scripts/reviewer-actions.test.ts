@@ -1071,9 +1071,15 @@ printf '%s\\n' '${command}' >> "$PREPARE_CALLS"
             {
               steps: {
                 prepare: { outputs: { ready } },
+                review: { outcome: 'success' },
                 'summary-identity': { outputs: { ready: 'true' } },
               },
-              inputs: { 'app-id': 'app', 'app-private-key': 'key', 'post-summary': 'true' },
+              inputs: {
+                preparation: 'copse-pnpm',
+                'app-id': 'app',
+                'app-private-key': 'key',
+                'post-summary': 'true',
+              },
               always: () => true,
               cancelled: () => false,
             },

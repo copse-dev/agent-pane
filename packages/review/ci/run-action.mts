@@ -21,6 +21,7 @@ process.exitCode = await main(process.argv.slice(2), {
     process.stderr.write(text)
   },
   signal: controller.signal,
+  ...(process.env['COPSE_REVIEW_PREPARATION'] === 'copse-pnpm' ? { minUxSteps: 24 } : {}),
   fetch: actionPublishingFetch(request, process.env['COPSE_REVIEW_READ_TOKEN'] ?? ''),
   ...(summaryOutput
     ? {

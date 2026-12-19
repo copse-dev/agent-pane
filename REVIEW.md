@@ -25,12 +25,18 @@ persisted data and turns that never end.
   runs untrusted code with write permissions.
 - **Renderer:** a visible regression (clipped, overlapping, missing or unreadable) in a state
   users reach. A user-visible change with no focused visual eval breaks an `AGENTS.md` rule.
+- **Interaction design:** Review the real before/after happy path. Repeated confirmation of routine
+  actions, re-reading already entered data, scrolling to find primary actions, and material departures
+  from [established UI patterns](docs/ui-taste.md) are regressions when they impose an avoidable
+  user cost. For a new modal, check why blocking the underlying flow is necessary, realistic long
+  content at a short viewport, and how the primary and cancel actions are presented. Keep consent
+  and security boundaries intact; a green happy-path test is not evidence that the flow is usable.
 - **Test-only product API:** an option, field or flag that only tests write. See
   [`docs/testing-strategy.md`](docs/testing-strategy.md#tests-must-not-create-product-api).
 
 ## What is not a finding
 
-- Style, formatting, naming or wording. The linter and formatter own those.
+- Subjective taste, formatting, naming or wording. The linter and formatter own those.
 - Anything `pnpm run typecheck` or `pnpm run lint` already reports.
 - A missing test, unless the change breaks behaviour that no test would catch.
 - An issue the change did not introduce. If it is serious, say plainly that it predates the

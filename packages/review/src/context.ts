@@ -18,6 +18,8 @@ import {
 } from './checkouts.ts'
 import { renderPullRequestConversation, type PullRequestConversation } from './pr-conversation.ts'
 
+import { uxDiffPriority, uxReviewSignals, type UxReviewSignal } from './ux-review-signals.ts'
+
 export type FileDiffStatus = 'added' | 'modified' | 'deleted' | 'renamed' | 'binary'
 
 export interface FileDiff {
@@ -56,6 +58,7 @@ export interface ReviewContext {
   readonly instructions: readonly RepositoryInstructions[]
   readonly testMap: readonly TestMapEntry[]
   readonly budgetChars: number
+  readonly uxSignals?: readonly UxReviewSignal[]
   /** Characters of diff text actually handed to the reviewer. */
   readonly usedChars: number
   /** The pull request's description, discussion and images, when one was read. */
@@ -198,7 +201,11 @@ function cutAtLine(text: string, max: number): string {
  * keeps a share proportional to its size, never less than {@link MIN_FILE_CHARS},
  * and is cut at a line boundary. Pure.
  */
-export function budgetFileDiffs(raw: readonly RawFileDiff[], budgetChars: number): FileDiff[] {
+export function budgetFileDiffs(
+  raw: readonly RawFileDiff[],
+  budgetChars: number,
+  prioritizeUx = false,
+): FileDiff[] {
   const kept: RawFileDiff[] = []
   const out: FileDiff[] = []
   for (const file of raw) {
@@ -209,6 +216,12 @@ export function budgetFileDiffs(raw: readonly RawFileDiff[], budgetChars: number
     }
     kept.push(file)
   }
+  if (prioritizeUx) kept.sort((a, b) => uxDiffPriority(b.path) - uxDiffPriority(a.path))
+  const minimumFor = (file: RawFileDiff): number =>
+    Math.min(
+      prioritizeUx && uxDiffPriority(file.path) === 2 ? 6_000 : MIN_FILE_CHARS,
+      file.text.length,
+    )
   const total = kept.reduce((sum, file) => sum + file.text.length, 0)
   if (total <= budgetChars) {
     for (const file of kept) out.push({ ...file, truncated: false })
@@ -220,7 +233,7 @@ export function budgetFileDiffs(raw: readonly RawFileDiff[], budgetChars: number
   const selected: RawFileDiff[] = []
   let reserved = 0
   for (const file of kept) {
-    const minimum = Math.min(MIN_FILE_CHARS, file.text.length)
+    const minimum = minimumFor(file)
     if (reserved + minimum > budgetChars) {
       out.push({ ...file, text: '', truncated: false, dropped: 'diff budget exhausted' })
     } else {
@@ -228,12 +241,9 @@ export function budgetFileDiffs(raw: readonly RawFileDiff[], budgetChars: number
       reserved += minimum
     }
   }
-  const extra = selected.reduce(
-    (sum, file) => sum + Math.max(0, file.text.length - MIN_FILE_CHARS),
-    0,
-  )
+  const extra = selected.reduce((sum, file) => sum + file.text.length - minimumFor(file), 0)
   for (const file of selected) {
-    const minimum = Math.min(MIN_FILE_CHARS, file.text.length)
+    const minimum = minimumFor(file)
     const share =
       minimum +
       (extra === 0
@@ -396,6 +406,7 @@ const WORKTREE_DIFF_ARGS = [
 export interface BuildContextOptions {
   readonly checkouts: MaterialisedCheckouts
   readonly budgetChars?: number
+  readonly prioritizeUx?: boolean
   readonly git?: GitRunner
 }
 
@@ -431,13 +442,15 @@ function pinnedHead(checkouts: MaterialisedCheckouts): PinnedWorktree {
 export async function buildReviewContext(options: BuildContextOptions): Promise<ReviewContext> {
   const git = options.git ?? runGit
   const budgetChars = options.budgetChars ?? DEFAULT_CONTEXT_BUDGET_CHARS
-  const files = budgetFileDiffs(splitDiff(await headDiff(options.checkouts, git)), budgetChars)
+  const raw = splitDiff(await headDiff(options.checkouts, git))
+  const files = budgetFileDiffs(raw, budgetChars, options.prioritizeUx)
   return {
     mergeBase: options.checkouts.mergeBase,
     headCommit: options.checkouts.headCommit,
     head: pinnedHead(options.checkouts),
     dirtyWorkingTree: options.checkouts.dirty,
     files,
+    ...(options.prioritizeUx ? { uxSignals: uxReviewSignals(raw).slice(0, 30) } : {}),
     instructions: await readInstructions(
       pinnedHead(options.checkouts),
       options.checkouts.mergeBase,
