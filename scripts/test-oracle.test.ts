@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
@@ -222,6 +222,46 @@ function forcePushedCheckout(root: string): { checkout: string; old: string } {
 }
 
 describe('test oracle base resolution', () => {
+  it('keeps omitted selector consumers in the subset without increasing confidence', () => {
+    const root = mkdtempSync(join(tmpdir(), 'copse-oracle-selector-base-'))
+    try {
+      git(root, 'init', '-q', '-b', 'main')
+      mkdirSync(join(root, 'tests/e2e'), { recursive: true })
+      mkdirSync(join(root, 'src'), { recursive: true })
+      for (const token of [
+        'removed-choice',
+        'remaining-choice',
+        'unrelated-choice',
+        'spare-choice',
+      ]) {
+        commit(root, `tests/e2e/${token}.e2e.ts`, `await $('.${token}').click()\n`)
+      }
+      const host = 'src/feature.css'
+      const base = commit(root, host, '.removed-choice, .remaining-choice {}\n')
+
+      // A surviving match keeps the PR eligible for a subset; the removed token
+      // must not silently drop the test that exercised it.
+      writeFileSync(join(root, host), '.remaining-choice {}\n')
+      const narrowed = plan(root, base)
+      assert.equal(narrowed.get('mode'), 'subset')
+      assert.deepEqual(narrowed.get('specs')?.split(' '), [
+        'tests/e2e/remaining-choice.e2e.ts',
+        'tests/e2e/removed-choice.e2e.ts',
+      ])
+
+      writeFileSync(join(root, host), '.unmapped-choice {}\n')
+      assert.equal(plan(root, base).get('mode'), 'full')
+
+      // A real path rename includes the old host and keeps the broad fallback.
+      git(root, 'restore', host)
+      git(root, 'mv', host, 'src/relocated.css')
+      assert.deepEqual(changed(root, base).sort(), [host, 'src/relocated.css'])
+      assert.equal(plan(root, base).get('mode'), 'full')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('plans the full suite when the base shares no merge-base with HEAD', () => {
     const root = mkdtempSync(join(tmpdir(), 'copse-oracle-base-'))
     try {
