@@ -50,31 +50,56 @@ export async function acceptProtectedPrompt(
   handlesBeforeArg?: string[],
 ): Promise<void> {
   const mainHandle = mainHandleArg ?? (await browser.getWindowHandle())
-  const handlesBefore = handlesBeforeArg ?? [mainHandle]
+  const handlesBefore = new Set([mainHandle, ...(handlesBeforeArg ?? [])])
+  const review: { handle?: string } = {}
   await browser.waitUntil(
-    async () =>
-      (await browser.getWindowHandles()).some((handle) => !handlesBefore.includes(handle)),
+    async () => {
+      for (const handle of await browser.getWindowHandles()) {
+        if (handlesBefore.has(handle)) continue
+        try {
+          await browser.switchToWindow(handle)
+          const scheduled = await browser.execute(() => {
+            // Electron advertises the new target before loadFile finishes. A
+            // handle (or even a rendered form) alone is not a ready review:
+            // onSeed populates the model label once the review can accept input.
+            if (
+              location.protocol !== 'file:' ||
+              !location.pathname.endsWith('/protected-prompt.html') ||
+              document.readyState !== 'complete' ||
+              !document.querySelector('#protected-prompt-model')?.textContent.trim()
+            ) {
+              return false
+            }
+            const send = document.querySelector('#protected-prompt-send')
+            if (!(send instanceof HTMLButtonElement) || send.disabled) return false
+            // Electron destroys the modal when Main accepts. Let ChromeDriver
+            // leave the child before sending so its session stays alive.
+            window.setTimeout(() => {
+              send.click()
+            }, 250)
+            return true
+          })
+          if (scheduled) {
+            review.handle = handle
+            return true
+          }
+        } catch (error: unknown) {
+          // A transient target can disappear while ChromeDriver switches to it.
+          // Real session or transport failures still fail the test.
+          if (!(error instanceof Error) || !/no such window/i.test(error.message)) throw error
+        } finally {
+          await browser.switchToWindow(mainHandle)
+        }
+      }
+      return false
+    },
     {
       timeout: 15_000,
-      timeoutMsg: 'Protected prompt window did not open',
+      timeoutMsg: 'Protected prompt window did not become ready',
     },
   )
-  const protectedHandle = (await browser.getWindowHandles()).find(
-    (handle) => !handlesBefore.includes(handle),
-  )
+  const protectedHandle = review.handle
   if (!protectedHandle) throw new Error('Protected prompt window handle is missing')
-  await browser.switchToWindow(protectedHandle)
-  await browser.execute(() => {
-    const send = document.querySelector<HTMLButtonElement>('#protected-prompt-send')
-    if (!send) throw new Error('Protected prompt send button is missing')
-    // Electron destroys this modal as soon as Main accepts the submission.
-    // Schedule the real form action so ChromeDriver can leave the child first;
-    // destroying its active window can terminate the entire driver session.
-    window.setTimeout(() => {
-      send.click()
-    }, 250)
-  })
-  await browser.switchToWindow(mainHandle)
   await browser.waitUntil(
     async () => !(await browser.getWindowHandles()).includes(protectedHandle),
     {
