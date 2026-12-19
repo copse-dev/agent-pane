@@ -199,6 +199,7 @@ jobs:
           TARGET: ${{ steps.target.outputs.path }}
           LABEL: ${{ steps.target.outputs.label }}
           SHA: ${{ github.sha }}
+          HEAD_REF: ${{ github.ref_name }}
           MONACO_VERSION: ${{ steps.monaco.outputs.version }}
         run: |
           set -euo pipefail
@@ -360,6 +361,27 @@ jobs:
             fi
             git -C previews-branch commit -m "demo preview: ${LABEL} (${SHA})"
             restack_from="$(git -C previews-branch rev-parse HEAD)"
+            # A previous push can lose a race, then restack for several
+            # minutes. Re-read eligibility after preparing each attempt, not
+            # just after the build, before writing anything to the remote.
+            if [[ "$TARGET" =~ ^pr-([0-9]+)$ ]]; then
+              request="$(gh api "repos/$REPO/pulls/${BASH_REMATCH[1]}")"
+              allowed="$(jq -r --arg repo "$REPO" --arg ref "$HEAD_REF" \
+                --arg sha "$SHA" --arg label "$DEMO_PREVIEW_LABEL" '
+                  .state == "open" and .head.repo.full_name == $repo
+                  and .head.ref == $ref and .head.sha == $sha
+                  and any(.labels[]?; .name == $label)
+                ' <<< "$request")"
+              if [ "$allowed" = false ]; then
+                echo "PR preview request is no longer current; not pushing."
+                echo "published=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              if [ "$allowed" != true ]; then
+                echo "Could not verify the current PR preview request." >&2
+                exit 1
+              fi
+            fi
             if git -C previews-branch push origin demo-previews; then
               published=true
               break
