@@ -4,6 +4,8 @@ import {
   registerInternalWorkspaceRoot,
   unregisterInternalWorkspaceRoot,
 } from '../workspace.ts'
+import type { AcpAgentSpawnConfig } from './acp-client.ts'
+import { spawnConfigSshTarget } from './acp-ssh-transport.ts'
 
 /** Filesystem identity of an already registered local checkout, not sandbox rules. */
 export interface AcpSessionWorktree {
@@ -12,8 +14,9 @@ export interface AcpSessionWorktree {
   commonDir: string
 }
 
-export function acpSessionWorktree(cwd: string): AcpSessionWorktree | undefined {
-  const registered = getInternalWorkspaceRootRegistration(cwd)
+export function acpSessionWorktree(config: AcpAgentSpawnConfig): AcpSessionWorktree | undefined {
+  if (!config.sandbox || spawnConfigSshTarget(config)) return undefined
+  const registered = getInternalWorkspaceRootRegistration(config.cwd)
   if (!registered) return undefined
   return {
     checkoutRoot: registered.checkoutRoot,

@@ -146,6 +146,31 @@ function spawnWorker(
   })
 }
 
+function initLinkedWorktree(primary: string, checkout: string): void {
+  mkdirSync(primary)
+  const git = (...args: string[]): string =>
+    execFileSync(
+      'git',
+      [
+        '-C',
+        primary,
+        '-c',
+        'user.name=Copse Test',
+        '-c',
+        'user.email=test@example.test',
+        '-c',
+        'commit.gpgsign=false',
+        '-c',
+        'core.hooksPath=/dev/null',
+        ...args,
+      ],
+      { encoding: 'utf8' },
+    )
+  git('init', '-q')
+  git('commit', '-qm', 'fixture', '--allow-empty')
+  git('worktree', 'add', '-qb', 'agent-fixture', checkout)
+}
+
 /** Whether an ASRT `allowRead` list grants `path`, literally or through a `/**` entry. */
 function grantsRead(allowRead: readonly string[], path: string): boolean {
   return allowRead.some((entry) => {
@@ -289,37 +314,25 @@ describe('ACP session host worker', () => {
     const dir = realpathSync.native(makeBundleDir('linked-git-'))
     const primary = join(dir, 'primary')
     const checkout = join(dir, 'worktree')
-    mkdirSync(primary)
-    const git = (...args: string[]): string =>
-      execFileSync(
-        'git',
-        [
-          '-C',
-          primary,
-          '-c',
-          'user.name=Copse Test',
-          '-c',
-          'user.email=test@example.test',
-          '-c',
-          'commit.gpgsign=false',
-          '-c',
-          'core.hooksPath=/dev/null',
-          ...args,
-        ],
-        { encoding: 'utf8' },
-      )
-    git('init', '-q')
-    git('commit', '-qm', 'fixture', '--allow-empty')
-    git('worktree', 'add', '-qb', 'agent-fixture', checkout)
+    initLinkedWorktree(primary, checkout)
     const registration = await registerInternalWorkspaceRoot(checkout)
     const stub = join(dir, 'sandbox-runtime-stub.mjs')
     writeFileSync(stub, SANDBOX_RUNTIME_STUB)
     const capture = join(dir, 'filesystem.json')
+    const config = { command: process.execPath, args: ['-e', RELAY_AGENT], cwd: checkout }
+    assert.equal(acpSessionHostRequest(config).worktree, undefined)
+    assert.equal(
+      acpSessionHostRequest({
+        ...config,
+        sandbox: { allowedDomains: [] },
+        sshTarget: { hostId: 'fixture', remoteRoot: '/fixture' },
+      }).worktree,
+      undefined,
+    )
     const request = acpSessionHostRequest({
-      command: process.execPath,
-      args: ['-e', RELAY_AGENT],
-      cwd: checkout,
+      ...config,
       sandbox: { allowedDomains: [] },
+      sshTarget: null,
     })
     const child = spawnWorker(bundleWorker(dir, stub), checkout, RELAY_AGENT, {
       request,
@@ -331,13 +344,50 @@ describe('ACP session host worker', () => {
       assert.ok(isRecord(filesystem))
       const allowRead = expectStringArray(filesystem['allowRead'])
       const allowWrite = expectStringArray(filesystem['allowWrite'])
+      const denyWrite = expectStringArray(filesystem['denyWrite'])
       assert.ok(grantsRead(allowRead, join(registration.gitDir, 'HEAD')))
       assert.ok(grantsRead(allowRead, join(registration.commonGitDir, 'objects')))
       assert.ok(!grantsRead(allowRead, primary))
       assert.ok(!grantsRead(allowWrite, registration.gitDir))
       assert.ok(!grantsRead(allowWrite, join(registration.commonGitDir, 'refs')))
+      assert.ok(grantsRead(denyWrite, join(checkout, '.git')))
     } finally {
       await shutdownAcpChild(child)
+      unregisterInternalWorkspaceRoot(checkout)
+    }
+  })
+
+  it('refuses a stale linked-worktree identity before creating an agent sandbox', async () => {
+    const dir = realpathSync.native(makeBundleDir('stale-linked-git-'))
+    const primary = join(dir, 'primary')
+    const checkout = join(dir, 'worktree')
+    initLinkedWorktree(primary, checkout)
+    await registerInternalWorkspaceRoot(checkout)
+    let child: ChildProcess | undefined
+    try {
+      const stub = join(dir, 'sandbox-runtime-stub.mjs')
+      writeFileSync(stub, SANDBOX_RUNTIME_STUB)
+      const capture = join(dir, 'filesystem.json')
+      const request = acpSessionHostRequest({
+        command: process.execPath,
+        args: ['-e', RELAY_AGENT],
+        cwd: checkout,
+        sandbox: { allowedDomains: [] },
+        sshTarget: null,
+      })
+      assert.ok(request.worktree)
+      // An inert, stale expectation exercises revalidation without altering Git metadata.
+      const stale = { ...request.worktree, gitDir: join(dir, 'retired-fixture-metadata') }
+      child = spawnWorker(bundleWorker(dir, stub), checkout, RELAY_AGENT, {
+        request: { ...request, worktree: stale },
+        env: { COPSE_DIR: join(dir, 'profile'), COPSE_TEST_FILESYSTEM_CAPTURE: capture },
+      })
+      const closed = once(child, 'close')
+      await assert.rejects(waitForReady(child), /registered Git worktree changed/)
+      assert.equal((await closed)[0], 1)
+      assert.equal(existsSync(capture), false)
+    } finally {
+      if (child) await shutdownAcpChild(child)
       unregisterInternalWorkspaceRoot(checkout)
     }
   })

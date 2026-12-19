@@ -29,7 +29,7 @@ export function acpSessionHostRequest(config: AcpAgentSpawnConfig): {
   worktree?: AcpSessionWorktree
 } {
   const threadId = currentThreadExecutionContext()?.threadId ?? getActiveRunThread()
-  const worktree = acpSessionWorktree(config.cwd)
+  const worktree = acpSessionWorktree(config)
   return {
     config: {
       command: config.command,

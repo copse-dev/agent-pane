@@ -194,8 +194,7 @@ export function acpSessionFingerprint(config: AcpAgentSpawnConfig): string {
     permissionMode: config.permissionMode ?? null,
     readonlyCheckout: config.readonlyCheckout === true,
     chatReadRoots: config.chatReadRoots ?? [],
-    worktree:
-      config.sandbox && !spawnConfigSshTarget(config) ? acpSessionWorktree(config.cwd) : null,
+    worktree: acpSessionWorktree(config) ?? null,
   })
 }
 
