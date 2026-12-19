@@ -47,13 +47,16 @@ describe('composer draft on window reload', () => {
       // old document. This ensures slow WebDriver or navigation cannot let the
       // draft debounce save the edit before the real pagehide handler runs.
       const pageWindow: Window = window
-      const setTimeout = pageWindow.setTimeout
-      pageWindow.setTimeout = (handler, _delay, ...args) =>
-        setTimeout.call(pageWindow, handler, 2_147_483_647, ...args)
+      const nativeSetTimeout = pageWindow.setTimeout.bind(pageWindow)
+      pageWindow.setTimeout = (
+        handler: TimerHandler,
+        _delay?: number,
+        ...args: unknown[]
+      ): number => nativeSetTimeout(handler, 2_147_483_647, ...args)
       try {
         composer.dispatchEvent(new Event('input', { bubbles: true }))
       } finally {
-        pageWindow.setTimeout = setTimeout
+        pageWindow.setTimeout = nativeSetTimeout
       }
       document.documentElement.dataset['composerReloadPending'] = 'true'
       window.location.reload()
@@ -61,11 +64,10 @@ describe('composer draft on window reload', () => {
     // Do not accept the edited DOM in the old document while reload is pending.
     await browser.waitUntil(
       async () =>
-        await browser.execute(
-          () =>
-            document.documentElement !== null &&
-            !document.documentElement.dataset['composerReloadPending'],
-        ),
+        await browser.execute(() => {
+          const root = document.querySelector('html')
+          return root !== null && !root.dataset['composerReloadPending']
+        }),
       { timeoutMsg: 'The composer document did not reload' },
     )
     await expect($('.prompt-input')).toHaveText(EDITED_DRAFT)
