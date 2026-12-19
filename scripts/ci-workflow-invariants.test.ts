@@ -2906,6 +2906,182 @@ describe('shared Monaco publishing invariants', () => {
   })
 })
 
+describe('demo preview opt-in', () => {
+  const workflow = readFileSync(resolve('.github/workflows/demo-preview.yml'), 'utf8')
+  const triggers = workflow.slice(
+    workflow.indexOf('\non:'),
+    workflow.indexOf('# No pages/id-token'),
+  )
+  const parsed = z
+    .object({
+      jobs: z.object({
+        publish: z.object({
+          steps: z.array(
+            z.object({
+              id: z.string().optional(),
+              with: z.object({ script: z.string().optional() }).optional(),
+            }),
+          ),
+        }),
+      }),
+    })
+    .parse(load(workflow))
+  const branch = 'work/demo'
+  const sha = '0123456789abcdef0123456789abcdef01234567'
+  const owner = 'copse-dev'
+  const repo = 'agent-pane'
+  const label = 'demo-preview'
+  const requested = {
+    number: 42,
+    state: 'open',
+    head: { ref: branch, sha, repo: { full_name: `${owner}/${repo}` } },
+    labels: [{ name: label }],
+  }
+
+  async function runGate(
+    step: 'target' | 'confirm',
+    options: {
+      ref?: string
+      candidates?: Array<typeof requested>
+      current?: typeof requested
+      claim?: string
+    } = {},
+  ): Promise<Record<string, string>> {
+    const source = parsed.jobs.publish.steps.find(({ id }) => id === step)?.with?.script
+    assert.ok(source, `expected the actual workflow script for ${step}`)
+    const outputs: Record<string, string> = {}
+    await runInNewContext(
+      `(async () => {
+${source}
+})()`,
+      {
+        context: { ref: options.ref ?? `refs/heads/${branch}`, sha, repo: { owner, repo } },
+        core: {
+          setOutput: (key: string, value: string) => {
+            outputs[key] = value
+          },
+        },
+        github: {
+          paginate: (_method: unknown, query: unknown) => {
+            assert.equal(
+              JSON.stringify(query),
+              JSON.stringify({
+                owner,
+                repo,
+                head: `${owner}:${branch}`,
+                state: 'open',
+                per_page: 100,
+              }),
+            )
+            return options.candidates ?? []
+          },
+          rest: {
+            pulls: {
+              list: () => assert.fail('use pagination to find a unique request'),
+              get: (query: unknown) => {
+                assert.equal(
+                  JSON.stringify(query),
+                  JSON.stringify({ owner, repo, pull_number: 42 }),
+                )
+                return { data: options.current ?? requested }
+              },
+            },
+          },
+        },
+        process: {
+          env: { DEMO_PREVIEW_LABEL: label, PREVIEW_PR: options.claim ?? '42' },
+        },
+        console: { log: () => {} },
+      },
+    )
+    return outputs
+  }
+
+  it('uses existing trusted push and manual triggers without widening permissions', () => {
+    assert.match(triggers, /^ {2}push:/m)
+    assert.match(triggers, /^ {2}workflow_dispatch:/m)
+    assert.doesNotMatch(
+      triggers,
+      /^ {2}(?:pull_request(?:_target)?|workflow_run|repository_dispatch):/m,
+    )
+    assert.match(workflow, /^ {2}DEMO_PREVIEW_LABEL: demo-preview$/m)
+    assert.match(workflow, /if: github.repository == 'copse-dev\/agent-pane'/)
+    assert.match(workflow, /if: steps.target.outputs.found == 'true'\n {8}uses: actions\/checkout@/)
+    assert.match(workflow, /- id: confirm\n {8}if: steps.target.outputs.found == 'true'/)
+    assert.match(workflow, /- id: commit\n {8}if: steps.confirm.outputs.allowed == 'true'/)
+    assert.match(workflow, /^permissions:\n {2}contents: write\n {2}pull-requests: write$/m)
+    const cleanup = readFileSync(resolve('.github/workflows/demo-preview-cleanup.yml'), 'utf8')
+    assert.match(cleanup, /types: \[closed\]/)
+    assert.doesNotMatch(cleanup, /DEMO_PREVIEW_LABEL/)
+  })
+
+  it('keeps main and release automatic; skips tags and ignored branches', async () => {
+    for (const path of ['main', 'release']) {
+      assert.deepEqual(await runGate('target', { ref: `refs/heads/${path}` }), {
+        found: 'true',
+        path,
+        label: path,
+        pr: '',
+      })
+    }
+    assert.deepEqual(await runGate('confirm', { ref: 'refs/heads/main', claim: '' }), {
+      allowed: 'true',
+    })
+    assert.deepEqual(await runGate('confirm', { ref: 'refs/heads/release', claim: '' }), {
+      allowed: 'true',
+    })
+    for (const claim of ['', '0', 'not-a-number']) {
+      assert.deepEqual(await runGate('confirm', { claim }), { allowed: 'false' })
+    }
+    for (const ref of ['refs/tags/v1', 'refs/heads/demo-previews', 'refs/heads/promote/main']) {
+      assert.deepEqual(await runGate('target', { ref, candidates: [requested] }), {
+        found: 'false',
+      })
+    }
+  })
+
+  it('builds only one requested same-repo PR at the exact head', async () => {
+    const unlabeled = { ...requested, labels: [] }
+    const closed = { ...requested, state: 'closed' }
+    const fork = {
+      ...requested,
+      head: { ...requested.head, repo: { full_name: 'other/agent-pane' } },
+    }
+    const stale = { ...requested, head: { ...requested.head, sha: 'stale' } }
+    const wrong = { ...requested, head: { ...requested.head, ref: 'other' } }
+    for (const candidates of [
+      [],
+      [unlabeled],
+      [closed],
+      [fork],
+      [stale],
+      [wrong],
+      [requested, requested],
+    ]) {
+      assert.deepEqual(await runGate('target', { candidates }), { found: 'false' })
+    }
+    assert.deepEqual(await runGate('target', { candidates: [unlabeled, requested] }), {
+      found: 'true',
+      path: 'pr-42',
+      label: 'PR #42',
+      pr: '42',
+    })
+  })
+
+  it('stops a completed build from publishing after label removal, close, head or repo change', async () => {
+    assert.deepEqual(await runGate('confirm'), { allowed: 'true' })
+    for (const current of [
+      { ...requested, labels: [] },
+      { ...requested, state: 'closed' },
+      { ...requested, head: { ...requested.head, sha: 'different' } },
+      { ...requested, head: { ...requested.head, ref: 'other' } },
+      { ...requested, head: { ...requested.head, repo: { full_name: 'other/agent-pane' } } },
+    ]) {
+      assert.deepEqual(await runGate('confirm', { current }), { allowed: 'false' })
+    }
+  })
+})
+
 // Every branch publishes into the one demo-previews branch, and an update to
 // main fans this workflow out into a dozen runs at once, so most of them lose
 // the race and restack onto the winner. The retry policy decides whether that
