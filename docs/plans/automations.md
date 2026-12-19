@@ -301,3 +301,63 @@ separate read contexts, judge a schema-validated result, and record agreement,
 disagreement, evidence, and spend in the schedule thread. Until that contract
 exists, prompts may request the existing comparison tool, but the normal approval
 boundary remains in force.
+
+## Studio read-only CI pilot
+
+This experimental recipe is off by default and starts with no repositories.
+It watches only the canonical `main` branch on GitHub.com, using the existing
+Copse Event automations editor. It is not a PR watcher and does not use the
+normal agent loop.
+
+1. Run Muse Glimmer 1.5 on the same Mac as Copse:
+   `muse-inference pull glimmer_1_5`, then
+   `muse-inference serve --host 127.0.0.1 --port 18160`. Check
+   `curl --fail http://127.0.0.1:18160/v1/models` lists `glimmer_1_5`.
+   Leave this endpoint on loopback; do not expose it to your LAN. Sign in to
+   GitHub CLI with access to read Actions metadata and logs for the selected
+   repositories.
+2. Start your Copse build with the following process environment, replacing
+   the example with the exact repositories and `main` push workflows you
+   want it to watch. The list can contain up to four repositories and one
+   workflow file per repository. Missing or invalid configuration enables none.
+
+   ```sh
+   export COPSE_READ_ONLY_CI_PILOT=1
+   export COPSE_READ_ONLY_CI_TARGETS='[{"slug":"example/project","workflow":".github/workflows/ci.yml"}]'
+   ```
+
+   For the Copse/Vetch Studio pilot, the entries are
+   `copse-dev/agent-pane` with `.github/workflows/ci.yml` and
+   `jonathanKingston/vetch` with `.github/workflows/verify.yml`. These are
+   examples, not product defaults.
+
+3. Enable the existing Automations feature. In each matching project, open
+   **Event automations** and save a disabled **When CI fails on a branch**
+   automation. Choose branch `main`, leave the pull request field empty, and
+   put exactly `@copse/read-only-ci-v1` in the prompt. Name it **Studio CI
+   assistant**. Select the local model in the model control for clarity;
+   the pilot itself only uses the fixed loopback endpoint and does not use a
+   cloud provider or fallback.
+4. Use **Test match** to verify the GitHub branch connection without firing a
+   turn. Review the selected scope, then enable the automation when ready.
+   Existing completed runs are baselined; a new actionable failure appears as
+   a settled thread in the project's Automations group. Paired clients can
+   read it like other threads. There is no e-mail, external notification or
+   GitHub comment. Pause the automation or remove the process flag and restart
+   Copse to stop it.
+
+The pilot checks the current GitHub commit and latest completed workflow
+attempt before surfacing a report. It recognizes a small set of dependency,
+formatting, compiler and test failure signatures. Cancelled, superseded, and
+unrecognized jobs do not create reports. It reads only pinned failed job logs;
+raw data and credentials stay outside the model request and transcript. The
+model selects one predefined diagnostic by index and cannot provide a command,
+URL, raw rationale or tool call. Missing or invalid local responses fail
+closed; the existing automation problem display shows the failure. No
+unattended permission, repository writes, checkout, shell command execution by
+the model, or third-party delivery is added.
+
+Local validation can exercise the Branch CI polling path with
+`pnpm test -- branch-ci-automation-service read-only-ci-pilot` without GitHub
+writes or starting a real model. **Test match** is a preview, not a live replay
+of past failures; it won't manufacture a report from the last failed run.

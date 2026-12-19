@@ -1,3 +1,11 @@
+import {
+  inspectReadOnlyCiRun,
+  isReadOnlyCiPrompt,
+  readOnlyCiReport,
+  readOnlyCiTargets,
+  type ReadOnlyCiTargets,
+  requireReadOnlyCiPilot,
+} from './read-only-ci-pilot.ts'
 import { truncateLine } from '@copse/std/one-line-text.ts'
 import { clamp } from '@copse/std/clamp.ts'
 import { randomUUID } from 'node:crypto'
@@ -284,6 +292,32 @@ function definitionKey(projectId: string, id: string): string {
 function deliveryId(run: BranchCiRun): string {
   return `${String(run.id)}:${String(run.run_attempt)}`
 }
+function currentPilotFailure(
+  snapshot: BranchCiSnapshot,
+  expected: {
+    runId: number
+    attempt: number
+    headSha: string
+  },
+): boolean {
+  if (snapshot.headSha !== expected.headSha) return false
+  const run = snapshot.runs.find((item) => item.id === expected.runId)
+  return Boolean(
+    run &&
+    run.head_sha === expected.headSha &&
+    run.head_branch === 'main' &&
+    run.conclusion === 'failure' &&
+    run.status === 'completed' &&
+    run.run_attempt === expected.attempt &&
+    !snapshot.runs.some(
+      (item) =>
+        item.id > run.id &&
+        item.name === run.name &&
+        item.head_sha === expected.headSha &&
+        item.head_branch === 'main',
+    ),
+  )
+}
 function failed(run: BranchCiRun): boolean {
   return (
     run.status === 'completed' &&
@@ -412,6 +446,12 @@ export interface BranchCiAutomationDependencies {
   isPluginEnabled(): boolean
   repositoryForProject(projectId: string): Promise<string>
   snapshot(definition: BranchCiAutomation): Promise<BranchCiSnapshot>
+  readOnlyCiTargets?: ReadOnlyCiTargets
+  /** Optional first-party, tool-free path selected by the read-only pilot marker. */
+  inspectReadOnlyCi?: (
+    definition: BranchCiAutomation,
+    candidate: { runId: number; attempt: number; headSha: string },
+  ) => ReturnType<typeof inspectReadOnlyCiRun>
   /** Open pull requests into the definition's base branch. Required for pull-request triggers. */
   pullRequests?(definition: BranchCiAutomation): Promise<PullRequestObservation[]>
   /** Current state of one pull request. Required for pull-request triggers and PR-scoped CI. */
@@ -690,6 +730,7 @@ export function createBranchCiAutomationService(
   deps: BranchCiAutomationDependencies,
 ): BranchCiAutomationService {
   const loadThreadMetas = deps.loadProjectThreadMetas ?? loadProjectThreadMetas
+  const pilotTargets = deps.inspectReadOnlyCi ? (deps.readOnlyCiTargets ?? []) : []
   let isRunActive: AutomationRunLiveness | undefined
   let ownsAgentWork: AutomationRunLiveness | undefined
   const listeners = new Set<(event: AutomationTriggerEvent) => void>()
@@ -801,7 +842,22 @@ export function createBranchCiAutomationService(
       return phase === 'admission' ? supersededBy(definition, record) : null
     }
     if (trigger.kind === 'github-ci-failed') {
+      const pilot = isReadOnlyCiPrompt(definition.prompt)
+      if (pilot) requireReadOnlyCiPilot(definition, pilotTargets)
       const snapshot = await deps.snapshot(definition)
+      if (pilot) {
+        const runId = factNumber(record, 'runId')
+        const attempt = factNumber(record, 'attempt')
+        return runId !== null &&
+          attempt !== null &&
+          currentPilotFailure(snapshot, {
+            runId,
+            attempt,
+            headSha: record.delivery.resourceRevision,
+          })
+          ? null
+          : 'The current branch or workflow attempt superseded the pilot finding'
+      }
       return snapshot.headSha === record.delivery.resourceRevision
         ? null
         : 'A newer branch head superseded this failed CI run'
@@ -956,6 +1012,8 @@ export function createBranchCiAutomationService(
           )
         )
           return { allowed: false, reason: 'A run is already pending or active', retryable: true }
+        // The pilot writes a report only. It does not allocate, recycle, or retire checkouts.
+        if (isReadOnlyCiPrompt(definition.prompt)) return { allowed: true }
         let retained = 0
         let handOverClaimed = false
         for (const thread of threads) {
@@ -1006,14 +1064,48 @@ export function createBranchCiAutomationService(
             const now = deps.now()
             const trigger = definition.trigger
             const { label, source } = runSource(trigger, record)
+            const pilot = isReadOnlyCiPrompt(definition.prompt)
+            let report: string | null = null
+            if (pilot) {
+              requireReadOnlyCiPilot(definition, pilotTargets)
+              const facts = record.delivery.facts
+              const runId = factNumber(record, 'runId')
+              if (runId !== null)
+                report = readOnlyCiReport(
+                  trigger.repository,
+                  runId,
+                  {
+                    jobId: facts['pilotJobId'],
+                    job: facts['pilotJob'],
+                    kind: facts['pilotKind'],
+                  },
+                  pilotTargets,
+                )
+              if (report === null) throw new Error('Read-only pilot diagnostic evidence is missing')
+            }
             const thread: Thread = {
               id: record.runId,
               title: definition.name,
               status: 'idle',
-              messages: [],
+              messages:
+                report === null
+                  ? []
+                  : [
+                      {
+                        id: randomUUID(),
+                        role: 'assistant',
+                        content: report,
+                        createdAt: now,
+                        toolCalls: [],
+                      },
+                    ],
               usage: { inputTokens: 0, outputTokens: 0 },
               model: definition.model,
-              draftPrompt: `${definition.prompt}\n\n${label} (external source data):\n${JSON.stringify(source, null, 2)}`,
+              ...(pilot
+                ? {}
+                : {
+                    draftPrompt: `${definition.prompt}\n\n${label} (external source data):\n${JSON.stringify(source, null, 2)}`,
+                  }),
               automation: {
                 scheduleId: definition.id,
                 scheduleName: definition.name,
@@ -1042,6 +1134,7 @@ export function createBranchCiAutomationService(
                 threadId: record.runId,
                 triggeredAt: now,
                 disposition: 'started',
+                ...(pilot ? { headlessSettled: true } : {}),
               })
           },
         )
@@ -1308,6 +1401,8 @@ export function createBranchCiAutomationService(
   }
 
   async function pollDefinition(definition: BranchCiAutomation): Promise<void> {
+    const pilot = isReadOnlyCiPrompt(definition.prompt)
+    requireReadOnlyCiPilot(definition, pilotTargets)
     const result = await scan(definition)
     const settled: string[] = [...result.ignored]
     // A ready-for-review transition is only recognisable while the PR is still remembered as a
@@ -1346,6 +1441,42 @@ export function createBranchCiAutomationService(
         } else settled.push(candidate.id)
         continue
       }
+      let facts = candidate.facts
+      if (pilot) {
+        const { runId, attempt } = {
+          runId: candidate.facts['runId'],
+          attempt: candidate.facts['attempt'],
+        }
+        const inspect = deps.inspectReadOnlyCi
+        if (typeof runId !== 'number' || typeof attempt !== 'number' || !inspect)
+          throw new Error('Read-only CI pilot candidate is unavailable')
+        const request = { runId, attempt, headSha: candidate.resourceRevision }
+        if (!currentPilotFailure(await deps.snapshot(definition), request)) {
+          settled.push(candidate.id)
+          continue
+        }
+        const active = (): boolean =>
+          deps.isPluginEnabled() &&
+          definitions().some(
+            (current) =>
+              current.id === definition.id &&
+              current.revision === definition.revision &&
+              current.enabled,
+          )
+        if (!active()) return
+        const diagnosis = await inspect(definition, request)
+        if (!active()) return
+        if (!diagnosis || !currentPilotFailure(await deps.snapshot(definition), request)) {
+          settled.push(candidate.id)
+          continue
+        }
+        facts = {
+          ...facts,
+          pilotJobId: diagnosis.jobId,
+          pilotJob: diagnosis.job,
+          pilotKind: diagnosis.kind,
+        }
+      }
       await inbox.admit(definition.id, definition.revision, {
         sourceId: ROUTES[definition.trigger.kind].sourceId,
         connectionId: CONNECTION_ID,
@@ -1357,7 +1488,7 @@ export function createBranchCiAutomationService(
         resourceId: candidate.resourceId,
         resourceRevision: candidate.resourceRevision,
         occurredAt: candidate.occurredAt,
-        facts: candidate.facts,
+        facts,
         payload: candidate.payload,
       })
       await inbox.reconcile(definition.projectId)
@@ -1387,11 +1518,15 @@ export function createBranchCiAutomationService(
     await inbox.reconcile(definition.projectId)
   }
 
+  function enabledForPolling(definition: BranchCiAutomation): boolean {
+    return definition.enabled && (!isReadOnlyCiPrompt(definition.prompt) || pilotTargets.length > 0)
+  }
+
   async function poll(): Promise<void> {
     if (polling || !deps.isPluginEnabled()) return
     polling = true
     try {
-      const active = definitions().filter((definition) => definition.enabled)
+      const active = definitions().filter(enabledForPolling)
       for (const definition of active) {
         try {
           await pollDefinition(definition)
@@ -1403,7 +1538,12 @@ export function createBranchCiAutomationService(
           await setProblem(definition, {
             at: deps.now(),
             kind: 'failed',
-            message: truncateLine(`Could not read GitHub: ${message}`, 500),
+            message: truncateLine(
+              isReadOnlyCiPrompt(definition.prompt)
+                ? `Read-only CI assistant could not check this run: ${message}`
+                : `Could not read GitHub: ${message}`,
+              500,
+            ),
             code: classifyAutomationFailureMessage(message),
           })
         }
@@ -1556,8 +1696,10 @@ export function createBranchCiAutomationService(
         ? definitions().find((item) => item.id === input.id && item.projectId === projectId)
         : undefined
       if (input.id && !existing) throw new Error('CI automation not found in this project')
+      const trigger = await resolveTrigger(projectId, input, existing)
+      requireReadOnlyCiPilot({ trigger, prompt: input.prompt.trim() }, pilotTargets)
       return {
-        trigger: await resolveTrigger(projectId, input, existing),
+        trigger,
         maxLiveWorktrees: input.maxLiveWorktrees ?? existing?.maxLiveWorktrees ?? 1,
       }
     },
@@ -1579,6 +1721,8 @@ export function createBranchCiAutomationService(
           allowed: false,
           reason: 'The automation was paused or changed before this task started.',
         }
+      if (isReadOnlyCiPrompt(definition.prompt))
+        return { allowed: false, reason: 'A read-only CI report does not start an agent turn.' }
       if (record.state !== 'prepared' && record.state !== 'queued')
         return { allowed: false, reason: 'The delivery is no longer eligible.' }
       try {
@@ -1668,6 +1812,7 @@ export function createBranchCiAutomationService(
         : undefined
       if (input.id && !existing) throw new Error('CI automation not found in this project')
       const trigger = await resolveTrigger(projectId, input, existing)
+      requireReadOnlyCiPilot({ trigger, prompt: input.prompt.trim() }, pilotTargets)
       const maxLiveWorktrees = input.maxLiveWorktrees ?? existing?.maxLiveWorktrees ?? 1
       if (
         reviewed &&
@@ -1680,6 +1825,7 @@ export function createBranchCiAutomationService(
       const changedSource =
         !existing ||
         JSON.stringify(existing.trigger) !== JSON.stringify(trigger) ||
+        isReadOnlyCiPrompt(existing.prompt) !== isReadOnlyCiPrompt(input.prompt) ||
         (!existing.enabled && input.enabled)
       const draft: BranchCiAutomation = {
         ...(existing ?? placeholderDefinition(projectId, input)),
@@ -1913,7 +2059,7 @@ export function createBranchCiAutomationService(
       })
     },
     async sync(): Promise<void> {
-      const active = deps.isPluginEnabled() && definitions().some((item) => item.enabled)
+      const active = deps.isPluginEnabled() && definitions().some(enabledForPolling)
       if (!active && timer) {
         clearInterval(timer)
         timer = null
@@ -1954,11 +2100,25 @@ async function projectGithub<T>(
 
 let singleton: BranchCiAutomationService | null = null
 export function getBranchCiAutomationService(): BranchCiAutomationService {
-  singleton ??= createBranchCiAutomationService({
+  if (singleton) return singleton
+  const pilotTargets =
+    process.env['COPSE_READ_ONLY_CI_PILOT'] === '1'
+      ? readOnlyCiTargets(process.env['COPSE_READ_ONLY_CI_TARGETS'])
+      : []
+  singleton = createBranchCiAutomationService({
     now: Date.now,
     isPluginEnabled: () => getPluginService().registry.isEnabled(AUTOMATIONS_PLUGIN_ID),
     repositoryForProject,
     snapshot: snapshotFor,
+    ...(pilotTargets.length > 0
+      ? {
+          readOnlyCiTargets: pilotTargets,
+          inspectReadOnlyCi: (definition, candidate): ReturnType<typeof inspectReadOnlyCiRun> =>
+            projectGithub(definition, (root) =>
+              inspectReadOnlyCiRun(root, definition.trigger.repository, candidate, pilotTargets),
+            ),
+        }
+      : {}),
     pullRequests: (definition) =>
       projectGithub(definition, (root) => {
         const trigger = definition.trigger
