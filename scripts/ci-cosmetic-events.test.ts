@@ -191,7 +191,7 @@ describe('cosmetic CI event routing', () => {
         // Runs its over-cap refusal without a build, so it admits itself on
         // precheck success and needs a successful build for any real run.
         assert.ok(job.if?.includes("needs.precheck.result == 'success'"))
-        assert.ok(job.if?.includes("needs.build.result == 'success'"))
+        assert.ok(job.if?.includes("needs.native-dist.result == 'success'"))
         continue
       }
       if (/always\(|cancelled\(/.test(job.if ?? '')) {
