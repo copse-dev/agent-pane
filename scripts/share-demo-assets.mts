@@ -26,7 +26,7 @@ function readAssets(root: string, names: readonly string[]): Assets {
 function key(assets: Assets): string {
   const hash = createHash('sha256')
   for (const [name, bytes] of assets) {
-    hash.update(`${name}\0${bytes.length}\0`).update(bytes)
+    hash.update(`${name}\0${String(bytes.length)}\0`).update(bytes)
   }
   return hash.digest('hex')
 }

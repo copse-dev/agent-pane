@@ -32,12 +32,13 @@ test('shares identical previews, preserves versions and restacks without changin
   const vendor = join(root, 'vendor', 'demo-assets')
   const legacy = join(root, 'release')
   fixture(legacy, 'legacy')
-  for (const [name, version] of [
+  const previews: ReadonlyArray<readonly [name: string, version: string]> = [
     ['pr-1', 'a'],
     ['pr-2', 'a'],
     ['pr-3', 'b'],
     ['pr-4', 'c'],
-  ]) {
+  ]
+  for (const [name, version] of previews) {
     const demo = join(root, name)
     const staging = join(root, `saved-${name}`)
     fixture(demo, version)
@@ -47,6 +48,7 @@ test('shares identical previews, preserves versions and restacks without changin
     const index = readFileSync(join(demo, 'index.html'), 'utf8')
     for (const kind of ['monaco', 'mermaid'] as const) {
       const hash = readdirSync(join(staging, kind))[0]
+      assert(hash !== undefined)
       assert(index.includes(`../vendor/demo-assets/${kind}/${hash}/`))
     }
     assert.deepEqual(readdirSync(demo), ['app.js', 'codicon-V1.ttf', 'index.html'])
