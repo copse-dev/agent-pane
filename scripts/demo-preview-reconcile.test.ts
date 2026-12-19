@@ -291,7 +291,7 @@ exec /usr/bin/sed "$@"
           encoding: 'utf8',
           env: {
             ...process.env,
-            PATH: `${bin}:${process.env.PATH ?? ''}`,
+            PATH: `${bin}:${process.env['PATH'] ?? ''}`,
             GITHUB_OUTPUT: output,
             TARGET: 'pr-42',
             LABEL: 'PR #42',
