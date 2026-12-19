@@ -1,6 +1,5 @@
 import { $, browser, expect } from '@wdio/globals'
 import { resetUserData, seedStableWorkspace, writeSeedConfig } from './helpers/seed-config.ts'
-import { setComposerValue } from './helpers/composer.ts'
 import { saveAppScreenshot } from './helpers/screenshot.ts'
 
 const PROJECT_ID = 'e2e-composer-reload-project'
@@ -38,8 +37,37 @@ describe('composer draft on window reload', () => {
   })
 
   it('keeps the final edit when reloading before the draft debounce finishes', async () => {
-    await setComposerValue(EDITED_DRAFT)
-    await browser.refresh()
+    await browser.execute((draft) => {
+      const composer = document.querySelector('.prompt-input')
+      if (!(composer instanceof HTMLElement)) throw new Error('.prompt-input not found')
+      composer.focus()
+      composer.textContent = draft
+
+      // Keep timers scheduled by this input pending until navigation discards the
+      // old document. This ensures slow WebDriver or navigation cannot let the
+      // draft debounce save the edit before the real pagehide handler runs.
+      const pageWindow: Window = window
+      const setTimeout = pageWindow.setTimeout
+      pageWindow.setTimeout = (handler, _delay, ...args) =>
+        setTimeout.call(pageWindow, handler, 2_147_483_647, ...args)
+      try {
+        composer.dispatchEvent(new Event('input', { bubbles: true }))
+      } finally {
+        pageWindow.setTimeout = setTimeout
+      }
+      document.documentElement.dataset['composerReloadPending'] = 'true'
+      window.location.reload()
+    }, EDITED_DRAFT)
+    // Do not accept the edited DOM in the old document while reload is pending.
+    await browser.waitUntil(
+      async () =>
+        await browser.execute(
+          () =>
+            document.documentElement !== null &&
+            !document.documentElement.dataset['composerReloadPending'],
+        ),
+      { timeoutMsg: 'The composer document did not reload' },
+    )
     await expect($('.prompt-input')).toHaveText(EDITED_DRAFT)
     await expect($('.chat-row.selected .chat-title')).toHaveText('Reading list draft')
     await saveAppScreenshot('composer-reload-draft.png')
