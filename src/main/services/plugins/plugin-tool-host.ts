@@ -237,7 +237,12 @@ export class PluginToolHost {
         this.startupStderr = combined.subarray(-MAX_STARTUP_STDERR_BYTES).toString('utf-8')
       })
     }
-    this.proc.on('exit', (code, signal) => {
+    this.proc.on('exit', () => {
+      this.fail(new PluginToolHostUnavailable('Plugin tool worker exited.'))
+    })
+    // 'exit' can arrive before the worker's last stderr is read. Report a
+    // startup exit on 'close', once its stderr has drained.
+    this.proc.on('close', (code: number | null, signal: NodeJS.Signals | null) => {
       if (!this.initialized) {
         const status = code !== null ? `code ${String(code)}` : `signal ${signal ?? 'unknown'}`
         const diagnostic = this.startupStderr
@@ -248,7 +253,6 @@ export class PluginToolHost {
           `[plugins] plugin ${JSON.stringify(this.pluginId)} worker exited during startup (${status})${diagnostic ? `: ${diagnostic}` : ''}`,
         )
       }
-      this.fail(new PluginToolHostUnavailable('Plugin tool worker exited.'))
     })
     this.proc.on('error', (err) => {
       this.fail(new PluginToolHostUnavailable(err.message))

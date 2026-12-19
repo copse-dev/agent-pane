@@ -31,7 +31,9 @@ async function repository(
         cwd,
         encoding: 'utf8',
         env: { PATH: '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
-        timeout: 10_000,
+        // A cold macOS runner has taken over 10 s to spawn the first `git init`;
+        // the limit only stops a hung Git, so leave room for a slow host.
+        timeout: 60_000,
       },
     ).trim()
   try {
