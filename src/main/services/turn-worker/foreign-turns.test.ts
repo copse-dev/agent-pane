@@ -209,7 +209,9 @@ describe('ForeignTurnFollower attached to its worker', () => {
         onMessage({ t: 'chunk', threadId: 't', chunk: { type: 'text', text: 'live' } })
         return Promise.resolve({
           send: (message): void => {
-            line.sent.push(message.t)
+            line.sent.push(
+              message.t === 'stop' && message.reason ? `stop:${message.reason}` : message.t,
+            )
           },
           close: (): void => {
             line.closed = true
@@ -238,8 +240,11 @@ describe('ForeignTurnFollower attached to its worker', () => {
 
       assert.equal(f.requestStop('t'), true)
       assert.deepEqual(lines.at(0)?.sent, ['attach', 'stop'])
+      // Send-now says so, so the worker yields a running command.
+      assert.equal(f.requestStop('t', 'send_now'), true)
+      assert.deepEqual(lines.at(0)?.sent, ['attach', 'stop', 'stop:send_now'])
       f.reattach('p', ['t'])
-      assert.deepEqual(lines.at(0)?.sent, ['attach', 'stop', 'attach'])
+      assert.deepEqual(lines.at(0)?.sent, ['attach', 'stop', 'stop:send_now', 'attach'])
 
       leases.delete('t')
       await f.tick()
@@ -258,8 +263,11 @@ describe('ForeignTurnFollower attached to its worker', () => {
     try {
       await f.discover()
       assert.equal(f.isAttached('t'), false)
-      // Pressed while the worker is still starting: kept until it answers.
+      // Pressed while the worker is still starting: kept until it answers. A
+      // Stop outranks the send-now before it.
+      assert.equal(f.requestStop('t', 'send_now'), true)
       assert.equal(f.requestStop('t'), true)
+      assert.equal(f.requestStop('t', 'send_now'), true)
       assert.equal(f.requestStop('unfollowed'), false)
       assert.equal(repaints.length, 1)
 

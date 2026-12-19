@@ -533,6 +533,49 @@ describe('TurnHost', { timeout: 30_000 }, () => {
     turnHost.dispose()
   })
 
+  it("keeps a turn's open prompt through send-now, and drops it on Stop", async () => {
+    await saveProjectThread('p1', idleThread('sn'))
+    const answers: boolean[] = []
+    const { host: turnHost, broadcast } = host({
+      dispatcher: {
+        ...defaultAgentDispatcherDependencies,
+        run: async (...args) => {
+          const response = await requestApproval({ title: 'Run ls?', body: 'ls', type: 'shell' })
+          answers.push(response.approved)
+          return defaultAgentDispatcherDependencies.run(...args)
+        },
+      },
+    })
+    const peer = app()
+    turnHost.handle({ t: 'hello', version: VERSION, protocol: 2 }, peer.client)
+    turnHost.handle({ t: 'attach' }, peer.client)
+    turnHost.handle(
+      {
+        t: 'dispatch',
+        id: 'd-sn',
+        projectId: 'p1',
+        threadId: 'sn',
+        payload: 'List files',
+        reviewed: reviewed('List files'),
+      },
+      peer.client,
+    )
+    await until(() => broadcast.some((m) => m.t === 'approval'), 'the prompt')
+    const prompt = broadcast.find((m) => m.t === 'approval')
+    assert.equal(prompt?.t, 'approval')
+    // Send-now interrupts the run, as in the app, but the thread's prompts stay.
+    turnHost.handle({ t: 'stop', threadId: 'sn', reason: 'send_now' }, peer.client)
+    await Promise.resolve()
+    assert.deepEqual(answers, [])
+    assert.ok(!broadcast.some((m) => m.t === 'approval-cancel' && m.id === prompt.id))
+    // A Stop drops them.
+    turnHost.handle({ t: 'stop', threadId: 'sn' }, peer.client)
+    await until(() => answers.length === 1, 'the prompt dropped')
+    assert.deepEqual(answers, [false])
+    await until(() => ended(broadcast, 'd-sn'), 'the turn')
+    turnHost.dispose()
+  })
+
   it("sends a turn's store writes to an attached app, and rereads the profile the app changed", async () => {
     await saveProjectThread('p1', idleThread('w'))
     let reloads = 0

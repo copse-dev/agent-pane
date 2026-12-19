@@ -246,6 +246,9 @@ describe('TurnHostLink', () => {
     assert.equal(await line.ensureConnected(), false)
     assert.equal(line.stop('t1'), true)
     assert.ok(host.sent.some((m) => m.t === 'stop' && m.threadId === 't1'))
+    // It does not know send-now: told as a Stop.
+    assert.equal(line.stop('t2', 'send_now'), true)
+    assert.ok(host.sent.some((m) => m.t === 'stop' && m.threadId === 't2' && !('reason' in m)))
   })
 
   it("lets this app's agent go when the host starts a turn of the thread itself", async () => {
@@ -272,6 +275,10 @@ describe('TurnHostLink', () => {
     assert.equal(await line.ensureConnected(), true)
     assert.equal(line.stop('t9'), true)
     assert.ok(host.sent.some((m) => m.t === 'stop' && m.threadId === 't9'))
+    assert.equal(line.stop('t9', 'send_now'), true)
+    assert.ok(
+      host.sent.some((m) => m.t === 'stop' && m.threadId === 't9' && m.reason === 'send_now'),
+    )
   })
 
   it('runs a turn in the app when the host said it cannot run what the turn needs', async () => {
