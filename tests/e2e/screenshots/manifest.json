@@ -1613,6 +1613,10 @@
       "sha256": "38ea0447a85e0f374e83cd9e2080686bed2a285860bfed34915322e7de768396",
       "bytes": 14675
     },
+    "composer-reload-draft.png": {
+      "sha256": "b3e3c6f2f55f140ca76a536ee2fb7ea98d0c8beea147a07581774495d850b7ec",
+      "bytes": 304641
+    },
     "composer-surface-card-dark.png": {
       "sha256": "78141c9448c58914d8b4bf44bf1c6397ad1dafb8a54beecf8830a46ece72ee20",
       "bytes": 20265
