@@ -16,6 +16,8 @@ import type { AcpAgentSandboxConfig } from '@shared/types/acp.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import { decodeWithSchema, safeJsonParse } from '@shared/safe-json.ts'
 import { z } from 'zod'
+import { isAbsolute } from 'node:path'
+import { registerAcpSessionWorktree, type AcpSessionWorktree } from './acp-session-worktree.ts'
 import { runWithActiveRunIdentity } from '../active-run-identity.ts'
 import { baseSandboxConfig } from '../../project-sandbox/config.ts'
 import { setProjectSandboxEnabled } from '../../project-sandbox/enabled.ts'
@@ -34,11 +36,19 @@ interface SessionHostRequest {
   config: AcpAgentSpawnConfig
   allowLocalhost: boolean
   threadId?: string
+  worktree?: AcpSessionWorktree
 }
 
 const sessionHostEnvelopeSchema = z.object({
   config: z.record(z.string(), z.unknown()),
   allowLocalhost: z.unknown().optional(),
+  worktree: z
+    .strictObject({
+      checkoutRoot: z.string().refine(isAbsolute),
+      gitDir: z.string().refine(isAbsolute),
+      commonDir: z.string().refine(isAbsolute),
+    })
+    .optional(),
   threadId: z
     .string()
     .min(1)
@@ -107,6 +117,7 @@ export function parseSessionHostRequest(raw: string): SessionHostRequest | null 
       ...(chatReadRoots ? { chatReadRoots } : {}),
     },
     allowLocalhost: parsed.allowLocalhost === true,
+    ...(parsed.worktree ? { worktree: parsed.worktree } : {}),
     ...(parsed.threadId !== undefined ? { threadId: parsed.threadId } : {}),
   }
 }
@@ -155,11 +166,13 @@ async function main(): Promise<void> {
 
   let child
   try {
+    if (request.worktree) await registerAcpSessionWorktree(request.config.cwd, request.worktree)
     // Keep the agent in the host's process group: disposing the host then kills
     // the complete host + sandbox wrapper + agent tree with one group signal.
     const spawnAgent = (): ReturnType<typeof spawnAcpAgentProcess> =>
       spawnAcpAgentProcess(request.config, {
         detached: false,
+        linkedWorktreeGitReadOnly: request.worktree !== undefined,
         allowLocalhost: request.allowLocalhost,
         // The host-only request contains a duplicate JSON copy of the config
         // (including explicitly configured credentials), and Electron-as-Node is

@@ -286,7 +286,11 @@ existing confirmation: its current writable sandbox can leave temporary mount po
 checkout while a terminal stays open. The existing prompts also apply to remote and other
 full-access terminals. An explicit local-home console (for example, from Usage sign-in) asks
 once through the OS confirmation even if the project sandbox is unavailable. When unavailable,
-the dialog explains why. The decision applies only to that launch and is never remembered.
+the dialog explains why. An ordinary local project terminal with an existing, inspectable checkout
+also asks once if the sandbox is unavailable, naming the checkout and the reason it could not be
+confined. Electron shows this decision in a protected Copse view; the separate sidecar uses the
+native confirmation. A checkout that must be prepared keeps the previous flow. These decisions apply only to
+that launch and are never remembered.
 
 On Electron, eligible shell requests open **Review permission** in chat or Activity. Choose the
 grant only in the isolated decision view: deny, allow once, or the explicitly offered task or
@@ -421,6 +425,7 @@ in that mode. Always allow does not bypass the restrictions below.
 | `git_commit`                                                                                            | Fixed stage/commit argv, hooks/signing preserved; execution approval before staging. Separate scoped signing consent; no unsigned or unsandboxed fallback.                                                                   | No          |
 | `run_shell`                                                                                             | Shell policy, harm/scope analysis, execution-target routing and sandbox escalation. Unattended guests use the contained-effects policy.                                                                                      | No          |
 | `run_background`                                                                                        | Shell rules plus supervised lifetime/ownership; loopback binding needs separate scoped permission.                                                                                                                           | No          |
+| `run_code`                                                                                              | Code mode (experimental) only: runs unprompted in a per-thread container with no network, host mounts or capabilities. Its tool calls are a fixed read-only set, each passing its own gate here.                             | No          |
 | `preflight_worktree`                                                                                    | Enforcing OS sandbox required; network blocked, project/caches read-only, private disposable scratch. No unsandboxed fallback.                                                                                               | Yes         |
 | `prepare_worktree`                                                                                      | Exact plan/fingerprint approval or matching schedule-owned preparation grant; scoped project/cache writes and setup network policy. No reusable arbitrary-command grant or unsandboxed fallback.                             | No          |
 | `gh_pr_list`, `gh_pr_view`, `gh_pr_files`, `gh_run_list`, `gh_run_view`                                 | GitHub read authority and tool availability; explicitly excluded from unattended guests.                                                                                                                                     | No          |
@@ -1402,11 +1407,12 @@ The existing grants that let a contained command start Node, Rust, Corepack, fnm
 
 **Folders approved for a project.** The read prompt's primary action stays **Allow reads for this
 chat**. When every target of a read-outside-the-project command is an existing directory the guard
-accepts (never a browser profile or desktop keyring folder, such as `~/.mozilla`, Chrome's profile
-folder or `~/.local/share/keyrings`), outside Copse's own profile folder (`~/.copse` or
-`$COPSE_DIR`), and the project holds fewer
-than 64 folders, the prompt also shows an unticked box, **Keep this folder readable in every chat in
-this project**. Approving with it ticked stores the folder's canonical path under
+accepts (never a known browser, mail or keyring profile folder listed in `HOME_CREDENTIAL_PATHS`,
+such as `~/.mozilla`, Chrome's profile folder, `~/.thunderbird`, `~/Library/Mail`,
+`~/.local/share/keyrings` or KDE's wallet folder, the last two also under a relocated
+`$XDG_DATA_HOME`), outside Copse's own profile folder (`~/.copse` or `$COPSE_DIR`), and the project
+holds fewer than 64 folders, the prompt also shows an unticked box, **Keep this folder readable in
+every chat in this project**. Approving with it ticked stores the folder's canonical path under
 `sandboxReadProjectFolders`, keyed by project root like remembered port binding, so every thread of
 that project reads it from then on, across restarts, and no other project does. It grants only the
 project folder, not also a chat grant, so removing the folder in Settings or turning on Workspace only
@@ -1421,7 +1427,8 @@ Inside an approved folder the overlay denies credential names: `.env`, `.env.*`,
 keystore suffixes (`.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.ppk`, `.asc`, `.p8`),
 `id_*`, `*secret*`, `*credential*`, `.npmrc`, `.netrc` and the other `SENSITIVE_BASENAMES`, browser and
 keyring stores (`logins.json`, `key4.db`, `cookies.sqlite`, `Login Data`, `Cookies`, `Local State`,
-`*.keyring`, `*.keychain-db`), and the
+`Extension Cookies`, Safari's `*.binarycookies`, `*.keyring`, `*.keychain-db`, KDE's `*.kwl`), and
+the
 `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker` and other credential directories at any depth, all in
 any letter case. The list is a superset of what `sensitiveTargetReason` calls a credential, and a
 test holds the two together.

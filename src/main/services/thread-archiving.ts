@@ -1,6 +1,7 @@
 import type { ThreadArchiveResult, ThreadLiveResources } from '@shared/threads/archive-thread.ts'
 import type { Thread } from '@shared/types/thread.ts'
 import { disposeAcpSession } from './acp/acp-session-pool.ts'
+import { discardCodeCellContainer } from './code-mode/code-mode-service.ts'
 import {
   hasThreadBackgroundProcesses,
   stopSupervisedBackgroundProcessesForThread,
@@ -34,6 +35,8 @@ export interface ThreadArchivingDependencies {
   destroyTerminals: (threadId: string) => Promise<unknown>
   stopBackgroundProcesses: (owner: { projectId: string; threadId: string }) => Promise<unknown>
   disposeAcp: (threadId: string) => Promise<unknown>
+  /** Remove the thread's code-cell container, here and in the turn host, if it has one. */
+  discardCodeCells: (owner: { projectId: string; threadId: string }) => Promise<unknown>
   removeWorktree: typeof archiveThreadWorktree
 }
 
@@ -49,6 +52,7 @@ const defaultDependencies: ThreadArchivingDependencies = {
   destroyTerminals: destroyTerminalSessionsForThread,
   stopBackgroundProcesses: stopSupervisedBackgroundProcessesForThread,
   disposeAcp: (threadId) => disposeAcpSession(threadId, { preserveForResume: true }),
+  discardCodeCells: discardCodeCellContainer,
   removeWorktree: archiveThreadWorktree,
 }
 
@@ -144,6 +148,12 @@ export async function archiveStoredThread(
       const archivedAt = Date.now()
       const patch: Partial<Omit<Thread, 'messages'>> = { archivedAt, updatedAt: archivedAt }
       await dependencies.updateMeta(projectId, threadId, patch)
+      // An idle thread is archived without `stopProcesses`, so its code-cell
+      // container (code mode) goes here. Not awaited: the pool forgets the
+      // container before this returns, and removing it is the engine's work.
+      dependencies.discardCodeCells(owner).catch((error: unknown) => {
+        console.warn("[thread-archiving] Could not remove the thread's code container:", error)
+      })
       return { status: 'archived', archivedAt, worktree }
     })
   } finally {
