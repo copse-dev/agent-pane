@@ -89,6 +89,7 @@ import {
   buildToolRunDisplayItems,
   bumpUiScale,
   canOpenWorkspaceFileInBrowser,
+  canSteerQueuedMessage,
   canonicalAcpAgentId,
   clamp,
   classifyAutomationFailureMessage,
@@ -203,11 +204,15 @@ import {
   init_automations,
   init_automations_plugin,
   init_background_threads,
+  init_chatgpt_plan,
   init_chatgpt_plan_section,
   init_clamp,
   init_composite_intellect,
+  init_confirmation_declined,
   init_context_menu,
   init_context_window_advice,
+  init_copse_machines,
+  init_copse_machines_section,
   init_copse_tool_call,
   init_custom_providers_section,
   init_developer_mode,
@@ -247,6 +252,7 @@ import {
   init_perf,
   init_persistence,
   init_plugin_manifest,
+  init_plugin_model,
   init_product_announcement_dialog,
   init_projects,
   init_prompt_attachments,
@@ -293,6 +299,8 @@ import {
   isAutomationPendingStart,
   isBestValueChatModel,
   isBlankThread,
+  isChatGptPlanModel,
+  isConfirmationDeclined,
   isCopseServerName,
   isCopseToolCall,
   isDynamicModel,
@@ -303,6 +311,7 @@ import {
   isProjectSwitchInFlight,
   isRasterImagePath,
   isReasoningLevel,
+  isRemoteAgentModel,
   isReviewerInputCall,
   isRightPanelMaximized,
   isRightPanelPosition,
@@ -327,6 +336,7 @@ import {
   loadThreads,
   localBenchmarkScore,
   locateMessage,
+  machineTitle,
   mark,
   markAutomationRunFailed,
   markNavigationRestored,
@@ -372,6 +382,7 @@ import {
   parseAcpModel,
   parseAcpModelSelection,
   parseGithubPrUrl,
+  parsePluginModelSelection,
   parseRemoteAgentModel,
   parseRemoteAgentModelSelection,
   parseThreadProposal,
@@ -385,6 +396,7 @@ import {
   proposingThreadId,
   queuedMessageIds,
   queuedPayloadText,
+  queuedSteeringIsBusy,
   recordContextTrim,
   recordThreadArchives,
   recordThreadVideos,
@@ -393,6 +405,7 @@ import {
   refreshProjectThreadWorktrees,
   registerPromptAttachments,
   releaseHeldMessage,
+  reloadThreadFromDisk,
   relocateProject,
   remoteAgentGroupLabel,
   removeProject,
@@ -462,6 +475,7 @@ import {
   sortThreadsNewestFirst,
   splitAppendedReminders,
   startHumanTurnTree,
+  steerQueuedMessage,
   stripShellCdPrefix,
   stripUrlTrailingPunctuation,
   sumSubagentUsage,
@@ -474,6 +488,7 @@ import {
   syncAgentActivity,
   syncFilesPaneDom,
   takeSendNowAbort,
+  threadNoticeText,
   threadPrRelationships,
   threadProposalFileSummary,
   threadProposalStatus,
@@ -491,8 +506,8 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-DTO7KK4V.js";
-import "./chunk-X6JZSFJR.js";
+} from "./chunk-NWQ3UWJZ.js";
+import "./chunk-D6VXI7H3.js";
 import {
   init_actions,
   init_confirm_dialog,
@@ -510,7 +525,7 @@ import {
 import {
   createSshWorkspaceConsent,
   init_ssh_workspace_consent
-} from "./chunk-AYSMJRFY.js";
+} from "./chunk-D5TMMZDL.js";
 import {
   StreamingMarkdownRenderer,
   appLinkDecorator,
@@ -591,7 +606,7 @@ import {
   warningIcon,
   workspaceLinkTargetFromHref,
   zapIcon
-} from "./chunk-JSCSK6EX.js";
+} from "./chunk-GAQ32PYI.js";
 import {
   init_nullish,
   isDefined,
@@ -1084,9 +1099,9 @@ var init_tokens = __esm({
   }
 });
 
-// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/styles/default.css
+// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/styles/default.css
 var init_default = __esm({
-  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/styles/default.css"() {
+  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/styles/default.css"() {
   }
 });
 
@@ -2370,10 +2385,10 @@ function mountPanelModeControls(store2, api2, opts = {}) {
       );
     }, syncOverflowBadge = function(overflowed) {
       const changesOverflowed = overflowed.some((btn) => btn.dataset["panelControl"] === "changes");
-      const pending = store2.getState().stagedDiffs.length;
-      const show2 = changesOverflowed && pending > 0;
+      const pending2 = store2.getState().stagedDiffs.length;
+      const show2 = changesOverflowed && pending2 > 0;
       overflowBadge.hidden = !show2;
-      overflowBadge.textContent = show2 ? String(pending) : "";
+      overflowBadge.textContent = show2 ? String(pending2) : "";
       overflowTrigger.classList.toggle("has-pending", show2);
     };
     const overflowBadge = el("span", {
@@ -2505,13 +2520,13 @@ function mountPanelModeControls(store2, api2, opts = {}) {
     else btn.removeAttribute("data-experimental-hidden");
   }
   function syncExperimentalBtns() {
-    const pending = [];
+    const pending2 = [];
     for (const def of PANEL_CONTROL_DEFS) {
       const btn = buttons.get(def.id);
       if (!btn) continue;
       if (def.experimentalPlugin) {
         const pluginId = def.experimentalPlugin;
-        pending.push(
+        pending2.push(
           api2.plugins.list().then((res) => {
             applyGate(
               btn,
@@ -2522,7 +2537,7 @@ function mountPanelModeControls(store2, api2, opts = {}) {
           })
         );
       } else if (def.enabledSetting) {
-        pending.push(
+        pending2.push(
           api2.settings.get(def.enabledSetting).then((enabled) => {
             applyGate(btn, enabled === true);
           }).catch(() => {
@@ -2531,21 +2546,21 @@ function mountPanelModeControls(store2, api2, opts = {}) {
         );
       }
     }
-    void Promise.all(pending).then(() => {
+    void Promise.all(pending2).then(() => {
       syncOverflow?.();
     });
   }
   function syncChangesBadge() {
     if (!changesBadge) return;
-    const pending = store2.getState().stagedDiffs.length;
+    const pending2 = store2.getState().stagedDiffs.length;
     const changesBtn = buttons.get("changes");
-    changesBadge.hidden = pending === 0;
-    changesBadge.textContent = String(pending);
-    changesBtn?.classList.toggle("has-pending", pending > 0);
+    changesBadge.hidden = pending2 === 0;
+    changesBadge.textContent = String(pending2);
+    changesBtn?.classList.toggle("has-pending", pending2 > 0);
     if (changesBtn) {
       setTooltip(
         changesBtn,
-        pending > 0 ? `Open review \u2014 ${String(pending)} pending ${pending === 1 ? "diff" : "diffs"}` : "Open review"
+        pending2 > 0 ? `Open review \u2014 ${String(pending2)} pending ${pending2 === 1 ? "diff" : "diffs"}` : "Open review"
       );
     }
     syncOverflow?.();
@@ -4046,6 +4061,294 @@ var init_automation_dialog = __esm({
   }
 });
 
+// src/shared/thread-movable.ts
+function hasValue(meta, field) {
+  const value = Reflect.get(meta, field);
+  if (value === void 0 || value === null) return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === "object") return Object.keys(value).length > 0;
+  return true;
+}
+function whyThreadCannotMove(facts) {
+  const { meta } = facts;
+  if (meta === null) return "There is no such thread.";
+  if (hasValue(meta, "sideChat")) return "A side chat stays with its thread.";
+  if (hasValue(meta, "automation")) return "An automation\u2019s thread stays on this computer.";
+  if (facts.agentSession || hasValue(meta, "remoteAgentLink") || hasValue(meta, "cursorAgentIds") || hasValue(meta, "importedSession"))
+    return "This thread is tied to an agent session that cannot move with it.";
+  if (facts.containerRun) return "Wait for this thread\u2019s container run to finish.";
+  if (!hasValue(meta, "worktree"))
+    return "Only a thread with its own worktree can move. Give it one first.";
+  if (hasValue(meta, "pendingMessages"))
+    return "This thread has queued prompts. Send or remove them first.";
+  return null;
+}
+function whyModelCannotMove(model) {
+  if (model === void 0 || model === "") return null;
+  if (isChatGptPlanModel(model))
+    return "Its model signs in with a ChatGPT plan, which runs only on this computer. Pick another model first.";
+  if (parsePluginModelSelection(model) !== null)
+    return "Its model comes from a plugin, which runs only on this computer. Pick another model first.";
+  if (isRemoteAgentModel(model))
+    return "It runs on a remote agent, which a Copse machine does not connect to.";
+  return null;
+}
+var init_thread_movable = __esm({
+  "src/shared/thread-movable.ts"() {
+    init_chatgpt_plan();
+    init_plugin_model();
+    init_remote_agent();
+  }
+});
+
+// src/renderer/views/thread-machine-placement.ts
+function keyOf(list) {
+  return list.map(
+    (entry) => `${entry.projectId}/${entry.threadId}@${entry.hostId}:${String(entry.comingBack)}:${String(entry.handing)}:${entry.machine?.state ?? "gone"}`
+  ).join("\n");
+}
+async function showThreadNotices(api2) {
+  const notices = await api2.takeThreadNotices().catch(() => []);
+  for (const notice of notices) showToast(threadNoticeText(notice), { durationMs: NOTICE_TOAST_MS });
+}
+function refreshThreadPlacements(api2) {
+  if (pending === null) return readPlacements(api2);
+  const readAgain = () => {
+    again = null;
+    return refreshThreadPlacements(api2);
+  };
+  again ??= pending.then(readAgain, readAgain);
+  return again;
+}
+function readPlacements(api2) {
+  pending = Promise.all([
+    api2.copseMachines.threadPlacements().catch(() => placements),
+    api2.settings.get("copseMachinesEnabled").catch(() => false),
+    api2.settings.get("model").catch(() => void 0),
+    showThreadNotices(api2.copseMachines)
+  ]).then(([next, enabled, model]) => {
+    const changed = keyOf(placements) !== keyOf(next) || machinesOn !== (enabled === true);
+    const gone = placements.filter(
+      (entry) => !next.some(
+        (other) => other.projectId === entry.projectId && other.threadId === entry.threadId
+      )
+    );
+    placements = next;
+    machinesOn = enabled === true;
+    defaultModel = typeof model === "string" ? model : void 0;
+    if (changed) for (const listener of listeners) listener();
+    for (const entry of gone)
+      for (const listener of returnListeners)
+        listener({ projectId: entry.projectId, threadId: entry.threadId });
+  }).finally(() => {
+    pending = null;
+  });
+  return pending;
+}
+function onThreadPlacementsChange(listener) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+function onThreadReturned(listener) {
+  returnListeners.add(listener);
+  return () => {
+    returnListeners.delete(listener);
+  };
+}
+function threadPlacementOf(projectId, threadId) {
+  return placements.find((entry) => entry.projectId === projectId && entry.threadId === threadId) ?? null;
+}
+function placementLabels(placement) {
+  return placement.comingBack ? {
+    badge: "Coming back",
+    chip: "Coming back from a Copse machine",
+    explanation: "This thread is on its way back from a Copse machine and runs nowhere until it arrives. Bring it back again, or let go of the machine, from its menu in the sidebar."
+  } : {
+    badge: "Machine",
+    chip: "Runs on a Copse machine",
+    explanation: "This thread\u2019s turns run on a Copse machine. Bring it back from its menu in the sidebar."
+  };
+}
+function errorText(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function handKey(projectId, threadId) {
+  return `${projectId}/${threadId}`;
+}
+function handingThread(projectId, threadId) {
+  return handingHere.has(handKey(projectId, threadId)) || threadPlacementOf(projectId, threadId)?.handing === true;
+}
+async function hand(api2, thread, doing, done, run4) {
+  const key = handKey(thread.projectId, thread.threadId);
+  handingHere.add(key);
+  for (const listener of listeners) listener();
+  const dismiss = showToast(doing, { durationMs: HAND_TOAST_MS });
+  const result = await run4().catch((error) => ({
+    ok: false,
+    error: errorText(error)
+  }));
+  handingHere.delete(key);
+  dismiss();
+  await refreshThreadPlacements(api2);
+  for (const listener of listeners) listener();
+  if (result.ok) showToast(result.notice === void 0 ? done : `${done} ${result.notice}`);
+  else if (result.error !== "declined") showToast(result.error, { variant: "error" });
+  return result;
+}
+function machinesToMoveTo(machines, now) {
+  return machines.filter(
+    (machine) => machine.state === "running" && (machine.endsAt === void 0 || machine.endsAt === 0 || machine.endsAt - now > MIN_LEFT_MS)
+  );
+}
+function unavailable(label, detail) {
+  return {
+    label,
+    disabled: true,
+    ...detail === void 0 ? {} : { detail },
+    onSelect: () => {
+    }
+  };
+}
+function machineChoices(view, taken, now, move) {
+  if (view.threadsMove === false)
+    return [
+      unavailable(
+        "Threads move only with turns in the background and on hosts",
+        "Turn on \u201CRun each turn in a background process\u201D (Settings \u2192 Agent) and \u201CRun an SSH project\u2019s turns on its host\u201D (Settings \u2192 Experimental), then relaunch Copse"
+      )
+    ];
+  const open = machinesToMoveTo(view.machines, now);
+  if (open.length === 0)
+    return [
+      unavailable(
+        view.machines.some((machine) => machine.state === "running") ? "No Copse machine has an hour left" : "No Copse machine is running"
+      )
+    ];
+  return open.map((machine) => ({
+    label: machineTitle(machine),
+    ...taken.has(machine.hostId) ? { disabled: true, detail: "has a thread of this project" } : {},
+    onSelect: () => {
+      move(machine.hostId);
+    }
+  }));
+}
+async function chooseMachine(api2, projectId, threadId, x2, y2) {
+  const view = await api2.copseMachines.view();
+  const taken = new Set(
+    placements.filter((entry) => entry.projectId === projectId).map((entry) => entry.hostId)
+  );
+  showContextMenu(x2, y2, [
+    { heading: "Move to machine" },
+    ...machineChoices(view, taken, Date.now(), (hostId) => {
+      void hand(
+        api2,
+        { projectId, threadId },
+        "Moving the thread to the machine\u2026",
+        "The thread is on the machine now.",
+        () => api2.copseMachines.moveThread(projectId, threadId, hostId)
+      );
+    })
+  ]);
+}
+function placedEntries(api2, placement, running) {
+  const { projectId, threadId, machine, hostId } = placement;
+  const busy = handingThread(projectId, threadId) ? { disabled: true, detail: HANDING } : running ? { disabled: true, detail: TURN_RUNS } : {};
+  const thread = { projectId, threadId };
+  const entries = [
+    {
+      label: "Bring back to this computer",
+      ...busy,
+      onSelect: () => {
+        void hand(
+          api2,
+          thread,
+          "Bringing the thread back\u2026",
+          "The thread is back on this computer.",
+          () => api2.copseMachines.bringThreadBack(projectId, threadId)
+        ).then((result) => {
+          if (result.ok) unreachable.delete(hostId);
+          else unreachable.add(hostId);
+          for (const listener of listeners) listener();
+        });
+      }
+    }
+  ];
+  if (machine?.state === "stopped")
+    entries.push({
+      label: "Start the machine",
+      onSelect: () => {
+        void hand(
+          api2,
+          thread,
+          "Starting the machine\u2026",
+          "The machine is running again.",
+          () => api2.copseMachines.resume(machine.id)
+        ).then((result) => {
+          if (result.ok) unreachable.delete(hostId);
+        });
+      }
+    });
+  if (machine === null || machine !== void 0 && machine.state !== "running" || unreachable.has(hostId))
+    entries.push({
+      label: "Let go of the machine\u2026",
+      ...busy,
+      onSelect: () => {
+        void hand(
+          api2,
+          thread,
+          "Letting go of the machine\u2026",
+          "The thread continues on this computer.",
+          () => api2.copseMachines.letThreadGo(projectId, threadId)
+        );
+      }
+    });
+  return entries;
+}
+function threadMachineMenuEntries(api2, project, thread, at2) {
+  const running = thread.status === "running";
+  const placement = threadPlacementOf(project.id, thread.id);
+  if (placement !== null) return placedEntries(api2, placement, running);
+  if (!at2.canMutate || !machinesOn || project.sshHost !== void 0 || project.missing === true)
+    return [];
+  const cannot = whyThreadCannotMove({ meta: thread, agentSession: false, containerRun: false }) ?? whyModelCannotMove(thread.model ?? defaultModel) ?? (handingThread(project.id, thread.id) ? HANDING : running ? TURN_RUNS : null);
+  return [
+    {
+      label: "Move to machine\u2026",
+      ...cannot === null ? {} : { disabled: true, detail: cannot },
+      onSelect: () => {
+        void chooseMachine(api2, project.id, thread.id, at2.x, at2.y).catch((error) => {
+          showToast(errorText(error), { variant: "error" });
+        });
+      }
+    }
+  ];
+}
+var MIN_LEFT_MS, HAND_TOAST_MS, NOTICE_TOAST_MS, placements, machinesOn, defaultModel, handingHere, pending, again, unreachable, listeners, returnListeners, TURN_RUNS, HANDING;
+var init_thread_machine_placement = __esm({
+  "src/renderer/views/thread-machine-placement.ts"() {
+    init_copse_machines();
+    init_thread_movable();
+    init_context_menu();
+    init_copse_machines_section();
+    init_toast();
+    MIN_LEFT_MS = 60 * 6e4;
+    HAND_TOAST_MS = 15 * 6e4;
+    NOTICE_TOAST_MS = 6e4;
+    placements = [];
+    machinesOn = false;
+    handingHere = /* @__PURE__ */ new Set();
+    pending = null;
+    again = null;
+    unreachable = /* @__PURE__ */ new Set();
+    listeners = /* @__PURE__ */ new Set();
+    returnListeners = /* @__PURE__ */ new Set();
+    TURN_RUNS = "Wait for this thread\u2019s turn to finish.";
+    HANDING = "Moving\u2026";
+  }
+});
+
 // src/renderer/controller/automation-held-runs.ts
 function heldAutomationRuns(runs) {
   return runs.filter(
@@ -4318,7 +4621,7 @@ function createThreadFilter(store2, api2, changed) {
   const matches3 = /* @__PURE__ */ new Set();
   let generation = 0;
   let timer;
-  let pending = false;
+  let pending2 = false;
   let waiting2 = false;
   let failed = false;
   const notify = () => {
@@ -4332,7 +4635,7 @@ function createThreadFilter(store2, api2, changed) {
     generation += 1;
     clearTimeout(timer);
     matches3.clear();
-    pending = false;
+    pending2 = false;
     waiting2 = false;
     failed = false;
     void api2.threads.cancelRequestSearch().catch(() => {
@@ -4352,7 +4655,7 @@ function createThreadFilter(store2, api2, changed) {
     waiting2 = true;
     timer = setTimeout(() => {
       waiting2 = false;
-      pending = true;
+      pending2 = true;
       notify();
       const run4 = async () => {
         try {
@@ -4373,7 +4676,7 @@ function createThreadFilter(store2, api2, changed) {
           failed = true;
         }
         if (!isCurrent()) return;
-        pending = false;
+        pending2 = false;
         notify();
       };
       void run4();
@@ -4384,7 +4687,7 @@ function createThreadFilter(store2, api2, changed) {
     cancel,
     matches: matches3,
     get pending() {
-      return pending;
+      return pending2;
     },
     get waiting() {
       return waiting2;
@@ -4553,13 +4856,13 @@ function deriveActivity(input) {
 }
 function foldScheduleRuns(recent, scheduleOf) {
   const buckets = /* @__PURE__ */ new Map();
-  const keyOf = (row2) => {
+  const keyOf2 = (row2) => {
     const schedule = row2.threadId === null ? void 0 : scheduleOf.get(row2.threadId);
     if (!schedule || row2.projectId === null) return null;
     return `${row2.state}:${row2.projectId}:${schedule.id}`;
   };
   for (const row2 of recent) {
-    const key = keyOf(row2);
+    const key = keyOf2(row2);
     if (key === null) continue;
     buckets.set(key, [...buckets.get(key) ?? [], row2]);
   }
@@ -5215,6 +5518,8 @@ function mountApprovalDialog(api2, store2, options = {}) {
   const queue = [];
   let batch = [];
   let active2 = false;
+  let openingProtected = null;
+  let focusEpoch = 0;
   let coalesceScheduled = false;
   let cancelCoalesce = null;
   let cancelSettle = null;
@@ -5229,7 +5534,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
     return typeof document !== "undefined" && document.visibilityState === "hidden";
   }
   function isShowable(req) {
-    if (isWindowHidden()) return false;
+    if (isWindowHidden() || req.protectedGrantReview && !document.hasFocus()) return false;
     if (isSettingsDialogOpen() && !req.showWhileSettingsOpen) return false;
     if (!req.threadId) return true;
     const activeThreadId = store2.getState().activeThreadId;
@@ -5251,9 +5556,11 @@ function mountApprovalDialog(api2, store2, options = {}) {
   function syncAttention() {
     const activeThreadId = store2.getState().activeThreadId;
     const hidden = isWindowHidden();
-    const waiting2 = queue.map((req) => req.threadId ? attentionThreadId(store2, req.threadId) : void 0).filter(
-      (id) => !!id && (hidden || isSettingsDialogOpen() || id !== activeThreadId)
-    );
+    const focused = document.hasFocus();
+    const waiting2 = queue.flatMap((req) => {
+      const id = req.threadId ? attentionThreadId(store2, req.threadId) : void 0;
+      return id && (hidden || isSettingsDialogOpen() || id !== activeThreadId || req.protectedGrantReview && !focused) ? [id] : [];
+    });
     setAttentionThreads(store2, "approval", waiting2);
     const hiddenBySettings = queue.filter(
       (req) => !req.showWhileSettingsOpen && (!req.threadId || attentionThreadId(store2, req.threadId) === activeThreadId || activeThreadId !== null && proposingThreadId(store2, req.threadId) === activeThreadId)
@@ -5264,7 +5571,9 @@ function mountApprovalDialog(api2, store2, options = {}) {
   }
   function drainShowableIntoBatch() {
     if (batch.some((req) => req.standalone)) return 0;
-    const standaloneIndex = queue.findIndex((req) => req.standalone && isShowable(req));
+    const standaloneIndex = queue.findIndex(
+      (req) => req.standalone && !req.protectedGrantReview && isShowable(req)
+    );
     if (batch.length === 0 && standaloneIndex >= 0) {
       const [request] = queue.splice(standaloneIndex, 1);
       if (request) batch.push(request);
@@ -5273,7 +5582,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
     let moved = 0;
     for (let i2 = 0; i2 < queue.length; ) {
       const req = queue[i2];
-      if (req && !req.standalone && isShowable(req)) {
+      if (req && !req.standalone && !req.protectedGrantReview && isShowable(req)) {
         queue.splice(i2, 1);
         batch.push(req);
         moved++;
@@ -5296,7 +5605,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
     return batch.length === 1 ? batch[0] ?? null : null;
   }
   function approveOnceGrant() {
-    return soloRequest()?.approveOnceLabel ?? "";
+    return batch.some((req) => req.protectedGrantReview) ? "" : soloRequest()?.approveOnceLabel ?? "";
   }
   function detailsToggle() {
     const toggle = el(
@@ -5383,7 +5692,8 @@ function mountApprovalDialog(api2, store2, options = {}) {
         return el("div", { class: "approval-item" }, ...rowChildren);
       })
     );
-    approveButton.textContent = count > 1 ? `Approve all (${String(count)})` : soloRequest()?.approveLabel ?? "Approve";
+    const protectedReview = batch.some((req) => req.protectedGrantReview);
+    approveButton.textContent = protectedReview ? count > 1 ? `Review permissions (${String(count)})` : "Review permission" : count > 1 ? `Approve all (${String(count)})` : soloRequest()?.approveLabel ?? "Approve";
     rejectButton.textContent = count > 1 ? `Reject all (${String(count)})` : "Reject";
     const onceLabel = approveOnceGrant();
     const showOnce = onceLabel !== "" && (!collapseDetails || detailsExpanded);
@@ -5394,13 +5704,13 @@ function mountApprovalDialog(api2, store2, options = {}) {
     approveButton.classList.toggle("ui-btn-primary", !showOnce);
     approveButton.classList.toggle("ui-btn-secondary", showOnce);
     renderTrustOffer();
-    const grant = onceLabel !== "" ? null : rememberGrant();
+    const grant = protectedReview || onceLabel !== "" ? null : rememberGrant();
     rememberLabel.hidden = grant === null;
     if (grant === null) rememberInput.checked = false;
     else rememberLabelText.textContent = grant;
     const leaseLabel = batch[0]?.turnTreeLeaseLabel;
     const leaseSubject = batch[0]?.turnTreeLeaseSubject;
-    const offersTurnTreeLease = batch.length > 0 && leaseLabel !== void 0 && leaseSubject !== void 0 && batch.every(
+    const offersTurnTreeLease = !protectedReview && batch.length > 0 && leaseLabel !== void 0 && leaseSubject !== void 0 && batch.every(
       (request) => request.allowTurnTreeLease === true && request.turnTreeLeaseLabel === leaseLabel && request.turnTreeLeaseSubject === leaseSubject
     );
     turnTreeLeaseLabel.hidden = !offersTurnTreeLease;
@@ -5466,13 +5776,39 @@ function mountApprovalDialog(api2, store2, options = {}) {
       approveOnceButton.disabled = false;
     }, settleMs);
   }
+  function openProtected(req) {
+    if (openingProtected !== null) return;
+    openingProtected = req.id;
+    const openedAtFocus = focusEpoch;
+    void api2.approval.openProtected(req.id).then(
+      (result) => {
+        if (result !== "deferred" || openingProtected !== req.id) return;
+        openingProtected = null;
+        syncAttention();
+        if (focusEpoch !== openedAtFocus) scheduleShow2();
+      },
+      (error) => {
+        if (openingProtected === req.id) {
+          openingProtected = null;
+          syncAttention();
+        }
+        console.error("Could not open protected shell approval", error);
+      }
+    );
+  }
   function show2() {
-    if (active2) return;
+    if (active2 || openingProtected !== null) return;
     if (cancelCoalesce) {
       cancelCoalesce();
       cancelCoalesce = null;
     }
     coalesceScheduled = false;
+    const next = queue.find((req) => req.standalone && isShowable(req)) ?? queue.find(isShowable);
+    if (next?.protectedGrantReview) {
+      openProtected(next);
+      syncAttention();
+      return;
+    }
     if (drainShowableIntoBatch() === 0) {
       syncAttention();
       return;
@@ -5498,7 +5834,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
     syncAttention();
   }
   function scheduleShow2() {
-    if (active2 || coalesceScheduled) return;
+    if (active2 || openingProtected !== null || coalesceScheduled) return;
     if (!queue.some(isShowable)) {
       syncAttention();
       return;
@@ -5537,6 +5873,10 @@ function mountApprovalDialog(api2, store2, options = {}) {
   function removeCancelled(id) {
     const queueIdx = queue.findIndex((req) => req.id === id);
     if (queueIdx >= 0) queue.splice(queueIdx, 1);
+    if (openingProtected === id) {
+      openingProtected = null;
+      show2();
+    }
     const wasStandalone = batch.some((req) => req.id === id && req.standalone);
     const wasInBatch = batch.some((req) => req.id === id);
     batch = batch.filter((req) => req.id !== id);
@@ -5587,6 +5927,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
       approveLabel,
       collapseDetails,
       approveOnceLabel,
+      protectedGrantReview,
       showWhileSettingsOpen,
       standalone,
       allowTurnTreeLease,
@@ -5597,7 +5938,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
     }) => {
       if (queue.some((request) => request.id === id) || batch.some((request) => request.id === id))
         return;
-      const pending = {
+      const pending2 = {
         id,
         threadId,
         title,
@@ -5613,6 +5954,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
         approveLabel,
         collapseDetails,
         approveOnceLabel,
+        protectedGrantReview,
         showWhileSettingsOpen,
         standalone,
         allowTurnTreeLease,
@@ -5623,8 +5965,8 @@ function mountApprovalDialog(api2, store2, options = {}) {
         receivedAt: Date.now(),
         arrival: arrivals++
       };
-      queue.push(pending);
-      if (active2 && pending.standalone && isShowable(pending) && !batch.some((req) => req.standalone)) {
+      queue.push(pending2);
+      if (active2 && pending2.standalone && isShowable(pending2) && !batch.some((req) => req.standalone)) {
         queue.unshift(...batch);
         batch = [];
         closeDialog();
@@ -5632,7 +5974,7 @@ function mountApprovalDialog(api2, store2, options = {}) {
         clearSettle();
         show2();
         if (dialog.open) startSettle();
-      } else if (active2 && !batch.some((req) => req.standalone) && isSettingsDialogOpen() && pending.showWhileSettingsOpen) {
+      } else if (active2 && !batch.some((req) => req.standalone) && isSettingsDialogOpen() && pending2.showWhileSettingsOpen) {
         queue.unshift(...batch);
         batch = [];
         closeDialog();
@@ -5661,6 +6003,10 @@ function mountApprovalDialog(api2, store2, options = {}) {
       withdrawUnshowable();
       syncAttention();
     } else show2();
+  });
+  window.addEventListener("focus", () => {
+    focusEpoch += 1;
+    show2();
   });
   settingsDialog?.addEventListener("settings-open", () => {
     withdrawUnshowable();
@@ -5693,10 +6039,17 @@ function mountApprovalDialog(api2, store2, options = {}) {
       bodyAdvice: req.bodyAdvice,
       bodyFooter: req.bodyFooter,
       type: req.type,
-      receivedAt: req.receivedAt
+      receivedAt: req.receivedAt,
+      ...req.protectedGrantReview ? { protectedGrantReview: true } : {}
     })),
     answerOnce: (id, approved) => {
-      if (!batch.some((req) => req.id === id) && !queue.some((req) => req.id === id)) return false;
+      const request = [...batch, ...queue].find((req) => req.id === id);
+      if (!request) return false;
+      if (approved && request.protectedGrantReview) {
+        if (openingProtected !== null && openingProtected !== id) return false;
+        openProtected(request);
+        return true;
+      }
       removeCancelled(id);
       void api2.approval.respond(id, approved, false, "once");
       return true;
@@ -5852,8 +6205,9 @@ function createActivityView(api2, store2, sources3, deps, host) {
       button2.disabled = true;
       button2.dataset["answered"] = "true";
     }
+    const protectedReview = row2.approval?.protectedGrantReview === true;
     const sent = sources3.approvals.answerOnce(row2.requestId, approved);
-    status.textContent = !sent ? "That request was already answered." : approved ? `Approved once for ${row2.threadTitle}.` : `Rejected for ${row2.threadTitle}.`;
+    status.textContent = !sent ? "That request was already answered." : approved ? protectedReview ? `Permission review requested for ${row2.threadTitle}.` : `Approved once for ${row2.threadTitle}.` : `Rejected for ${row2.threadTitle}.`;
     scheduleRender();
   }
   function hasAnswer(requestId) {
@@ -6071,6 +6425,7 @@ function createActivityView(api2, store2, sources3, deps, host) {
     const decide = [];
     if (row2.state === "needs-approval" && row2.approval) {
       const title = row2.approval.title;
+      const approveLabel = row2.approval.protectedGrantReview === true ? "Review permission" : "Approve";
       decide.push(
         button(
           "ui-btn-secondary activity-reject",
@@ -6085,11 +6440,11 @@ function createActivityView(api2, store2, sources3, deps, host) {
       const approve = button(
         "ui-btn-primary activity-approve",
         "approve",
-        "Approve",
+        approveLabel,
         () => {
           answerApproval(row2, true);
         },
-        `Approve: ${title} (${row2.threadTitle})`
+        `${approveLabel}: ${title} (${row2.threadTitle})`
       );
       approve.disabled = settling;
       decide.push(approve);
@@ -7197,12 +7552,12 @@ var init_thread_history_editor = __esm({
 
 // src/renderer/controller/automation-fold.ts
 function foldAutomationRuns(runs, needsYou) {
-  const pending = runs.filter((run4) => needsYou(run4.id));
+  const pending2 = runs.filter((run4) => needsYou(run4.id));
   const rest = runs.filter((run4) => !needsYou(run4.id));
   const working = rest.filter((run4) => run4.status === "running" || isAutomationPendingStart(run4));
   const failed = rest.filter((run4) => run4.status === "error");
   return [
-    ...pending.length > PENDING_COLLAPSE_ABOVE ? [{ kind: "pending", runs: pending }] : pending.map((run4) => ({ kind: "run", run: run4 })),
+    ...pending2.length > PENDING_COLLAPSE_ABOVE ? [{ kind: "pending", runs: pending2 }] : pending2.map((run4) => ({ kind: "run", run: run4 })),
     ...working.map((run4) => ({ kind: "run", run: run4 })),
     ...failed.length >= FAILED_COLLATE_AT ? [{ kind: "failed", runs: failed }] : failed.map((run4) => ({ kind: "run", run: run4 }))
   ];
@@ -8409,10 +8764,10 @@ function mountProjectsPane(root, store2, api2) {
   const threadChangeKey = (projectId, threadId) => `${projectId}\0${threadId}`;
   let threadChangeRendered = [];
   function refreshThreadChanges(refs, opts = {}) {
-    const pending = refs.filter(
+    const pending2 = refs.filter(
       (ref) => !threadChangeInFlight.has(threadChangeKey(ref.projectId, ref.threadId))
     );
-    const batch = pending.slice(0, THREAD_CHANGE_MAX_PER_PASS);
+    const batch = pending2.slice(0, THREAD_CHANGE_MAX_PER_PASS);
     if (batch.length === 0) return;
     const generation = threadChangeGeneration;
     for (const ref of batch) threadChangeInFlight.add(threadChangeKey(ref.projectId, ref.threadId));
@@ -8432,7 +8787,7 @@ function mountProjectsPane(root, store2, api2) {
       if (generation !== threadChangeGeneration) return;
       if (changed) render2();
       const now = Date.now();
-      const rest = pending.slice(batch.length).filter(({ projectId, threadId }) => {
+      const rest = pending2.slice(batch.length).filter(({ projectId, threadId }) => {
         const cached = threadChangeCache.get(threadChangeKey(projectId, threadId));
         return !cached || now - cached.at > THREAD_CHANGE_TTL_MS;
       });
@@ -9191,12 +9546,30 @@ function mountProjectsPane(root, store2, api2) {
         },
         content
       );
+      const placement = threadPlacementOf(project.id, thread.id);
+      if (placement !== null) {
+        const labels = placementLabels(placement);
+        chatRow.append(
+          el(
+            "span",
+            {
+              class: "chat-placement-badge ui-badge",
+              role: "img",
+              "aria-label": labels.explanation,
+              "data-tooltip": labels.explanation
+            },
+            labels.badge
+          )
+        );
+      }
       chatRow.addEventListener("click", () => {
         if (renaming?.threadId === thread.id) return;
         switchProjectThread(store2, api2, project.id, thread.id);
       });
       const openThreadMenu = (x2, y2) => {
         showContextMenu(x2, y2, [
+          // A placed thread of another project can still come back from here.
+          ...canMutate ? [] : threadMachineMenuEntries(api2, project, thread, { x: x2, y: y2, canMutate }),
           ...canMutate ? [
             ...allowRename ? [
               {
@@ -9235,6 +9608,7 @@ function mountProjectsPane(root, store2, api2) {
                 followUpProjectThread(project.id, thread.id);
               }
             },
+            ...threadMachineMenuEntries(api2, project, thread, { x: x2, y: y2, canMutate }),
             {
               label: "Archive",
               onSelect: () => {
@@ -9298,7 +9672,7 @@ function mountProjectsPane(root, store2, api2) {
           ] : []
         ]);
       };
-      if (canMutate || scheduleId) {
+      if (canMutate || scheduleId || placement !== null) {
         chatRow.addEventListener("contextmenu", (e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -10122,7 +10496,7 @@ function mountProjectsPane(root, store2, api2) {
       );
       const observer2 = new IntersectionObserver((entries) => {
         if (prBackfillObserver !== observer2) return;
-        const pending = /* @__PURE__ */ new Map();
+        const pending2 = /* @__PURE__ */ new Map();
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
           observer2.unobserve(entry.target);
@@ -10132,11 +10506,11 @@ function mountProjectsPane(root, store2, api2) {
           prBackfillRequested.set(thread.projectId, requested);
           if (requested.has(thread.threadId)) continue;
           requested.add(thread.threadId);
-          const rows = pending.get(thread.projectId) ?? [];
+          const rows = pending2.get(thread.projectId) ?? [];
           rows.push({ threadId: thread.threadId, row: entry.target });
-          pending.set(thread.projectId, rows);
+          pending2.set(thread.projectId, rows);
         }
-        for (const [projectId, rows] of pending) {
+        for (const [projectId, rows] of pending2) {
           const requested = prBackfillRequested.get(projectId);
           for (let i2 = 0; i2 < rows.length; i2 += 10) {
             const batch = rows.slice(i2, i2 + 10);
@@ -10194,7 +10568,14 @@ function mountProjectsPane(root, store2, api2) {
   });
   window.addEventListener("focus", recheckStaleThreadChanges);
   document.addEventListener("visibilitychange", recheckStaleThreadChanges);
+  const refreshPlacements = () => {
+    void refreshThreadPlacements(api2);
+  };
+  refreshPlacements();
+  window.addEventListener("focus", refreshPlacements);
   const unsubs = [
+    // A move main ran on its own (at launch, the sweep) shows as it starts and ends.
+    api2.copseMachines.onThreadsChanged(refreshPlacements),
     api2.threads.onAutoArchived((event) => {
       archivedThreads.invalidate();
       invalidateProjectThreadLoads(api2, event.projectId);
@@ -10221,6 +10602,11 @@ function mountProjectsPane(root, store2, api2) {
       void archiveProjectThread(projectId, threadId);
     }),
     unsubWorkingTree,
+    onThreadPlacementsChange(render2),
+    // A bring-back copies the machine's turns into the history on disk.
+    onThreadReturned(({ projectId, threadId }) => {
+      reloadThreadFromDisk(store2, api2, projectId, threadId);
+    }),
     store2.on("projects_changed", render2),
     store2.select(
       (s) => s.sidebarProjectFilterId,
@@ -10302,6 +10688,7 @@ function mountProjectsPane(root, store2, api2) {
     threadChangeTimer = null;
     window.removeEventListener("focus", recheckStaleThreadChanges);
     document.removeEventListener("visibilitychange", recheckStaleThreadChanges);
+    window.removeEventListener("focus", refreshPlacements);
     threadChangeCache.clear();
     threadChangeInFlight.clear();
     orphanScanGeneration += 1;
@@ -10338,6 +10725,7 @@ var init_projects_pane = __esm({
     init_ipc_error_message();
     init_confirm_dialog();
     init_toast();
+    init_thread_machine_placement();
     init_automation_held_runs();
     init_automation_retained_worktrees();
     init_fork_thread3();
@@ -11904,7 +12292,7 @@ var init_turn_recovery2 = __esm({
   }
 });
 
-// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/smoothing.js
+// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/smoothing.js
 function defaultNow() {
   const perf = globalThis.performance;
   return typeof perf?.now === "function" ? perf.now() : Date.now();
@@ -12088,7 +12476,7 @@ function createInputSmoother(options) {
 }
 var DEFAULT_CHARS_PER_SECOND, DEFAULT_LAG_MS, VELOCITY_SMOOTHING_MS, MIN_CHARS_PER_MS, MAX_FRAME_GAP_MS, DRAIN_LAG_MS, MAX_BOUNDARY_EXTENSION, REDUCED_MOTION_QUERY, SYNTAX_CHARS;
 var init_smoothing = __esm({
-  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/smoothing.js"() {
+  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/smoothing.js"() {
     DEFAULT_CHARS_PER_SECOND = 600;
     DEFAULT_LAG_MS = 120;
     VELOCITY_SMOOTHING_MS = 180;
@@ -12420,7 +12808,7 @@ var init_code_block_copy = __esm({
   }
 });
 
-// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js
+// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js
 function parseDiagramSize(value) {
   if (typeof value !== "object" || value === null)
     return null;
@@ -12439,14 +12827,14 @@ function parseDiagramSize(value) {
 }
 var MAX_DIAGRAM_SOURCE_LENGTH, MAX_DIAGRAM_DIMENSION, MAX_FONT_BYTES;
 var init_mermaid_frame_protocol = __esm({
-  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js"() {
+  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js"() {
     MAX_DIAGRAM_SOURCE_LENGTH = 5e4;
     MAX_DIAGRAM_DIMENSION = 4096;
     MAX_FONT_BYTES = 4 * 1024 * 1024;
   }
 });
 
-// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-isolated.js
+// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-isolated.js
 function copyBytes(data) {
   if (data instanceof ArrayBuffer)
     return data.slice(0);
@@ -12531,7 +12919,7 @@ function createMermaidFrame(source, options) {
 }
 var ISOLATED_DIAGRAM_ATTRIBUTE, MOUNTABLE_SELECTOR;
 var init_mermaid_isolated = __esm({
-  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-isolated.js"() {
+  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-isolated.js"() {
     init_mermaid_frame_protocol();
     ISOLATED_DIAGRAM_ATTRIBUTE = "data-isolated-diagram";
     MOUNTABLE_SELECTOR = `.mermaid-diagram.mermaid-diagram--pending:not(.stream-fence-forming):not([${ISOLATED_DIAGRAM_ATTRIBUTE}])`;
@@ -12849,8 +13237,9 @@ function attachTableCopyButtons(root) {
     const shell2 = el("div", { class: "table-copy-shell" });
     parent.insertBefore(shell2, table);
     const scroll = el("div", { class: "table-copy-scroll" });
-    scroll.append(table);
     shell2.append(scroll);
+    if (typeof scroll.moveBefore === "function") scroll.moveBefore(table, null);
+    else scroll.append(table);
     const copyBtn = el(
       "button",
       { type: "button", class: "table-copy", "aria-label": "Copy table as TSV" },
@@ -12877,6 +13266,341 @@ var init_table_copy = __esm({
     COPY_LABEL2 = "Copy";
     COPIED_LABEL2 = "Copied";
     FEEDBACK_MS2 = 1200;
+  }
+});
+
+// src/renderer/dom/markdown-quote.ts
+function formatMarkdownQuote(text) {
+  return text.replace(/\r\n/g, "\n").split("\n").map((line) => line ? `> ${line}` : ">").join("\n");
+}
+function trimSelectionText(text) {
+  return text.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd();
+}
+var init_markdown_quote = __esm({
+  "src/renderer/dom/markdown-quote.ts"() {
+  }
+});
+
+// src/renderer/dom/selection-quote.ts
+function captureReplyHighlight(root) {
+  const highlights = typeof CSS === "undefined" ? void 0 : CSS.highlights;
+  const [range] = highlights?.get("transcript-reply-selection") ?? [];
+  if (!range || !(range instanceof Range)) return;
+  const { startContainer, endContainer, startOffset, endOffset } = range;
+  if (!(startContainer instanceof Text) || !(endContainer instanceof Text)) return;
+  if (!root.contains(startContainer) || !root.contains(endContainer)) return;
+  return () => {
+    if (!root.contains(startContainer) || !root.contains(endContainer)) return;
+    if (startOffset > startContainer.length || endOffset > endContainer.length) return;
+    range.setStart(startContainer, startOffset);
+    range.setEnd(endContainer, endOffset);
+  };
+}
+function bindSelectionQuote(transcript, actions) {
+  const input = el("textarea", {
+    class: "transcript-selection-reply",
+    placeholder: "Reply\u2026",
+    "aria-label": "Reply to selected text",
+    rows: "1"
+  });
+  input.setAttribute("aria-keyshortcuts", "Enter Meta+Enter Control+Enter");
+  const sendLabel = el("span", {}, "Send");
+  const sendButton = el(
+    "button",
+    {
+      class: "transcript-selection-send",
+      type: "button",
+      "aria-keyshortcuts": "Meta+Enter Control+Enter"
+    },
+    sendLabel
+  );
+  const status = el("div", { class: "transcript-selection-status", role: "status", hidden: true });
+  const popup = el(
+    "div",
+    {
+      class: "transcript-selection-quote",
+      hidden: true,
+      role: "group",
+      "aria-label": "Selection reply"
+    },
+    input,
+    el("div", { class: "transcript-selection-actions" }, sendButton),
+    status
+  );
+  document.body.append(popup);
+  let selectedText = "";
+  let selectedRange = null;
+  const highlights = typeof CSS === "undefined" ? void 0 : CSS.highlights;
+  const highlight = typeof Highlight === "undefined" ? null : new Highlight();
+  let dragging = false;
+  let suppressed = false;
+  let sending = false;
+  let hadText = false;
+  let revision = 0;
+  let reservedSpace = false;
+  let scrollingTo = null;
+  const hasDraft = () => input.value.length > 0 || sending;
+  const resizeInput = () => {
+    input.style.height = "auto";
+    input.style.height = `${String(Math.min(input.scrollHeight, 200))}px`;
+    if (!popup.hidden) position2();
+  };
+  const updateControls = () => {
+    input.disabled = sending;
+    sendButton.disabled = sending || !input.value.trim();
+    sendLabel.textContent = sending ? "Sending\u2026" : "Send";
+    hadText = input.value.length > 0;
+  };
+  const dismiss = () => {
+    revision++;
+    popup.hidden = true;
+    selectedText = "";
+    selectedRange = null;
+    scrollingTo = null;
+    if (reservedSpace) {
+      transcript.style.removeProperty("--selection-reply-space");
+      reservedSpace = false;
+    }
+    if (highlight) {
+      if (highlights && highlights.get("transcript-reply-selection") === highlight) {
+        highlights.delete("transcript-reply-selection");
+      }
+      highlight.clear();
+    }
+    input.value = "";
+    input.style.height = "";
+    status.hidden = true;
+    status.textContent = "";
+    sending = false;
+    updateControls();
+  };
+  const selectionBounds = () => {
+    if (!selectedRange) return null;
+    const rects = [...selectedRange.getClientRects()].filter(
+      (rect) => rect.width > 0 && rect.height > 0
+    );
+    if (rects.length === 0) return null;
+    return {
+      top: Math.min(...rects.map((rect) => rect.top)),
+      bottom: Math.max(...rects.map((rect) => rect.bottom)),
+      left: Math.min(...rects.map((rect) => rect.left)),
+      right: Math.max(...rects.map((rect) => rect.right))
+    };
+  };
+  const position2 = () => {
+    let selection = selectionBounds();
+    const bounds = transcript.getBoundingClientRect();
+    if (!selection || selection.bottom <= bounds.top || selection.top >= bounds.bottom || selection.right <= bounds.left || selection.left >= bounds.right) {
+      if (hasDraft()) {
+        const size2 = popup.getBoundingClientRect();
+        const top2 = Number.parseFloat(popup.style.top) || bounds.top;
+        const left2 = Number.parseFloat(popup.style.left) || bounds.left;
+        const bottom = Math.min(bounds.bottom, window.innerHeight - 8);
+        popup.style.top = `${String(Math.max(8, Math.min(top2, bottom - size2.height)))}px`;
+        popup.style.left = `${String(Math.max(8, Math.min(left2, window.innerWidth - size2.width - 8)))}px`;
+      } else {
+        dismiss();
+      }
+      return;
+    }
+    popup.hidden = false;
+    const size = popup.getBoundingClientRect();
+    const gap = 8;
+    const visibleTop = Math.max(bounds.top, gap);
+    const visibleBottom = Math.min(bounds.bottom, window.innerHeight - gap);
+    let top = selection.top - size.height - gap;
+    if (top < visibleTop) {
+      top = selection.bottom + gap;
+      if (top + size.height > visibleBottom) {
+        transcript.style.setProperty(
+          "--selection-reply-space",
+          `${String(size.height + 2 * gap)}px`
+        );
+        reservedSpace = true;
+        const before = transcript.scrollTop;
+        transcript.scrollTop += Math.max(0, selection.bottom + gap + size.height - visibleBottom);
+        if (transcript.scrollTop !== before) scrollingTo = transcript.scrollTop;
+        selection = selectionBounds();
+        if (!selection) {
+          dismiss();
+          return;
+        }
+        top = selection.bottom + gap;
+      }
+    }
+    const left = Math.max(
+      bounds.left + gap,
+      Math.min(selection.left, bounds.right - size.width - gap)
+    );
+    popup.style.left = `${String(Math.max(gap, Math.min(left, window.innerWidth - size.width - gap)))}px`;
+    popup.style.top = `${String(top)}px`;
+  };
+  const refresh = () => {
+    if (hasDraft() || dragging || suppressed || popup.contains(document.activeElement)) return;
+    const selection = document.getSelection();
+    if (!transcript.isConnected || !selection || selection.isCollapsed || selection.rangeCount === 0 || !transcript.contains(selection.anchorNode) || !transcript.contains(selection.focusNode)) {
+      dismiss();
+      return;
+    }
+    const text = trimSelectionText(selection.toString());
+    if (!text) {
+      dismiss();
+      return;
+    }
+    if (text !== selectedText) {
+      input.value = "";
+      input.style.height = "";
+      status.hidden = true;
+      revision++;
+    }
+    const opening = popup.hidden;
+    selectedText = text;
+    selectedRange = selection.getRangeAt(0).cloneRange();
+    if (highlight && highlights) {
+      highlight.clear();
+      highlight.add(selectedRange);
+      highlights.set("transcript-reply-selection", highlight);
+    }
+    updateControls();
+    position2();
+    if (opening && !popup.hidden) input.focus({ preventScroll: true });
+  };
+  const reposition = () => {
+    if (!popup.hidden) position2();
+  };
+  const addToPrompt = () => {
+    if (!selectedText || sending) return;
+    const text = selectedText;
+    const reply = input.value.trim();
+    dismiss();
+    actions.quote(text, reply);
+  };
+  const sendReply = async () => {
+    if (!selectedText || !input.value.trim() || sending) return;
+    const ticket = revision;
+    sending = true;
+    status.hidden = true;
+    updateControls();
+    let handedOff = false;
+    try {
+      handedOff = await actions.send(selectedText, input.value.trim());
+    } catch {
+    }
+    if (ticket !== revision) return;
+    sending = false;
+    if (handedOff) {
+      dismiss();
+    } else {
+      status.textContent = "Reply not sent. Try again or press Enter to add it to the prompt.";
+      status.hidden = false;
+      updateControls();
+      position2();
+    }
+  };
+  input.addEventListener("input", () => {
+    if (hadText && input.value.length === 0) {
+      suppressed = true;
+      dismiss();
+    } else {
+      updateControls();
+      resizeInput();
+    }
+  });
+  input.addEventListener("copy", (event) => {
+    if (popup.hidden || input.selectionStart !== input.selectionEnd || !event.clipboardData) return;
+    const text = selectedRange?.toString();
+    if (!text) return;
+    event.clipboardData.setData("text/plain", text);
+    event.preventDefault();
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing || event.shiftKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.metaKey || event.ctrlKey) void sendReply();
+    else addToPrompt();
+  });
+  sendButton.addEventListener("mousedown", (event) => {
+    event.preventDefault();
+  });
+  sendButton.addEventListener("click", () => void sendReply());
+  const onPointerDown = (event) => {
+    if (event.target instanceof Node && popup.contains(event.target)) return;
+    if (event.button === 2 && event.target instanceof Node && transcript.contains(event.target)) {
+      suppressed = true;
+      return;
+    }
+    dragging = event.button === 0;
+    if (dragging) suppressed = false;
+    if (!hasDraft()) dismiss();
+  };
+  const onPointerUp = (event) => {
+    if (event.button !== 0 || !dragging) return;
+    dragging = false;
+    refresh();
+  };
+  const onKeyDown = (event) => {
+    if (event.key === "Escape") {
+      suppressed = true;
+      dismiss();
+    } else if (event.shiftKey && event.key.startsWith("Arrow")) {
+      suppressed = false;
+    }
+  };
+  const onContextMenu = () => {
+    const selection = document.getSelection();
+    if (selection && selectedRange && transcript.contains(selectedRange.startContainer) && transcript.contains(selectedRange.endContainer) && (selection.isCollapsed || !transcript.contains(selection.anchorNode) || !transcript.contains(selection.focusNode))) {
+      selection.removeAllRanges();
+      selection.addRange(selectedRange.cloneRange());
+    }
+    if (hasDraft()) return;
+    suppressed = true;
+    dismiss();
+  };
+  const onPointerCancel = () => {
+    dragging = false;
+    if (!hasDraft()) dismiss();
+  };
+  const onScroll = (event) => {
+    if (event.target instanceof Node && popup.contains(event.target)) return;
+    if (event.target === transcript && scrollingTo !== null && Math.abs(transcript.scrollTop - scrollingTo) < 1) {
+      scrollingTo = null;
+      return;
+    }
+    if (hasDraft()) position2();
+    else dismiss();
+  };
+  document.addEventListener("selectionchange", refresh);
+  document.addEventListener("pointerdown", onPointerDown);
+  document.addEventListener("pointerup", onPointerUp);
+  document.addEventListener("pointercancel", onPointerCancel);
+  document.addEventListener("keydown", onKeyDown);
+  transcript.addEventListener("contextmenu", onContextMenu);
+  document.addEventListener("scroll", onScroll, true);
+  window.addEventListener("resize", reposition);
+  window.addEventListener("blur", onPointerCancel);
+  updateControls();
+  return {
+    dismiss,
+    destroy: () => {
+      dismiss();
+      popup.remove();
+      document.removeEventListener("selectionchange", refresh);
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("pointerup", onPointerUp);
+      document.removeEventListener("pointercancel", onPointerCancel);
+      document.removeEventListener("keydown", onKeyDown);
+      transcript.removeEventListener("contextmenu", onContextMenu);
+      document.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", reposition);
+      window.removeEventListener("blur", onPointerCancel);
+    }
+  };
+}
+var init_selection_quote = __esm({
+  "src/renderer/dom/selection-quote.ts"() {
+    init_helpers();
+    init_markdown_quote();
   }
 });
 
@@ -13117,14 +13841,63 @@ function streamSmootherFor(el2, display, host) {
   streamSmoothers.set(el2, smoother);
   return smoother;
 }
+function enhanceSettledMessage(el2, host) {
+  attachTableCopyButtons(el2);
+  host.decorate?.(el2);
+  void renderMermaidIn(el2);
+}
 function renderSettledMessageMarkdown(el2, markdown, host = {}) {
   el2.classList.remove("is-streaming");
   streamingRenderers.delete(el2);
   el2.innerHTML = renderMarkdown(markdown, host.renderOptions);
   attachCodeBlockCopyButtons(el2, { runCommands: host.runCommands === true });
-  attachTableCopyButtons(el2);
-  host.decorate?.(el2);
-  void renderMermaidIn(el2);
+  enhanceSettledMessage(el2, host);
+}
+function settlePacedMarkdown(el2, markdown, host) {
+  const complete = el2.querySelector(":scope > .stream-complete");
+  if (!complete) {
+    renderSettledMessageMarkdown(el2, markdown, host);
+    return;
+  }
+  const final = el2.ownerDocument.createElement("template");
+  final.innerHTML = renderMarkdown(markdown, host.renderOptions);
+  attachCodeBlockCopyButtons(final.content, { runCommands: host.runCommands === true });
+  const children = [...final.content.childNodes];
+  const old = [...complete.childNodes];
+  const tail = old.at(-1);
+  if (tail instanceof Element && tail.classList.contains("stream-pending-block")) old.pop();
+  const retained = /* @__PURE__ */ new Set();
+  for (let i2 = 0; i2 < children.length; i2++) {
+    const previous = old[i2];
+    if (!previous?.isEqualNode(children[i2] ?? null)) {
+      if (old.length !== children.length) break;
+      continue;
+    }
+    children[i2] = previous;
+    retained.add(previous);
+  }
+  const restoreHighlight = captureReplyHighlight(el2);
+  const selection = el2.ownerDocument.getSelection();
+  const anchor = selection?.anchorNode;
+  const focus2 = selection?.focusNode;
+  const contains2 = (node) => {
+    for (const top of retained) if (top.contains(node)) return true;
+    return false;
+  };
+  const saved = selection && selection.rangeCount === 1 && anchor && focus2 && contains2(anchor) && contains2(focus2) ? { anchor, focus: focus2, anchorOffset: selection.anchorOffset, focusOffset: selection.focusOffset } : null;
+  el2.classList.remove("is-streaming");
+  streamingRenderers.delete(el2);
+  const scaffold = [...el2.childNodes];
+  for (const child of children) {
+    if (retained.has(child) && typeof el2.moveBefore === "function") el2.moveBefore(child, null);
+    else el2.append(child);
+  }
+  for (const node of scaffold) node.remove();
+  enhanceSettledMessage(el2, host);
+  restoreHighlight?.();
+  if (saved && el2.contains(saved.anchor) && el2.contains(saved.focus)) {
+    selection?.setBaseAndExtent(saved.anchor, saved.anchorOffset, saved.focus, saved.focusOffset);
+  }
 }
 function paintAssistantMarkdown(el2, display, streaming, host = {}, onSettled) {
   if (streaming) {
@@ -13138,7 +13911,7 @@ function paintAssistantMarkdown(el2, display, streaming, host = {}, onSettled) {
     smoother.finish(() => {
       smoother.dispose();
       streamSmoothers.delete(el2);
-      renderSettledMessageMarkdown(el2, display, host);
+      settlePacedMarkdown(el2, display, host);
       onSettled?.();
       el2.dispatchEvent(new CustomEvent(STREAM_SETTLED_EVENT, { bubbles: true }));
     });
@@ -13214,6 +13987,7 @@ var init_message_markdown = __esm({
     init_code_block_copy();
     init_mermaid();
     init_table_copy();
+    init_selection_quote();
     init_user_prompt_fold();
     init_user_prompt_fold_markdown();
     STREAM_PAINT_EVENT = "copse:stream-paint";
@@ -14593,7 +15367,7 @@ function createDisclosureModel(host, timing, clock = systemClock) {
       entry.autoOpenedAt = null;
       cancelReveal(key);
     },
-    update(threadId, key, { kind, status, autoRevealEligible }) {
+    update(threadId, key, { kind, status, autoRevealEligible, compactError }) {
       const entry = entryFor(threadId, key);
       entry.failed = status === "error";
       if (status === "interrupted") entry.autoOpenedAt = null;
@@ -14602,6 +15376,10 @@ function createDisclosureModel(host, timing, clock = systemClock) {
       if (entry.mode !== "auto") return entry.mode === "user-open";
       if (kind === "container") return false;
       if (entry.failed) {
+        if (compactError) {
+          entry.autoOpenedAt = null;
+          return false;
+        }
         markAutoOpen(entry);
         return true;
       }
@@ -14849,10 +15627,18 @@ function createToolCardRefresher(host) {
       for (const child of item.children) labelUserInterruptions(child);
     }
   }
+  function isPolicyDenial(call) {
+    if (call.status !== "error" || !call.result) return false;
+    return call.result.includes("This action was rejected due to unacceptable risk.") || call.result.includes("Status: Denied");
+  }
   function applyToolCardOpenState(card, item, threadId, messageId, autoRevealEligible) {
     if (card.classList.contains("thread-proposal")) return;
     const key = `${threadId}:${messageId}:${toolCardKey(item)}`;
-    const itemStatus2 = item.type === "individual" ? cardStatus([item.toolCall]) : cardStatus(item.toolCalls);
+    const calls = item.type === "individual" ? [item.toolCall] : item.toolCalls;
+    const itemStatus2 = cardStatus(calls);
+    const failures = calls.filter(
+      (call) => call.status === "error" && userInterruption(call) === void 0
+    );
     card.dataset["status"] = itemStatus2;
     bindDisclosure(card, threadId, key);
     const container = item.type === "rollup" || item.type === "step";
@@ -14860,7 +15646,8 @@ function createToolCardRefresher(host) {
     card.open = disclosures.update(threadId, key, {
       kind: container ? "container" : "tool",
       status: subagentRunning ? "running" : itemStatus2,
-      autoRevealEligible
+      autoRevealEligible,
+      compactError: failures.length > 0 && failures.every(isPolicyDenial)
     });
     if (card.open) ensureToolCardBodyRendered2(card);
     if (container) {
@@ -14876,17 +15663,18 @@ function createToolCardRefresher(host) {
       return;
     }
     if (item.type === "group") {
-      const calls = new Map(item.toolCalls.map((call) => [call.id, call]));
+      const calls2 = new Map(item.toolCalls.map((call) => [call.id, call]));
       card.querySelectorAll(".tool-group-item[data-tool-id]").forEach((entry) => {
         const id = entry.dataset["toolId"];
-        const call = id ? calls.get(id) : void 0;
+        const call = id ? calls2.get(id) : void 0;
         if (!id || !call) return;
         const itemKey = `${threadId}:${messageId}:t:${id}`;
         bindDisclosure(entry, threadId, itemKey);
         entry.open = disclosures.update(threadId, itemKey, {
           kind: "entry",
           status: cardStatus([call]),
-          autoRevealEligible: false
+          autoRevealEligible: false,
+          compactError: isPolicyDenial(call)
         });
         if (entry.open) ensureToolCardBodyRendered2(entry);
       });
@@ -16520,8 +17308,8 @@ function loadPrTitle(ref, gh) {
   const cached = cachedPrTitle(ref);
   if (cached?.conflicts !== void 0) return Promise.resolve(cached);
   const key = githubPrKey(ref);
-  const pending = inFlight2.get(key);
-  if (pending) return pending;
+  const pending2 = inFlight2.get(key);
+  if (pending2) return pending2;
   const request = gh.prDetails(ref.owner, ref.repo, ref.number).then((details) => {
     if (!details) return null;
     rememberPrTitle(
@@ -16849,9 +17637,9 @@ var init_browser_links = __esm({
   }
 });
 
-// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/host-workspace.js
+// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/host-workspace.js
 var init_host_workspace = __esm({
-  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.4.17_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/host-workspace.js"() {
+  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/host-workspace.js"() {
     init_inline_links();
     init_workspace_link_href();
   }
@@ -17192,45 +17980,45 @@ function decodeVisualizationReference(payload) {
   return safeJsonParse(payload, decodeWithSchema(visualizationReferenceSchema));
 }
 function createInlineVisualizationStreamFilter(onReference) {
-  let pending = "";
+  let pending2 = "";
   const drain = (final) => {
     let visible = "";
     for (; ; ) {
-      const start = pending.indexOf(FRAME_START);
+      const start = pending2.indexOf(FRAME_START);
       if (start < 0) {
-        if (!final && pending.endsWith(FRAME_START)) {
-          visible += pending.slice(0, -FRAME_START.length);
-          pending = FRAME_START;
+        if (!final && pending2.endsWith(FRAME_START)) {
+          visible += pending2.slice(0, -FRAME_START.length);
+          pending2 = FRAME_START;
         } else {
-          visible += pending;
-          pending = "";
+          visible += pending2;
+          pending2 = "";
         }
         return visible;
       }
-      visible += pending.slice(0, start);
-      pending = pending.slice(start);
-      const separator = pending.indexOf(FRAME_SEPARATOR, FRAME_START.length);
+      visible += pending2.slice(0, start);
+      pending2 = pending2.slice(start);
+      const separator = pending2.indexOf(FRAME_SEPARATOR, FRAME_START.length);
       if (separator < 0) {
-        if (!final && pending.length <= FRAME_START.length + MAX_OPERATOR_CHARS) return visible;
+        if (!final && pending2.length <= FRAME_START.length + MAX_OPERATOR_CHARS) return visible;
         if (final) {
-          if (VISUALIZE_OPERATOR.startsWith(pending.slice(FRAME_START.length))) {
-            pending = "";
+          if (VISUALIZE_OPERATOR.startsWith(pending2.slice(FRAME_START.length))) {
+            pending2 = "";
             return visible;
           }
         }
         visible += FRAME_START;
-        pending = pending.slice(FRAME_START.length);
+        pending2 = pending2.slice(FRAME_START.length);
         continue;
       }
-      const end = pending.indexOf(FRAME_END, separator + FRAME_SEPARATOR.length);
+      const end = pending2.indexOf(FRAME_END, separator + FRAME_SEPARATOR.length);
       if (end < 0) {
         if (!final) return visible;
-        pending = "";
+        pending2 = "";
         return visible;
       }
-      const operator = pending.slice(FRAME_START.length, separator);
-      const payload = pending.slice(separator + FRAME_SEPARATOR.length, end);
-      pending = pending.slice(end + FRAME_END.length);
+      const operator = pending2.slice(FRAME_START.length, separator);
+      const payload = pending2.slice(separator + FRAME_SEPARATOR.length, end);
+      pending2 = pending2.slice(end + FRAME_END.length);
       if (operator === VISUALIZE_OPERATOR) {
         const reference = decodeVisualizationReference(payload);
         if (reference) onReference(reference);
@@ -17239,7 +18027,7 @@ function createInlineVisualizationStreamFilter(onReference) {
   };
   return {
     push(text) {
-      pending += text;
+      pending2 += text;
       return drain(false);
     },
     finish() {
@@ -19809,7 +20597,7 @@ function mountReviewerInput(store2, api2) {
     }
     const requests = thread ? reviewerInputRequests(thread) : [];
     const answers = thread?.reviewerInputAnswers;
-    const pending = requests.filter((request) => !reviewerInputAnswer(answers, request.id));
+    const pending2 = requests.filter((request) => !reviewerInputAnswer(answers, request.id));
     const nextSignature = JSON.stringify({
       threadId,
       requests,
@@ -19819,12 +20607,12 @@ function mountReviewerInput(store2, api2) {
     });
     if (nextSignature === signature) return;
     signature = nextSignature;
-    toggle.hidden = pending.length === 0;
-    toggle.textContent = `${String(pending.length)} ${pending.length === 1 ? "question" : "questions"}`;
-    panel.hidden = !thread || pending.length === 0 || closedThreads.has(thread.id);
+    toggle.hidden = pending2.length === 0;
+    toggle.textContent = `${String(pending2.length)} ${pending2.length === 1 ? "question" : "questions"}`;
+    panel.hidden = !thread || pending2.length === 0 || closedThreads.has(thread.id);
     toggle.setAttribute("aria-expanded", String(!panel.hidden));
     items.replaceChildren(
-      ...thread ? pending.map((request) => renderRow2(request, thread.id)) : []
+      ...thread ? pending2.map((request) => renderRow2(request, thread.id)) : []
     );
   }
   toggle.addEventListener("click", () => {
@@ -20398,327 +21186,6 @@ var init_conversation_search = __esm({
   }
 });
 
-// src/renderer/dom/markdown-quote.ts
-function formatMarkdownQuote(text) {
-  return text.replace(/\r\n/g, "\n").split("\n").map((line) => line ? `> ${line}` : ">").join("\n");
-}
-function trimSelectionText(text) {
-  return text.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd();
-}
-var init_markdown_quote = __esm({
-  "src/renderer/dom/markdown-quote.ts"() {
-  }
-});
-
-// src/renderer/dom/selection-quote.ts
-function bindSelectionQuote(transcript, actions) {
-  const input = el("textarea", {
-    class: "transcript-selection-reply",
-    placeholder: "Reply\u2026",
-    "aria-label": "Reply to selected text",
-    rows: "1"
-  });
-  input.setAttribute("aria-keyshortcuts", "Enter Meta+Enter Control+Enter");
-  const sendLabel = el("span", {}, "Send");
-  const sendButton = el(
-    "button",
-    {
-      class: "transcript-selection-send",
-      type: "button",
-      "aria-keyshortcuts": "Meta+Enter Control+Enter"
-    },
-    sendLabel
-  );
-  const status = el("div", { class: "transcript-selection-status", role: "status", hidden: true });
-  const popup = el(
-    "div",
-    {
-      class: "transcript-selection-quote",
-      hidden: true,
-      role: "group",
-      "aria-label": "Selection reply"
-    },
-    input,
-    el("div", { class: "transcript-selection-actions" }, sendButton),
-    status
-  );
-  document.body.append(popup);
-  let selectedText = "";
-  let selectedRange = null;
-  const highlights = typeof CSS === "undefined" ? void 0 : CSS.highlights;
-  const highlight = typeof Highlight === "undefined" ? null : new Highlight();
-  let dragging = false;
-  let suppressed = false;
-  let sending = false;
-  let hadText = false;
-  let revision = 0;
-  let reservedSpace = false;
-  let scrollingTo = null;
-  const hasDraft = () => input.value.length > 0 || sending;
-  const resizeInput = () => {
-    input.style.height = "auto";
-    input.style.height = `${String(Math.min(input.scrollHeight, 200))}px`;
-    if (!popup.hidden) position2();
-  };
-  const updateControls = () => {
-    input.disabled = sending;
-    sendButton.disabled = sending || !input.value.trim();
-    sendLabel.textContent = sending ? "Sending\u2026" : "Send";
-    hadText = input.value.length > 0;
-  };
-  const dismiss = () => {
-    revision++;
-    popup.hidden = true;
-    selectedText = "";
-    selectedRange = null;
-    scrollingTo = null;
-    if (reservedSpace) {
-      transcript.style.removeProperty("--selection-reply-space");
-      reservedSpace = false;
-    }
-    if (highlight) {
-      if (highlights && highlights.get("transcript-reply-selection") === highlight) {
-        highlights.delete("transcript-reply-selection");
-      }
-      highlight.clear();
-    }
-    input.value = "";
-    input.style.height = "";
-    status.hidden = true;
-    status.textContent = "";
-    sending = false;
-    updateControls();
-  };
-  const selectionBounds = () => {
-    if (!selectedRange) return null;
-    const rects = [...selectedRange.getClientRects()].filter(
-      (rect) => rect.width > 0 && rect.height > 0
-    );
-    if (rects.length === 0) return null;
-    return {
-      top: Math.min(...rects.map((rect) => rect.top)),
-      bottom: Math.max(...rects.map((rect) => rect.bottom)),
-      left: Math.min(...rects.map((rect) => rect.left)),
-      right: Math.max(...rects.map((rect) => rect.right))
-    };
-  };
-  const position2 = () => {
-    let selection = selectionBounds();
-    const bounds = transcript.getBoundingClientRect();
-    if (!selection || selection.bottom <= bounds.top || selection.top >= bounds.bottom || selection.right <= bounds.left || selection.left >= bounds.right) {
-      if (hasDraft()) {
-        const size2 = popup.getBoundingClientRect();
-        const top2 = Number.parseFloat(popup.style.top) || bounds.top;
-        const left2 = Number.parseFloat(popup.style.left) || bounds.left;
-        const bottom = Math.min(bounds.bottom, window.innerHeight - 8);
-        popup.style.top = `${String(Math.max(8, Math.min(top2, bottom - size2.height)))}px`;
-        popup.style.left = `${String(Math.max(8, Math.min(left2, window.innerWidth - size2.width - 8)))}px`;
-      } else {
-        dismiss();
-      }
-      return;
-    }
-    popup.hidden = false;
-    const size = popup.getBoundingClientRect();
-    const gap = 8;
-    const visibleTop = Math.max(bounds.top, gap);
-    const visibleBottom = Math.min(bounds.bottom, window.innerHeight - gap);
-    let top = selection.top - size.height - gap;
-    if (top < visibleTop) {
-      top = selection.bottom + gap;
-      if (top + size.height > visibleBottom) {
-        transcript.style.setProperty(
-          "--selection-reply-space",
-          `${String(size.height + 2 * gap)}px`
-        );
-        reservedSpace = true;
-        const before = transcript.scrollTop;
-        transcript.scrollTop += Math.max(0, selection.bottom + gap + size.height - visibleBottom);
-        if (transcript.scrollTop !== before) scrollingTo = transcript.scrollTop;
-        selection = selectionBounds();
-        if (!selection) {
-          dismiss();
-          return;
-        }
-        top = selection.bottom + gap;
-      }
-    }
-    const left = Math.max(
-      bounds.left + gap,
-      Math.min(selection.left, bounds.right - size.width - gap)
-    );
-    popup.style.left = `${String(Math.max(gap, Math.min(left, window.innerWidth - size.width - gap)))}px`;
-    popup.style.top = `${String(top)}px`;
-  };
-  const refresh = () => {
-    if (hasDraft() || dragging || suppressed || popup.contains(document.activeElement)) return;
-    const selection = document.getSelection();
-    if (!transcript.isConnected || !selection || selection.isCollapsed || selection.rangeCount === 0 || !transcript.contains(selection.anchorNode) || !transcript.contains(selection.focusNode)) {
-      dismiss();
-      return;
-    }
-    const text = trimSelectionText(selection.toString());
-    if (!text) {
-      dismiss();
-      return;
-    }
-    if (text !== selectedText) {
-      input.value = "";
-      input.style.height = "";
-      status.hidden = true;
-      revision++;
-    }
-    const opening = popup.hidden;
-    selectedText = text;
-    selectedRange = selection.getRangeAt(0).cloneRange();
-    if (highlight && highlights) {
-      highlight.clear();
-      highlight.add(selectedRange);
-      highlights.set("transcript-reply-selection", highlight);
-    }
-    updateControls();
-    position2();
-    if (opening && !popup.hidden) input.focus({ preventScroll: true });
-  };
-  const reposition = () => {
-    if (!popup.hidden) position2();
-  };
-  const addToPrompt = () => {
-    if (!selectedText || sending) return;
-    const text = selectedText;
-    const reply = input.value.trim();
-    dismiss();
-    actions.quote(text, reply);
-  };
-  const sendReply = async () => {
-    if (!selectedText || !input.value.trim() || sending) return;
-    const ticket = revision;
-    sending = true;
-    status.hidden = true;
-    updateControls();
-    let handedOff = false;
-    try {
-      handedOff = await actions.send(selectedText, input.value.trim());
-    } catch {
-    }
-    if (ticket !== revision) return;
-    sending = false;
-    if (handedOff) {
-      dismiss();
-    } else {
-      status.textContent = "Reply not sent. Try again or press Enter to add it to the prompt.";
-      status.hidden = false;
-      updateControls();
-      position2();
-    }
-  };
-  input.addEventListener("input", () => {
-    if (hadText && input.value.length === 0) {
-      suppressed = true;
-      dismiss();
-    } else {
-      updateControls();
-      resizeInput();
-    }
-  });
-  input.addEventListener("copy", (event) => {
-    if (popup.hidden || input.selectionStart !== input.selectionEnd || !event.clipboardData) return;
-    const text = selectedRange?.toString();
-    if (!text) return;
-    event.clipboardData.setData("text/plain", text);
-    event.preventDefault();
-  });
-  input.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.isComposing || event.shiftKey) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.metaKey || event.ctrlKey) void sendReply();
-    else addToPrompt();
-  });
-  sendButton.addEventListener("mousedown", (event) => {
-    event.preventDefault();
-  });
-  sendButton.addEventListener("click", () => void sendReply());
-  const onPointerDown = (event) => {
-    if (event.target instanceof Node && popup.contains(event.target)) return;
-    if (event.button === 2 && event.target instanceof Node && transcript.contains(event.target)) {
-      suppressed = true;
-      return;
-    }
-    dragging = event.button === 0;
-    if (dragging) suppressed = false;
-    if (!hasDraft()) dismiss();
-  };
-  const onPointerUp = (event) => {
-    if (event.button !== 0 || !dragging) return;
-    dragging = false;
-    refresh();
-  };
-  const onKeyDown = (event) => {
-    if (event.key === "Escape") {
-      suppressed = true;
-      dismiss();
-    } else if (event.shiftKey && event.key.startsWith("Arrow")) {
-      suppressed = false;
-    }
-  };
-  const onContextMenu = () => {
-    const selection = document.getSelection();
-    if (selection && selectedRange && transcript.contains(selectedRange.startContainer) && transcript.contains(selectedRange.endContainer) && (selection.isCollapsed || !transcript.contains(selection.anchorNode) || !transcript.contains(selection.focusNode))) {
-      selection.removeAllRanges();
-      selection.addRange(selectedRange.cloneRange());
-    }
-    if (hasDraft()) return;
-    suppressed = true;
-    dismiss();
-  };
-  const onPointerCancel = () => {
-    dragging = false;
-    if (!hasDraft()) dismiss();
-  };
-  const onScroll = (event) => {
-    if (event.target instanceof Node && popup.contains(event.target)) return;
-    if (event.target === transcript && scrollingTo !== null && Math.abs(transcript.scrollTop - scrollingTo) < 1) {
-      scrollingTo = null;
-      return;
-    }
-    if (hasDraft()) position2();
-    else dismiss();
-  };
-  document.addEventListener("selectionchange", refresh);
-  document.addEventListener("pointerdown", onPointerDown);
-  document.addEventListener("pointerup", onPointerUp);
-  document.addEventListener("pointercancel", onPointerCancel);
-  document.addEventListener("keydown", onKeyDown);
-  transcript.addEventListener("contextmenu", onContextMenu);
-  document.addEventListener("scroll", onScroll, true);
-  window.addEventListener("resize", reposition);
-  window.addEventListener("blur", onPointerCancel);
-  updateControls();
-  return {
-    dismiss,
-    destroy: () => {
-      dismiss();
-      popup.remove();
-      document.removeEventListener("selectionchange", refresh);
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("pointerup", onPointerUp);
-      document.removeEventListener("pointercancel", onPointerCancel);
-      document.removeEventListener("keydown", onKeyDown);
-      transcript.removeEventListener("contextmenu", onContextMenu);
-      document.removeEventListener("scroll", onScroll, true);
-      window.removeEventListener("resize", reposition);
-      window.removeEventListener("blur", onPointerCancel);
-    }
-  };
-}
-var init_selection_quote = __esm({
-  "src/renderer/dom/selection-quote.ts"() {
-    init_helpers();
-    init_markdown_quote();
-  }
-});
-
 // src/renderer/views/conversation.ts
 function interruptionLabel(call) {
   return interruptionNote(userInterruption(call) ?? "user");
@@ -20888,13 +21355,13 @@ function ensureToolCardBodyRendered(card) {
   build();
 }
 function onToolCardBodyBuilt(card, cb) {
-  const pending = lazyToolCardBodies.get(card);
-  if (!pending) {
+  const pending2 = lazyToolCardBodies.get(card);
+  if (!pending2) {
     cb();
     return;
   }
   lazyToolCardBodies.set(card, () => {
-    pending();
+    pending2();
     cb();
   });
 }
@@ -21156,9 +21623,9 @@ function syncAcpTransportNoiseDisclosure(messageTextEl, noise) {
   if (body) body.textContent = visibleNoise;
 }
 function flushPendingAcpTransportNoise(messageTextEl) {
-  const pending = messageTextEl.dataset["pendingAcpTransportNoise"];
-  if (pending === void 0) return;
-  syncAcpTransportNoiseDisclosure(messageTextEl, pending);
+  const pending2 = messageTextEl.dataset["pendingAcpTransportNoise"];
+  if (pending2 === void 0) return;
+  syncAcpTransportNoiseDisclosure(messageTextEl, pending2);
 }
 function setAssistantMarkdown(el2, content, streaming, api2) {
   const { body: display, transportNoise } = assistantDisplayParts(content);
@@ -22684,6 +23151,16 @@ function mountConversation(root, store2, api2, options = {}) {
   function buildHeldActions(messageId) {
     const deleting = deletionStatus(messageId);
     if (deleting) return deleting;
+    const thread = getThreadById(store2, store2.getState().activeThreadId ?? "");
+    const queued = thread?.pendingMessages?.find((item) => item.messageId === messageId);
+    const projectId = store2.getState().activeProjectId;
+    if (projectId && thread && queued && queuedSteeringIsBusy(store2, projectId, thread, queued)) {
+      return el(
+        "div",
+        { class: "message-queued-ui steering-pending", role: "status" },
+        "Waiting for the next agent step\u2026"
+      );
+    }
     const releaseBtn = el(
       "button",
       { class: "queued-action queued-release", type: "button" },
@@ -22720,6 +23197,21 @@ function mountConversation(root, store2, api2, options = {}) {
   function buildQueuedActions(messageId) {
     const deleting = deletionStatus(messageId);
     if (deleting) return deleting;
+    const thread = getThreadById(store2, store2.getState().activeThreadId ?? "");
+    const queued = thread?.pendingMessages?.find((item) => item.messageId === messageId);
+    const steerBtn = el(
+      "button",
+      {
+        class: "queued-action queued-steer",
+        type: "button",
+        title: "Add this note at the next native agent step without interrupting the turn"
+      },
+      "Steer"
+    );
+    steerBtn.addEventListener("click", () => {
+      const threadId = store2.getState().activeThreadId;
+      if (threadId) void steerQueuedMessage(store2, api2, threadId, messageId);
+    });
     const editBtn = el("button", { class: "queued-action queued-edit", type: "button" }, "Edit");
     editBtn.addEventListener("click", () => {
       startEditing(messageId);
@@ -22750,6 +23242,7 @@ function mountConversation(root, store2, api2, options = {}) {
         buildQueuedModelPicker(messageId),
         editBtn,
         sendNowBtn,
+        ...thread && queued && canSteerQueuedMessage(thread, queued) ? [steerBtn] : [],
         deleteBtn
       )
     );
@@ -22845,17 +23338,17 @@ function mountConversation(root, store2, api2, options = {}) {
   function renderQueuedPanel(threadId) {
     if (threadId !== store2.getState().activeThreadId) return;
     const thread = store2.getState().threads.find((t) => t.id === threadId);
-    const pending = thread?.pendingMessages ?? [];
-    if (editingMessageId && !pending.some((p) => p.messageId === editingMessageId)) {
+    const pending2 = thread?.pendingMessages ?? [];
+    if (editingMessageId && !pending2.some((p) => p.messageId === editingMessageId)) {
       stopEditing();
     }
     queuedHost.replaceChildren();
-    if (!thread || pending.length === 0) {
+    if (!thread || pending2.length === 0) {
       queuedHost.hidden = true;
       return;
     }
     const messagesById = new Map(thread.messages.map((m2) => [m2.id, m2]));
-    for (const item of pending) {
+    for (const item of pending2) {
       const msg = messagesById.get(item.messageId);
       if (!msg || msg.role !== "user") continue;
       queuedHost.append(createQueuedItem(msg, item));
@@ -23553,8 +24046,8 @@ function mountConversation(root, store2, api2, options = {}) {
       avatarMotion.setActive(null);
       return;
     }
-    const pending = queuedMessageIds(thread);
-    const latest = [...thread.messages].reverse().find((msg) => !pending.has(msg.id));
+    const pending2 = queuedMessageIds(thread);
+    const latest = [...thread.messages].reverse().find((msg) => !pending2.has(msg.id));
     const identity = latest?.role === "assistant" ? chatAgentIdentity(thread.id, latest, agentNames) : null;
     const header = identity ? [...list.querySelectorAll(".message-agent")].reverse().find((element) => element.dataset["agentKey"] === identity.key) : void 0;
     avatarMotion.setActive(header?.querySelector(".agent-avatar") ?? null);
@@ -23791,10 +24284,10 @@ function mountConversation(root, store2, api2, options = {}) {
   function reconcileTranscriptRows(thread, inputs, previous) {
     if (!sameRowEnvironment(inputs, previous)) return false;
     if (inputs.needsHydration || inputs.hydrationFailed) return false;
-    const pending = backfillPending ? backfillPrefix : [];
-    if (pending.some((id, i2) => thread.messages[i2]?.id !== id)) return false;
+    const pending2 = backfillPending ? backfillPrefix : [];
+    if (pending2.some((id, i2) => thread.messages[i2]?.id !== id)) return false;
     const hidden = queuedMessageIds(thread);
-    for (const id of pending) hidden.add(id);
+    for (const id of pending2) hidden.add(id);
     const elements = Array.from(list.querySelectorAll(":scope > [data-message-id]"));
     const wanted = wantedTranscriptRows(store2, thread, hidden);
     const messages = new Map(thread.messages.map((message2) => [message2.id, message2]));
@@ -44497,7 +44990,7 @@ function run2(start, input, tokens) {
       }
     } else {
       if (textTokens.length > 0) {
-        multis.push(initMultiToken(Text, input, textTokens));
+        multis.push(initMultiToken(Text2, input, textTokens));
         textTokens = [];
       }
       cursor -= sinceAccepts;
@@ -44508,7 +45001,7 @@ function run2(start, input, tokens) {
     }
   }
   if (textTokens.length > 0) {
-    multis.push(initMultiToken(Text, input, textTokens));
+    multis.push(initMultiToken(Text2, input, textTokens));
   }
   return multis;
 }
@@ -44582,7 +45075,7 @@ function find(str, type = null, opts = null) {
   }
   return filtered;
 }
-var encodedTlds, encodedUtlds, numeric, ascii, alpha, asciinumeric, alphanumeric, domain, emoji, scheme, slashscheme, whitespace, ta, tr, ts, tt, WORD, UWORD, ASCIINUMERICAL, ALPHANUMERICAL, LOCALHOST, TLD, UTLD, SCHEME, SLASH_SCHEME, NUM, WS, NL, OPENBRACE, CLOSEBRACE, OPENBRACKET, CLOSEBRACKET, OPENPAREN, CLOSEPAREN, OPENANGLEBRACKET, CLOSEANGLEBRACKET, FULLWIDTHLEFTPAREN, FULLWIDTHRIGHTPAREN, LEFTCORNERBRACKET, RIGHTCORNERBRACKET, LEFTWHITECORNERBRACKET, RIGHTWHITECORNERBRACKET, FULLWIDTHLESSTHAN, FULLWIDTHGREATERTHAN, AMPERSAND, APOSTROPHE, ASTERISK, AT, BACKSLASH, BACKTICK, CARET, COLON, COMMA, DOLLAR, DOT, EQUALS, EXCLAMATION, HYPHEN, PERCENT, PIPE, PLUS, POUND, QUERY, QUOTE, FULLWIDTHMIDDLEDOT, SEMI, SLASH, TILDE, UNDERSCORE, EMOJI$1, SYM, tk, ASCII_LETTER, LETTER, EMOJI, DIGIT, SPACE, CR, LF, EMOJI_VARIATION, EMOJI_JOINER, OBJECT_REPLACEMENT, tlds, utlds, defaults, Email, Text, Nl, Url, makeState, warn, warnAdvice, INIT;
+var encodedTlds, encodedUtlds, numeric, ascii, alpha, asciinumeric, alphanumeric, domain, emoji, scheme, slashscheme, whitespace, ta, tr, ts, tt, WORD, UWORD, ASCIINUMERICAL, ALPHANUMERICAL, LOCALHOST, TLD, UTLD, SCHEME, SLASH_SCHEME, NUM, WS, NL, OPENBRACE, CLOSEBRACE, OPENBRACKET, CLOSEBRACKET, OPENPAREN, CLOSEPAREN, OPENANGLEBRACKET, CLOSEANGLEBRACKET, FULLWIDTHLEFTPAREN, FULLWIDTHRIGHTPAREN, LEFTCORNERBRACKET, RIGHTCORNERBRACKET, LEFTWHITECORNERBRACKET, RIGHTWHITECORNERBRACKET, FULLWIDTHLESSTHAN, FULLWIDTHGREATERTHAN, AMPERSAND, APOSTROPHE, ASTERISK, AT, BACKSLASH, BACKTICK, CARET, COLON, COMMA, DOLLAR, DOT, EQUALS, EXCLAMATION, HYPHEN, PERCENT, PIPE, PLUS, POUND, QUERY, QUOTE, FULLWIDTHMIDDLEDOT, SEMI, SLASH, TILDE, UNDERSCORE, EMOJI$1, SYM, tk, ASCII_LETTER, LETTER, EMOJI, DIGIT, SPACE, CR, LF, EMOJI_VARIATION, EMOJI_JOINER, OBJECT_REPLACEMENT, tlds, utlds, defaults, Email, Text2, Nl, Url, makeState, warn, warnAdvice, INIT;
 var init_linkify = __esm({
   "node_modules/.pnpm/linkifyjs@4.3.3/node_modules/linkifyjs/dist/linkify.mjs"() {
     encodedTlds = "aaa1rp3bb0ott3vie4c1le2ogado5udhabi7c0ademy5centure6ountant0s9o1tor4d0s1ult4e0g1ro2tna4f0l1rica5g0akhan5ency5i0g1rbus3force5tel5kdn3l0ibaba4pay4lfinanz6state5y2sace3tom5m0azon4ericanexpress7family11x2fam3ica3sterdam8nalytics7droid5quan4z2o0l2partments8p0le4q0uarelle8r0ab1mco4chi3my2pa2t0e3s0da2ia2sociates9t0hleta5torney7u0ction5di0ble3o3spost5thor3o0s4w0s2x0a2z0ure5ba0by2idu3namex4d1k2r0celona5laycard4s5efoot5gains6seball5ketball8uhaus5yern5b0c1t1va3cg1n2d1e0ats2uty4er2rlin4st0buy5t2f1g1h0arti5i0ble3d1ke2ng0o3o1z2j1lack0friday9ockbuster8g1omberg7ue3m0s1w2n0pparibas9o0ats3ehringer8fa2m1nd2o0k0ing5sch2tik2on4t1utique6x2r0adesco6idgestone9oadway5ker3ther5ussels7s1t1uild0ers6siness6y1zz3v1w1y1z0h3ca0b1fe2l0l1vinklein9m0era3p2non3petown5ital0one8r0avan4ds2e0er0s4s2sa1e1h1ino4t0ering5holic7ba1n1re3c1d1enter4o1rn3f0a1d2g1h0anel2nel4rity4se2t2eap3intai5ristmas6ome4urch5i0priani6rcle4sco3tadel4i0c2y3k1l0aims4eaning6ick2nic1que6othing5ud3ub0med6m1n1o0ach3des3ffee4llege4ogne5m0mbank4unity6pany2re3uter5sec4ndos3struction8ulting7tact3ractors9oking4l1p2rsica5untry4pon0s4rses6pa2r0edit0card4union9icket5own3s1uise0s6u0isinella9v1w1x1y0mru3ou3z2dad1nce3ta1e1ing3sun4y2clk3ds2e0al0er2s3gree4livery5l1oitte5ta3mocrat6ntal2ist5si0gn4v2hl2iamonds6et2gital5rect0ory7scount3ver5h2y2j1k1m1np2o0cs1tor4g1mains5t1wnload7rive4tv2ubai3pont4rban5vag2r2z2earth3t2c0o2deka3u0cation8e1g1mail3erck5nergy4gineer0ing9terprises10pson4quipment8r0icsson6ni3s0q1tate5t1u0rovision8s2vents5xchange6pert3osed4ress5traspace10fage2il1rwinds6th3mily4n0s2rm0ers5shion4t3edex3edback6rrari3ero6i0delity5o2lm2nal1nce1ial7re0stone6mdale6sh0ing5t0ness6j1k1lickr3ghts4r2orist4wers5y2m1o0o0d1tball6rd1ex2sale4um3undation8x2r0ee1senius7l1ogans4ntier7tr2ujitsu5n0d2rniture7tbol5yi3ga0l0lery3o1up4me0s3p1rden4y2b0iz3d0n2e0a1nt0ing5orge5f1g0ee3h1i0ft0s3ves2ing5l0ass3e1obal2o4m0ail3bh2o1x2n1odaddy5ld0point6f2odyear5g0le4p1t1v2p1q1r0ainger5phics5tis4een3ipe3ocery4up4s1t1u0cci3ge2ide2tars5ru3w1y2hair2mburg5ngout5us3bo2dfc0bank7ealth0care8lp1sinki6re1mes5iphop4samitsu7tachi5v2k0t2m1n1ockey4ldings5iday5medepot5goods5s0ense7nda3rse3spital5t0ing5t0els3mail5use3w2r1sbc3t1u0ghes5yatt3undai7ibm2cbc2e1u2d1e0ee3fm2kano4l1m0amat4db2mo0bilien9n0c1dustries8finiti5o2g1k1stitute6urance4e4t0ernational10uit4vestments10o1piranga7q1r0ish4s0maili5t0anbul7t0au2v3jaguar4va3cb2e0ep2tzt3welry6io2ll2m0p2nj2o0bs1urg4t1y2p0morgan6rs3uegos4niper7kaufen5ddi3e0rryhotels6properties14fh2g1h1i0a1ds2m1ndle4tchen5wi3m1n1oeln3matsu5sher5p0mg2n2r0d1ed3uokgroup8w1y0oto4z2la0caixa5mborghini8er3nd0rover6xess5salle5t0ino3robe5w0yer5b1c1ds2ease3clerc5frak4gal2o2xus4gbt3i0dl2fe0insurance9style7ghting6ke2lly3mited4o2ncoln4k2ve1ing5k1lc1p2oan0s3cker3us3l1ndon4tte1o3ve3pl0financial11r1s1t0d0a3u0ndbeck6xe1ury5v1y2ma0drid4if1son4keup4n0agement7go3p1rket0ing3s4riott5shalls7ttel5ba2c0kinsey7d1e0d0ia3et2lbourne7me1orial6n0u2rck0msd7g1h1iami3crosoft7l1ni1t2t0subishi9k1l0b1s2m0a2n1o0bi0le4da2e1i1m1nash3ey2ster5rmon3tgage6scow4to0rcycles9v0ie4p1q1r1s0d2t0n1r2u0seum3ic4v1w1x1y1z2na0b1goya4me2vy3ba2c1e0c1t0bank4flix4work5ustar5w0s2xt0direct7us4f0l2g0o2hk2i0co2ke1on3nja3ssan1y5l1o0kia3rton4w0ruz3tv4p1r0a1w2tt2u1yc2z2obi1server7ffice5kinawa6layan0group9lo3m0ega4ne1g1l0ine5oo2pen3racle3nge4g0anic5igins6saka4tsuka4t2vh3pa0ge2nasonic7ris2s1tners4s1y3y2ccw3e0t2f0izer5g1h0armacy6d1ilips5one2to0graphy6s4ysio5ics1tet2ures6d1n0g1k2oneer5zza4k1l0ace2y0station9umbing5s3m1n0c2ohl2ker3litie5rn2st3r0axi3ess3ime3o0d0uctions8f1gressive8mo2perties3y5tection8u0dential9s1t1ub2w0c2y2qa1pon3uebec3st5racing4dio4e0ad1lestate6tor2y4cipes5d0umbrella9hab3ise0n3t2liance6n0t0als5pair3ort3ublican8st0aurant8view0s5xroth6ich0ardli6oh3l1o1p2o0cks3deo3gers4om3s0vp3u0gby3hr2n2w0e2yukyu6sa0arland6fe0ty4kura4le1on3msclub4ung5ndvik0coromant12ofi4p1rl2s1ve2xo3b0i1s2c0b1haeffler7midt4olarships8ol3ule3warz5ience5ot3d1e0arch3t2cure1ity6ek2lect4ner3rvices6ven3w1x0y3fr2g1h0angrila6rp3ell3ia1ksha5oes2p0ping5uji3w3i0lk2na1gles5te3j1k0i0n2y0pe4l0ing4m0art3ile4n0cf3o0ccer3ial4ftbank4ware6hu2lar2utions7ng1y2y2pa0ce3ort2t3r0l2s1t0ada2ples4r1tebank4farm7c0group6ockholm6rage3e3ream4udio2y3yle4u0cks3pplies3y2ort5rf1gery5zuki5v1watch4iss4x1y0dney4stems6z2tab1ipei4lk2obao4rget4tamotors6r2too4x0i3c0i2d0k2eam2ch0nology8l1masek5nnis4va3f1g1h0d1eater2re6iaa2ckets5enda4ps2res2ol4j0maxx4x2k0maxx5l1m0all4n1o0day3kyo3ols3p1ray3shiba5tal3urs3wn2yota3s3r0ade1ing4ining5vel0ers0insurance16ust3v2t1ube2i1nes3shu4v0s2w1z2ua1bank3s2g1k1nicom3versity8o2ol2ps2s1y1z2va0cations7na1guard7c1e0gas3ntures6risign5m\xF6gensberater2ung14sicherung10t2g1i0ajes4deo3g1king4llas4n1p1rgin4sa1ion4va1o3laanderen9n1odka3lvo3te1ing3o2yage5u2wales2mart4ter4ng0gou5tch0es6eather0channel12bcam3er2site5d0ding5ibo2r3f1hoswho6ien2ki2lliamhill9n0dows4e1ners6me2oodside6rk0s2ld3w2s1tc1f3xbox3erox4ihuan4n2xx2yz3yachts4hoo3maxun5ndex5e1odobashi7ga2kohama6u0tube6t1un3za0ppos4ra3ero3ip2m1one3uerich6w2";
@@ -45106,7 +45599,7 @@ var init_linkify = __esm({
         return "mailto:" + this.toString();
       }
     });
-    Text = createTokenClass("text");
+    Text2 = createTokenClass("text");
     Nl = createTokenClass("nl");
     Url = createTokenClass("url", {
       isLink: true,
@@ -47015,11 +47508,11 @@ var init_dist25 = __esm({
 });
 
 // node_modules/.pnpm/@tiptap+extension-text@3.31.4_@tiptap+core@3.31.4_@tiptap+pm@3.31.4_/node_modules/@tiptap/extension-text/dist/index.js
-var Text2;
+var Text3;
 var init_dist26 = __esm({
   "node_modules/.pnpm/@tiptap+extension-text@3.31.4_@tiptap+core@3.31.4_@tiptap+pm@3.31.4_/node_modules/@tiptap/extension-text/dist/index.js"() {
     init_dist12();
-    Text2 = Node3.create({
+    Text3 = Node3.create({
       name: "text",
       group: "inline",
       parseMarkdown: (token) => {
@@ -48080,7 +48573,7 @@ var init_dist31 = __esm({
         if (this.options.orderedList !== false) extensions.push(OrderedList.configure(this.options.orderedList));
         if (this.options.paragraph !== false) extensions.push(Paragraph.configure(this.options.paragraph));
         if (this.options.strike !== false) extensions.push(Strike.configure(this.options.strike));
-        if (this.options.text !== false) extensions.push(Text2.configure(this.options.text));
+        if (this.options.text !== false) extensions.push(Text3.configure(this.options.text));
         if (this.options.underline !== false) {
           var _this$options3;
           extensions.push(Underline.configure((_this$options3 = this.options) === null || _this$options3 === void 0 ? void 0 : _this$options3.underline));
@@ -55684,16 +56177,16 @@ function mountFooterBranchStatus(host, store2, api2) {
     return thread ? isWorktreeDeferralPending(thread) : false;
   }
   function getDisplayBranch() {
-    const pending = activeBaseBranch();
-    if (pending) return pending;
+    const pending2 = activeBaseBranch();
+    if (pending2) return pending2;
     if (readsCheckout() && status) return status.currentBranch;
     return getActiveThreadBranch() ?? getActiveThread2()?.worktree?.branch ?? status?.currentBranch ?? null;
   }
   function getVisiblePr() {
     const pr = status?.pr;
     if (!pr) return null;
-    const pending = activeBaseBranch();
-    if (pending && pending !== status?.currentBranch) return null;
+    const pending2 = activeBaseBranch();
+    if (pending2 && pending2 !== status?.currentBranch) return null;
     return isTrunkBranch(getDisplayBranch(), defaultBranch) ? null : pr;
   }
   function setOpen(next) {
@@ -58784,19 +59277,19 @@ function mountContainerRunControl(api2, context, onStateChanged) {
       actions.push(apply2);
     }
     if (!isLive2(run4)) {
-      const again = el(
+      const again2 = el(
         "button",
         { type: "button", class: "ui-btn ui-btn-primary container-run-again" },
         "Start another run"
       );
-      again.addEventListener("click", () => {
+      again2.addEventListener("click", () => {
         lastPrompt = run4.prompt;
         const threadId = context.getActiveThreadId();
         if (threadId) runs.delete(threadId);
         renderBanner();
         renderDialog();
       });
-      actions.push(again);
+      actions.push(again2);
     }
     sections.push(uiActions(...actions, { className: "container-run-actions" }));
     const view = el("div", { class: "container-run-status" }, ...sections);
@@ -59044,7 +59537,7 @@ var init_container_run_control = __esm({
 // src/renderer/recording/active-recordings.ts
 function emit() {
   const snapshot = [...active.values()];
-  for (const listener of listeners) listener(snapshot);
+  for (const listener of listeners2) listener(snapshot);
 }
 function addActiveRecording(recording) {
   active.set(recording.id, recording);
@@ -59056,21 +59549,21 @@ function addActiveRecording(recording) {
   };
 }
 function subscribeActiveRecordings(listener) {
-  listeners.add(listener);
+  listeners2.add(listener);
   listener([...active.values()]);
   return () => {
-    listeners.delete(listener);
+    listeners2.delete(listener);
   };
 }
 function formatRecordingClock(ms) {
   const total2 = Math.max(0, Math.floor(ms / 1e3));
   return `${String(Math.floor(total2 / 60))}:${String(total2 % 60).padStart(2, "0")}`;
 }
-var active, listeners;
+var active, listeners2;
 var init_active_recordings = __esm({
   "src/renderer/recording/active-recordings.ts"() {
     active = /* @__PURE__ */ new Map();
-    listeners = /* @__PURE__ */ new Set();
+    listeners2 = /* @__PURE__ */ new Set();
   }
 });
 
@@ -59409,12 +59902,39 @@ ${context}` : text;
   checkoutMenu.append(sharedCheckoutBtn, isolatedCheckoutBtn);
   checkoutHost.append(checkoutBtn, checkoutMenu);
   const branchHost = el("div", { class: "footer-branch-host" });
+  const placementChip = el("span", {
+    class: "footer-placement ui-badge",
+    "data-testid": "footer-placement",
+    role: "note",
+    hidden: ""
+  });
+  const updatePlacementChip = () => {
+    const { activeProjectId, activeThreadId } = store2.getState();
+    const placement = activeProjectId === null || activeThreadId === null ? null : threadPlacementOf(activeProjectId, activeThreadId);
+    placementChip.hidden = placement === null;
+    if (placement === null) return;
+    const labels = placementLabels(placement);
+    placementChip.textContent = labels.chip;
+    placementChip.classList.toggle("is-coming-back", placement.comingBack);
+    placementChip.setAttribute("aria-label", `${labels.chip}. ${labels.explanation}`);
+    placementChip.setAttribute("data-tooltip", labels.explanation);
+    placementChip.setAttribute("data-tooltip-placement", "top");
+    placementChip.tabIndex = 0;
+  };
+  updatePlacementChip();
   const usageGroup = el("div", { class: "footer-usage-group" });
   const queueIndicator = el("span", { class: "footer-queue", hidden: "", "aria-live": "polite" });
   const contextWheel = createContextWheel();
   const indexStatusChip = mountFooterIndexStatus(usageGroup, api2);
   usageGroup.append(contextWheel.root, queueIndicator);
-  footer.append(modelHost, executionMode.element, checkoutHost, branchHost, planControl.button);
+  footer.append(
+    modelHost,
+    executionMode.element,
+    checkoutHost,
+    branchHost,
+    placementChip,
+    planControl.button
+  );
   footerOverflow = mountFooterOverflow(footer, [
     {
       label: executionMode.menuLabel,
@@ -61513,7 +62033,10 @@ ${reply}`);
     store2.on("context_updated", (tid) => {
       if (tid === getActiveThreadId()) updateFooter();
     }),
+    store2.select(activeProjectThreadOf, updatePlacementChip),
+    onThreadPlacementsChange(updatePlacementChip),
     store2.on("settings_changed", () => {
+      void refreshThreadPlacements(api2);
       void refreshContainerRunsSetting();
       void refreshPlanModeSetting();
       modelPicker.refresh();
@@ -61619,6 +62142,7 @@ ${reply}`);
 var IMAGE_DETAIL_LABELS, STOP_PENDING_TIMEOUT_MS, STOP_SHORTCUT_PASSTHROUGH_KEYS;
 var init_input_bar = __esm({
   "src/renderer/views/input-bar.ts"() {
+    init_thread_machine_placement();
     init_client_action_offers();
     init_last_exchange();
     init_thread_plan_dialog();
@@ -73706,25 +74230,22 @@ var init_terminal_file_links = __esm({
 });
 
 // src/renderer/views/terminal-web-links.ts
-function createTerminalWebLinkHandler(shell2, confirmOpen = (uri) => showConfirmDialog({
-  message: "Open this link in your browser?",
-  detail: uri,
-  confirmLabel: "Open"
-})) {
+function createTerminalWebLinkHandler(shell2) {
+  const pending2 = /* @__PURE__ */ new Set();
   return {
     activate: (_event, uri) => {
-      if (!/^https?:\/\//.test(uri)) return;
-      void confirmOpen(uri).then(async (confirmed) => {
-        if (confirmed) await shell2.openExternal(uri);
-      }).catch((error) => {
+      if (!/^https?:\/\//.test(uri) || pending2.has(uri)) return;
+      pending2.add(uri);
+      void shell2.openExternal(uri).catch((error) => {
         console.warn("Could not open terminal link", error);
+      }).finally(() => {
+        pending2.delete(uri);
       });
     }
   };
 }
 var init_terminal_web_links = __esm({
   "src/renderer/views/terminal-web-links.ts"() {
-    init_confirm_dialog();
   }
 });
 
@@ -74158,6 +74679,10 @@ ${output}` : "Terminal output: (none)"
       }
     } catch (err) {
       if (!isTabOpen(tab)) return;
+      if (isConfirmationDeclined(err)) {
+        void removeTab(tab.id, { replace: false });
+        return;
+      }
       tab.pendingInput.length = 0;
       console.error("[terminals] could not start a shell:", err);
       tab.term.writeln(
@@ -74282,14 +74807,14 @@ ${output}` : "Terminal output: (none)"
   }
   function ensureScopeTab(options) {
     const scopeId = currentThreadId();
-    let pending = pendingScopeTabs.get(scopeId);
-    if (!pending) {
-      pending = addTab(options).finally(() => {
+    let pending2 = pendingScopeTabs.get(scopeId);
+    if (!pending2) {
+      pending2 = addTab(options).finally(() => {
         pendingScopeTabs.delete(scopeId);
       });
-      pendingScopeTabs.set(scopeId, pending);
+      pendingScopeTabs.set(scopeId, pending2);
     }
-    return pending;
+    return pending2;
   }
   function setTabVisible(tab, visible) {
     tab.tabBtn.hidden = !visible;
@@ -74448,7 +74973,7 @@ ${output}` : "Terminal output: (none)"
     if (visible && terminalModeActive(store2)) void ensureSession(tab);
     return id;
   }
-  async function removeTab(tabId) {
+  async function removeTab(tabId, options) {
     const tab = tabs.get(tabId);
     if (!tab) return;
     tabs.delete(tabId);
@@ -74465,7 +74990,8 @@ ${output}` : "Terminal output: (none)"
       setActiveTab(lastRemaining.id);
     } else {
       activeTabId = null;
-      if (terminalModeActive(store2)) void ensureScopeTab({ automatic: true });
+      if (options?.replace !== false && terminalModeActive(store2))
+        void ensureScopeTab({ automatic: true });
     }
   }
   function onScopeSwitch() {
@@ -74629,6 +75155,11 @@ ${output}` : "Terminal output: (none)"
     store2.on("thread_checkout_changed", (threadId) => {
       void onThreadCheckoutChanged(threadId);
     }),
+    store2.on("request_full_access_terminal", () => {
+      void addTab({ activate: true, label: "Full-access terminal" }).then(() => {
+        store2.setState({ filesPaneOpen: true, rightPanelMode: "terminal" });
+      });
+    }),
     store2.on("request_terminal_command", (command2, options) => {
       void runCommandInNewShell(command2, options);
     }),
@@ -74680,6 +75211,7 @@ var xtermModules;
 var init_terminals_pane = __esm({
   "src/renderer/views/terminals-pane.ts"() {
     init_one_line_text();
+    init_confirmation_declined();
     init_xterm();
     init_helpers();
     init_icons();
@@ -77253,11 +77785,11 @@ function renderThreadControls(thread, actions) {
     if (input) input.disabled = busy;
     if (!busy && replyButton && input) replyButton.disabled = !input.value.trim();
   };
-  const run4 = async (work, pending) => {
+  const run4 = async (work, pending2) => {
     setBusy(true);
     status.hidden = false;
     status.removeAttribute("data-ok");
-    status.textContent = pending;
+    status.textContent = pending2;
     let result;
     try {
       result = await work();
@@ -78248,7 +78780,7 @@ function mountPrPane(listRoot, viewerRoot, store2, api2, monaco) {
     renderMeta();
     renderSections();
   }
-  function actionButton(label, confirmMessage, run4) {
+  function actionButton(label, run4) {
     const btn = el(
       "button",
       { type: "button", class: "ui-btn ui-btn-secondary ui-btn-compact pr-action-btn" },
@@ -78260,7 +78792,6 @@ function mountPrPane(listRoot, viewerRoot, store2, api2, monaco) {
       const menu = btn.closest("details");
       if (menu) menu.open = false;
       void (async () => {
-        if (!await showConfirmDialog({ message: confirmMessage, confirmLabel: label })) return;
         for (const other of metaHost.querySelectorAll(".pr-action-btn")) {
           other.disabled = true;
         }
@@ -78269,7 +78800,14 @@ function mountPrPane(listRoot, viewerRoot, store2, api2, monaco) {
           const result = await run4(ref);
           outcome = { text: result.message, ok: result.ok };
         } catch (err) {
-          outcome = { text: err instanceof Error ? err.message : "Action failed", ok: false };
+          if (isConfirmationDeclined(err)) {
+            if (isStillSelected(ref)) {
+              lastActionMessage = null;
+              renderMeta();
+            }
+            return;
+          }
+          outcome = { text: ipcErrorMessage(err, "Action failed"), ok: false };
         }
         if (!isStillSelected(ref)) return;
         lastActionMessage = outcome;
@@ -78414,17 +78952,11 @@ function mountPrPane(listRoot, viewerRoot, store2, api2, monaco) {
     overflow.append(summary, menu);
     const actions = el("div", { class: "pr-viewer-actions" }, newThreadBtn);
     if (prDetails.state === "OPEN") {
-      const ref = { owner: prDetails.owner, repo: prDetails.repo, number: prDetails.number };
-      const approve = actionButton(
-        "Approve",
-        `Approve pull request #${String(ref.number)}?`,
-        (r) => api2.gh.approvePr(r.owner, r.repo, r.number)
-      );
+      const approve = actionButton("Approve", (r) => api2.gh.approvePr(r.owner, r.repo, r.number));
       actions.append(approve);
       menu.append(
         actionButton(
           "Rerun CI",
-          `Re-run the failed CI runs for #${String(ref.number)}?`,
           (r) => api2.gh.rerunFailedRuns(r.owner, r.repo, r.number).then((result) => {
             if (result.ok) return result;
             return { ...result, message: "", ok: true };
@@ -78433,17 +78965,12 @@ function mountPrPane(listRoot, viewerRoot, store2, api2, monaco) {
       );
       if (prDetails.isDraft)
         menu.append(
-          actionButton(
-            "Mark ready",
-            `Mark #${String(ref.number)} ready for review?`,
-            (r) => api2.gh.markPrReady(r.owner, r.repo, r.number)
-          )
+          actionButton("Mark ready", (r) => api2.gh.markPrReady(r.owner, r.repo, r.number))
         );
       if (!prDetails.autoMergeEnabled)
         menu.append(
           actionButton(
             "Enable auto-merge",
-            `Enable merge-when-ready for #${String(ref.number)}?`,
             (r) => api2.gh.enableAutoMerge(r.owner, r.repo, r.number)
           )
         );
@@ -79054,7 +79581,6 @@ var init_pr_pane = __esm({
     init_pane_popout_seed();
     init_thread_helpers();
     init_array_utils();
-    init_confirm_dialog();
     init_github_pr_url2();
     init_remote_agent_link2();
     init_pr_pane_list();
@@ -79072,6 +79598,7 @@ var init_pr_pane = __esm({
     init_thread_pr_relations2();
     init_pr_thread_relationships();
     init_pr_auth_error();
+    init_confirmation_declined();
     init_ipc_error_message();
     init_panels();
     init_active_workspace();
@@ -80467,14 +80994,14 @@ function mountThreadContextPane(listRoot, viewerRoot, store2, api2, liveQuestion
     );
     const agentQuestions = liveQuestions?.pending().filter((request) => request.threadId === thread.id) ?? [];
     const approvalsLoaded = approvalsKey === activeStorageKey();
-    const pending = approvalsLoaded ? approvals : [];
+    const pending2 = approvalsLoaded ? approvals : [];
     const key = JSON.stringify([
       state.activeProjectId,
       model,
       thread.archivedAt,
       questions,
       agentQuestions,
-      pending,
+      pending2,
       approvalsLoaded,
       approvalsError,
       accessFor,
@@ -80504,7 +81031,7 @@ function mountThreadContextPane(listRoot, viewerRoot, store2, api2, liveQuestion
       return button;
     });
     requestRows.push(
-      ...pending.map(
+      ...pending2.map(
         (request) => el(
           "div",
           { class: "thread-context-row", "data-deferred-approval-id": request.id },
@@ -82420,7 +82947,7 @@ function mountRoadmapPane(listRoot, viewerRoot, store2, api2) {
       issue: issueInput.value,
       status: toRoadmapStatus(statusSelect.value),
       category: isRoadmapCategory(categorySelect.value) ? categorySelect.value : "",
-      pendingAttachments: pendingAttachments.map((pending) => ({ ...pending })),
+      pendingAttachments: pendingAttachments.map((pending2) => ({ ...pending2 })),
       removedAttachmentIds: [...removedAttachmentIds]
     };
     editorDrafts.set(key, draft);
@@ -82432,14 +82959,14 @@ function mountRoadmapPane(listRoot, viewerRoot, store2, api2) {
     issueInput.value = draft.issue;
     statusSelect.value = draft.status;
     categorySelect.value = draft.category;
-    pendingAttachments = draft.pendingAttachments.map((pending) => ({ ...pending }));
+    pendingAttachments = draft.pendingAttachments.map((pending2) => ({ ...pending2 }));
     removedAttachmentIds.clear();
     for (const id of draft.removedAttachmentIds) removedAttachmentIds.add(id);
   }
   function draftsMatch(a, b2) {
-    return a.prompt === b2.prompt && a.notes === b2.notes && a.issue === b2.issue && a.status === b2.status && a.category === b2.category && a.pendingAttachments.length === b2.pendingAttachments.length && a.pendingAttachments.every((pending, index) => {
+    return a.prompt === b2.prompt && a.notes === b2.notes && a.issue === b2.issue && a.status === b2.status && a.category === b2.category && a.pendingAttachments.length === b2.pendingAttachments.length && a.pendingAttachments.every((pending2, index) => {
       const other = b2.pendingAttachments[index];
-      return other !== void 0 && pending.name === other.name && pending.mimeType === other.mimeType && pending.dataUrl === other.dataUrl;
+      return other !== void 0 && pending2.name === other.name && pending2.mimeType === other.mimeType && pending2.dataUrl === other.dataUrl;
     }) && a.removedAttachmentIds.length === b2.removedAttachmentIds.length && a.removedAttachmentIds.every((id) => b2.removedAttachmentIds.includes(id));
   }
   async function autoSaveDraft(id, draft) {
@@ -82533,10 +83060,10 @@ function mountRoadmapPane(listRoot, viewerRoot, store2, api2) {
       }
       attachmentList.append(chip2);
     }
-    for (const pending of pendingAttachments) {
+    for (const pending2 of pendingAttachments) {
       attachmentList.append(
-        attachmentChip(pending, pending.dataUrl, () => {
-          pendingAttachments = pendingAttachments.filter((p) => p !== pending);
+        attachmentChip(pending2, pending2.dataUrl, () => {
+          pendingAttachments = pendingAttachments.filter((p) => p !== pending2);
           renderAttachments();
         })
       );
@@ -85030,8 +85557,8 @@ function mountBrowserPane(listRoot, viewerRoot, store2, api2) {
   function reopenStoredArtefact(title, threadId, projectId) {
     if (!api2) return Promise.resolve(false);
     const key = JSON.stringify([projectId, threadId, title]);
-    const pending = pendingArtefactReopens.get(key);
-    if (pending) return pending;
+    const pending2 = pendingArtefactReopens.get(key);
+    if (pending2) return pending2;
     const request = api2.canvas.reopenArtefact(projectId, threadId, title).catch(() => false);
     pendingArtefactReopens.set(key, request);
     void request.finally(() => {
@@ -87683,9 +88210,9 @@ function mountVncSession(controlsRoot, viewerRoot, store2, api2, options) {
       });
       nextRfb.addEventListener("disconnect", (event) => {
         if (rfb !== nextRfb) return;
-        const pending = pendingDisconnectStatus;
-        if (pending) {
-          clearViewer(pending.title, pending.kind === "error" ? "error" : "idle", pending.detail);
+        const pending2 = pendingDisconnectStatus;
+        if (pending2) {
+          clearViewer(pending2.title, pending2.kind === "error" ? "error" : "idle", pending2.detail);
           return;
         }
         if (event.detail.clean) {
@@ -89839,9 +90366,12 @@ function summariseWorkingThreads(titles2) {
   if (listed.length < 2) return listed.join("");
   return `${listed.slice(0, -1).join(", ")} and ${listed[listed.length - 1] ?? ""}`;
 }
-function containerRunTitles(store2, threadIds) {
+function threadTitles(store2, threadIds) {
   const threads = store2.getState().threads;
   return threadIds.map((id) => threadLabel(threads.find((thread) => thread.id === id)?.title ?? ""));
+}
+function threadsKeptGoing(store2, stopping) {
+  return store2.getState().threads.filter((thread) => thread.status === "running" && !stopping.includes(thread.id)).length;
 }
 function containerRunSentence(titles2, continuesAfterQuit) {
   const one = titles2.length === 1;
@@ -89849,22 +90379,25 @@ function containerRunSentence(titles2, continuesAfterQuit) {
   return continuesAfterQuit ? `${going} ${one ? "It keeps" : "They keep"} going outside Copse, and you can stop ${one ? "it" : "them"} from Copse when you open it again.` : `${going} Closing stops ${one ? "it" : "them"}.`;
 }
 async function confirmClose(store2, options = {}) {
-  const titles2 = workingThreadTitles(store2);
-  const runs = containerRunTitles(store2, options.containerRunThreads ?? []);
+  const stopping = options.stoppingThreads;
+  const titles2 = stopping === void 0 ? workingThreadTitles(store2) : threadTitles(store2, stopping);
+  const runs = threadTitles(store2, options.containerRunThreads ?? []);
   const continues = options.continuesAfterQuit === true;
   if (titles2.length === 0 && runs.length === 0) return true;
+  const kept = stopping === void 0 ? 0 : threadsKeptGoing(store2, stopping);
+  const others = kept === 0 ? "" : ` ${kept === 1 ? "Another thread keeps" : "Other threads keep"} going in the background.`;
   if (titles2.length === 0) {
     const one2 = runs.length === 1;
     return await showConfirmDialog({
       message: one2 ? "Close Copse while a container run is going?" : `Close Copse while ${String(runs.length)} container runs are going?`,
-      detail: containerRunSentence(runs, continues),
+      detail: `${containerRunSentence(runs, continues)}${others}`,
       ...continues ? { confirmLabel: "Close", cancelLabel: "Keep Copse open" } : { confirmLabel: "Close anyway", cancelLabel: "Keep Copse open", danger: true }
     });
   }
   const one = titles2.length === 1;
   const working = `${summariseWorkingThreads(titles2)} ${one ? "is" : "are"} mid-turn.`;
   const containers = runs.length > 0 ? ` ${containerRunSentence(runs, continues)}` : "";
-  if (continues) {
+  if (continues && stopping === void 0) {
     return await showConfirmDialog({
       message: one ? "Close Copse while the agent is still working?" : `Close Copse while ${String(titles2.length)} threads are still working?`,
       detail: `${working} ${one ? "It keeps" : "They keep"} going in the background after Copse closes, and ${one ? "is" : "are"} here when you open it again.${containers}`,
@@ -89874,7 +90407,7 @@ async function confirmClose(store2, options = {}) {
   }
   return await showConfirmDialog({
     message: one ? "Close Copse while the agent is still working?" : `Close Copse while ${String(titles2.length)} threads are still working?`,
-    detail: `${working} Closing stops the run \u2014 anything the agent has not already written to your files is lost.${containers}`,
+    detail: `${working} Closing stops the run \u2014 anything the agent has not already written to your files is lost.${containers}${others}`,
     confirmLabel: "Close anyway",
     cancelLabel: one ? "Keep working" : "Keep them working",
     danger: true
@@ -89884,7 +90417,8 @@ function mountCloseConfirm(api2, store2) {
   return api2.closeConfirm.onRequest((req) => {
     void confirmClose(store2, {
       ...req.continuesAfterQuit !== void 0 ? { continuesAfterQuit: req.continuesAfterQuit } : {},
-      ...req.containerRunThreads ? { containerRunThreads: req.containerRunThreads } : {}
+      ...req.containerRunThreads ? { containerRunThreads: req.containerRunThreads } : {},
+      ...req.stoppingThreads ? { stoppingThreads: req.stoppingThreads } : {}
     }).then((confirmed) => api2.closeConfirm.respond(req.id, confirmed));
   });
 }
@@ -91543,6 +92077,55 @@ function createTranscriptReducer(store2, hooks = {}) {
   const apply2 = (threadId, chunk) => {
     const st = get2(threadId);
     switch (chunk.type) {
+      case "steering_ready":
+        patchThreadAnywhere(store2, threadId, (current) => {
+          const { nativeSteeringRunId: _old, ...rest } = current;
+          return chunk.runId === null ? rest : { ...rest, nativeSteeringRunId: chunk.runId };
+        });
+        store2.emit("threads_changed");
+        break;
+      case "steering_applied": {
+        if (st.msgId) store2.emit("message_done", st.msgId);
+        st.msgId = null;
+        st.toolSinceText = false;
+        st.currentText = "";
+        const thread = getThreadById(store2, threadId);
+        if (!thread?.messages.some((message2) => message2.id === chunk.messageId)) {
+          addMessage(store2, threadId, "user", chunk.text, void 0, void 0, {
+            id: chunk.messageId,
+            promptRepresentation: chunk.promptRepresentation
+          });
+        } else {
+          setMessagePromptContent(
+            store2,
+            threadId,
+            chunk.messageId,
+            chunk.text,
+            void 0,
+            void 0,
+            chunk.promptRepresentation
+          );
+          store2.emit("message_done", chunk.messageId);
+        }
+        patchThreadAnywhere(store2, threadId, (current) => {
+          const note = current.messages.find((message2) => message2.id === chunk.messageId);
+          const messages = current.messages.filter((message2) => message2.id !== chunk.messageId);
+          const pendingIds = new Set(current.pendingMessages?.map((item) => item.messageId));
+          let boundary = 0;
+          messages.forEach((message2, index) => {
+            if (!pendingIds.has(message2.id)) boundary = index + 1;
+          });
+          if (note) messages.splice(boundary, 0, note);
+          return {
+            ...current,
+            messages,
+            pendingMessages: (current.pendingMessages ?? []).filter(
+              (item) => item.messageId !== chunk.messageId
+            )
+          };
+        });
+        break;
+      }
       case "machine_turn_start": {
         patchThreadAnywhere(store2, threadId, (thread) => {
           if (thread.interruptedTurnAt === void 0) return thread;
@@ -92249,9 +92832,11 @@ function startAgentController(store2, api2) {
         thread.messages.map((message2) => message2.id),
         () => {
           patchThreadAnywhere(store2, thread.id, (current2) => {
+            const { nativeSteeringRunId: _staleRunId, ...runtimeBase } = current2;
             return {
-              ...current2,
+              ...source === "runtime" ? runtimeBase : current2,
               ...transcriptMeta(thread),
+              ...source === "runtime" && thread.nativeSteeringRunId !== void 0 ? { nativeSteeringRunId: thread.nativeSteeringRunId } : {},
               // A cold read can arrive while a queued dispatch awaits its grant,
               // or after that dispatch has been denied and restored as held.
               // Preserve that local status/interruption decision against an
@@ -92578,16 +93163,16 @@ async function checkProviderInvalidation(store2, api2, ui, acknowledged = /* @__
     if ((evaluatedSaved || evaluatedThread) && (!selected.has(key) || verified.has(key)))
       acknowledged.delete(key);
   }
-  const pending = invalid.filter((entry) => !acknowledged.has(acknowledgement(store2, entry)));
-  if (!pending.length) return [];
-  const keys2 = pending.map((entry) => acknowledgement(store2, entry));
-  const first2 = pending[0];
+  const pending2 = invalid.filter((entry) => !acknowledged.has(acknowledgement(store2, entry)));
+  if (!pending2.length) return [];
+  const keys2 = pending2.map((entry) => acknowledgement(store2, entry));
+  const first2 = pending2[0];
   if (!first2) return [];
-  const hasFallback = pending.some((entry) => entry.fallback);
+  const hasFallback = pending2.some((entry) => entry.fallback);
   const threadOverride = first2.target === "thread" && !isInheritedDefaultThreadModel(store2, first2);
   const open = await ui.warn({
     message: threadOverride ? "This thread\u2019s model needs attention" : "Model settings need attention",
-    detail: pending.map(
+    detail: pending2.map(
       (entry) => `${entry.label}: ${entry.model}. ${entry.reason} ${entry.fallback ? `Dismiss to use ${entry.fallback.replace(/^lmstudio:/, "")} on this device.` : "No suitable on-device model is available; this choice will be preserved."}`
     ).join("\n\n"),
     confirmLabel: threadOverride ? "Change Model" : "Open Settings",
@@ -92603,7 +93188,7 @@ async function checkProviderInvalidation(store2, api2, ui, acknowledged = /* @__
     }
     return keys2;
   }
-  for (const entry of pending) {
+  for (const entry of pending2) {
     if (!alive() || !entry.fallback) continue;
     if (entry.target === "thread") {
       if (!thread || !stillSelected()) continue;
@@ -92627,12 +93212,12 @@ async function checkProviderInvalidation(store2, api2, ui, acknowledged = /* @__
 function attachProviderInvalidationWarning(store2, api2, ui) {
   const acknowledged = /* @__PURE__ */ new Set();
   let checking = false;
-  let pending = false;
+  let pending2 = false;
   let disposed = false;
   const check = () => {
     if (disposed) return;
     if (checking) {
-      pending = true;
+      pending2 = true;
       return;
     }
     checking = true;
@@ -92642,8 +93227,8 @@ function attachProviderInvalidationWarning(store2, api2, ui) {
       console.error("[models] could not check provider configuration", error);
     }).finally(() => {
       checking = false;
-      if (pending) {
-        pending = false;
+      if (pending2) {
+        pending2 = false;
         check();
       }
     });
@@ -93969,7 +94554,7 @@ var init_artifact_image_policy = __esm({
 
 // src/renderer/markdown/sanitizer-backend.ts
 function installSanitizerBackend() {
-  ready ??= isBrowserSanitizerSupported() ? Promise.resolve() : import("./sanitize-dompurify-NJDADAQX.js").then(({ dompurifyBackend }) => {
+  ready ??= isBrowserSanitizerSupported() ? Promise.resolve() : import("./sanitize-dompurify-CKBMAPSG.js").then(({ dompurifyBackend }) => {
     setDefaultConfig({ sanitizerBackend: dompurifyBackend });
   });
   return ready;
@@ -93984,7 +94569,7 @@ var init_sanitizer_backend = __esm({
 
 // src/renderer/markdown/highlighter-backend.ts
 function installHighlighterBackend() {
-  ready2 ??= import("./highlight-hljs-DTYTWOTE.js").then(
+  ready2 ??= import("./highlight-hljs-OW2OHJRG.js").then(
     ({ loadHighlightjs }) => loadHighlightjs().then((codeHighlighter) => {
       setDefaultConfig({ codeHighlighter });
     })
@@ -94153,7 +94738,7 @@ async function boot() {
   });
   api.menu.onShowTerminal(() => {
     ensureLayout();
-    openRightPanelWithWorkspace(store, api, "terminal");
+    store.emit("request_full_access_terminal");
   });
   api.menu.onShowChanges(() => {
     ensureLayout();

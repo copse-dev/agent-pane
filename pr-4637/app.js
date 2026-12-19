@@ -39,8 +39,8 @@ import {
   sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-DTO7KK4V.js";
-import "./chunks/chunk-X6JZSFJR.js";
+} from "./chunks/chunk-NWQ3UWJZ.js";
+import "./chunks/chunk-D6VXI7H3.js";
 import "./chunks/chunk-EPQ747CR.js";
 import {
   init_icons,
@@ -50,7 +50,7 @@ import {
   maximizeIcon,
   minimizeIcon,
   stringRecordOrEmpty
-} from "./chunks/chunk-JSCSK6EX.js";
+} from "./chunks/chunk-GAQ32PYI.js";
 import "./chunks/chunk-WL34AAUC.js";
 import "./chunks/chunk-QFUPXTRM.js";
 import "./chunks/chunk-EMIRHVRH.js";
@@ -6238,6 +6238,7 @@ function createDemoApi(scenario2, options = {}) {
         replay?.abort();
         return resolvedVoid();
       },
+      steer: () => resolved({ state: "held" }),
       // A fixture thread seeded as running IS the live run in the demo world.
       // Answering [] here would have resumePendingQueues flip it to idle as a
       // crash leftover the moment the project loads (#1406's reconciliation).
@@ -6317,7 +6318,7 @@ function createDemoApi(scenario2, options = {}) {
       },
       onConflict: subscribe
     },
-    approval: { respond: resolvedVoid },
+    approval: { respond: resolvedVoid, openProtected: () => Promise.resolve(void 0) },
     review: { run: resolvedVoid, dismissFinding: resolvedVoid, restoreFinding: resolvedVoid },
     ask: { respond: resolvedVoid },
     alerts: { threadFinished: resolvedVoid, onOpenThread: subscribe },
@@ -6688,6 +6689,25 @@ function createDemoApi(scenario2, options = {}) {
       onUiScaleZoomOut: subscribe,
       onUiScaleReset: subscribe
     },
+    copseMachines: {
+      view: () => resolved({ enabled: false, docker: false, machines: [], orphans: [], scaleway: null }),
+      start: () => resolved({ ok: false, error: "Not available in the demo" }),
+      setScaleway: () => resolved({ ok: false, error: "Not available in the demo" }),
+      stop: () => resolved({ ok: false, error: "Not available in the demo" }),
+      resume: () => resolved({ ok: false, error: "Not available in the demo" }),
+      teardown: () => resolved({ ok: false, error: "Not available in the demo" }),
+      forget: () => resolved({ ok: false, error: "Not available in the demo" }),
+      refusals: () => resolved([]),
+      allow: () => resolved({ ok: false, error: "Not available in the demo" }),
+      disallow: () => resolved({ ok: false, error: "Not available in the demo" }),
+      threadPlacements: () => resolved([]),
+      moveThread: () => resolved({ ok: false, error: "Not available in the demo" }),
+      bringThreadBack: () => resolved({ ok: true }),
+      letThreadGo: () => resolved({ ok: true }),
+      takeThreadNotices: () => resolved([]),
+      onThreadsChanged: () => () => {
+      }
+    },
     machines: {
       state: () => resolved({
         featureEnabled: false,
@@ -6778,6 +6798,14 @@ function createDemoApi(scenario2, options = {}) {
         return resolvedVoid();
       },
       setSecurity: resolvedVoid,
+      setSchedulesRunWhileClosed: (on) => {
+        settings.set("schedulesRunWhileClosed", on);
+        return resolved("saved");
+      },
+      setMobileConnectedWhileClosed: (on) => {
+        settings.set("mobileConnectedWhileClosed", on);
+        return resolved("saved");
+      },
       revokeSandboxReadFolder: (projectRoot, folder) => {
         const key = "sandboxReadProjectFolders";
         const current = settings.get(key);
@@ -7681,7 +7709,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-YSJELLS6.js").then(async (main) => {
+    void import("./chunks/main-W7PWLFJA.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(

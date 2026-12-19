@@ -1,7 +1,7 @@
 import {
   dompurifyBackend,
   init_sanitize_dompurify
-} from "./chunk-X6JZSFJR.js";
+} from "./chunk-D6VXI7H3.js";
 import {
   init_actions,
   init_confirm_dialog,
@@ -70,7 +70,7 @@ import {
   unwrapIpcErrorText,
   upsertHost,
   warningIcon
-} from "./chunk-JSCSK6EX.js";
+} from "./chunk-GAQ32PYI.js";
 import {
   init_nullish,
   isNonBlankString,
@@ -21675,6 +21675,7 @@ function createStore(initial) {
     composer_draft_flush: /* @__PURE__ */ new Set(),
     agent_task_selected: /* @__PURE__ */ new Set(),
     shell_tab_activated: /* @__PURE__ */ new Set(),
+    request_full_access_terminal: /* @__PURE__ */ new Set(),
     request_terminal_command: /* @__PURE__ */ new Set(),
     code_block_run_requested: /* @__PURE__ */ new Set(),
     code_block_run_finished: /* @__PURE__ */ new Set(),
@@ -22509,22 +22510,22 @@ var init_model_catalog_generated = __esm({
         maxOutputTokens: 128e3
       },
       "gpt-5.6-sol": {
-        inputPricePerMTok: 4,
-        outputPricePerMTok: 20,
-        cacheReadPricePerMTok: 0.4,
-        cacheCreationPricePerMTok: 5,
+        inputPricePerMTok: 5,
+        outputPricePerMTok: 30,
+        cacheReadPricePerMTok: 0.5,
+        cacheCreationPricePerMTok: 6.25,
         serviceTierPricing: {
           flex: {
-            inputPricePerMTok: 2,
-            outputPricePerMTok: 10,
-            cacheReadPricePerMTok: 0.2,
-            cacheCreationPricePerMTok: 2.5
+            inputPricePerMTok: 2.5,
+            outputPricePerMTok: 15,
+            cacheReadPricePerMTok: 0.25,
+            cacheCreationPricePerMTok: 3.125
           },
           priority: {
-            inputPricePerMTok: 8,
-            outputPricePerMTok: 40,
-            cacheReadPricePerMTok: 0.8,
-            cacheCreationPricePerMTok: 10
+            inputPricePerMTok: 10,
+            outputPricePerMTok: 60,
+            cacheReadPricePerMTok: 1,
+            cacheCreationPricePerMTok: 12.5
           }
         },
         contextWindow: 922e3,
@@ -24463,11 +24464,18 @@ function afterThreadWrites(projectId, threadId, start) {
   const pending = writeChains.get(threadWriteKey(projectId, threadId));
   return pending ? pending.catch(() => void 0).then(start) : start();
 }
+function persistThreadMessageNow(api, projectId, threadId, message) {
+  return serializedWrite(
+    threadWriteKey(projectId, threadId),
+    () => api.threads.appendMessage(projectId, threadId, message)
+  );
+}
 function metaOf(thread) {
   const {
     messages: _messages,
     messagesLoaded: _messagesLoaded,
     hasSavedPlan: _hasSavedPlan,
+    nativeSteeringRunId: _nativeSteeringRunId,
     ...meta3
   } = thread;
   return meta3;
@@ -24568,7 +24576,8 @@ function queueThreadWrite(api, projectId, threadId, target) {
           }
           const creation = creations2.get(threadId) ?? { meta: previous ?? target.meta };
           creations2.set(threadId, creation);
-          await api.threads.create(projectId, { ...target.thread, ...target.meta });
+          const { nativeSteeringRunId: _nativeSteeringRunId, ...durableThread } = target.thread;
+          await api.threads.create(projectId, { ...durableThread, ...target.meta });
           threadCreated?.(projectId, threadId);
           submittedPatch = retryMetaPatch(creation.meta, target.meta, uncertain);
         } else {
@@ -24612,6 +24621,13 @@ function queueThreadWrite(api, projectId, threadId, target) {
         pendingThreadWrites.delete(projectId);
       }
     }
+  });
+}
+function persistThreadMetadataNow(api, projectId, thread) {
+  return queueThreadWrite(api, projectId, thread.id, {
+    kind: "save",
+    thread,
+    meta: metaOf(thread)
   });
 }
 function reconcileThreads(api, projectId, threads) {
@@ -27309,6 +27325,7 @@ var init_tool_display = __esm({
       make_directory: { running: "Creating directory", done: "Created directory" },
       run_shell: { running: "Running command", done: "Ran command" },
       run_background: { running: "Starting background task", done: "Started background task" },
+      run_code: { running: "Running code", done: "Ran code" },
       read_terminal: { running: "Reading shell", done: "Read shell" },
       video_frames: { running: "Reading video", done: "Read video" },
       ask_user: { running: "Asking user", done: "Asked user" },
@@ -27612,6 +27629,22 @@ var init_ssh_thread_refused = __esm({
   }
 });
 
+// src/shared/turn-refused-in-window.ts
+function turnRefusedInWindow(reason) {
+  if (reason instanceof Error && reason.name === TURN_REFUSED_IN_WINDOW_ERROR_NAME)
+    return reason.message;
+  const text = errorMessage(reason);
+  const at3 = text.indexOf(`${TURN_REFUSED_IN_WINDOW_ERROR_NAME}: `);
+  return at3 < 0 ? null : text.slice(at3 + TURN_REFUSED_IN_WINDOW_ERROR_NAME.length + 2);
+}
+var TURN_REFUSED_IN_WINDOW_ERROR_NAME;
+var init_turn_refused_in_window = __esm({
+  "src/shared/turn-refused-in-window.ts"() {
+    init_errors4();
+    TURN_REFUSED_IN_WINDOW_ERROR_NAME = "TurnRefusedInWindow";
+  }
+});
+
 // src/shared/thread-prompt.ts
 function isSubthreadPromptHeldError(reason) {
   if (reason instanceof Error && reason.name === SUBTHREAD_PROMPT_HELD_ERROR_NAME) return true;
@@ -27640,6 +27673,25 @@ var init_send_now_aborts = __esm({
 });
 
 // src/renderer/controller/message-queue.ts
+function steeringPersistenceKey(projectId, threadId, messageId) {
+  return `${projectId}\0${threadId}\0${messageId}`;
+}
+function beginSteeringPersistence(store, projectId, threadId, messageId) {
+  let inFlight2 = steeringPersistenceInFlight.get(store);
+  if (!inFlight2) {
+    inFlight2 = /* @__PURE__ */ new Set();
+    steeringPersistenceInFlight.set(store, inFlight2);
+  }
+  const key = steeringPersistenceKey(projectId, threadId, messageId);
+  inFlight2.add(key);
+  return () => {
+    inFlight2.delete(key);
+    if (inFlight2.size === 0) steeringPersistenceInFlight.delete(store);
+  };
+}
+function queuedSteeringIsBusy(store, projectId, thread, item) {
+  return steeringPersistenceInFlight.get(store)?.has(steeringPersistenceKey(projectId, thread.id, item.messageId)) === true || queuedSteeringIsPending(thread, item);
+}
 function isHeldMessage(item) {
   return item.autoDispatch === false;
 }
@@ -27805,7 +27857,7 @@ function dispatchAgentRunWithCharge(store, api, threadId, payload, queued, charg
     holdQueuedPrompt(store, threadId, queued, charge);
   });
   const refused = (err) => {
-    const reason = sshThreadRefusal(err);
+    const reason = sshThreadRefusal(err) ?? turnRefusedInWindow(err);
     if (reason === null) return false;
     setThreadStatus(store, threadId, "idle");
     syncAgentActivity(store, threadId, false);
@@ -28080,45 +28132,53 @@ function withPayloadText(content, text) {
     (block, index) => index === firstText && block.type === "text" ? { ...block, text } : block
   );
 }
-function updateQueuedMessageText(store, threadId, messageId, text) {
-  const thread = store.getState().threads.find((t2) => t2.id === threadId);
-  const item = thread?.pendingMessages?.find((p2) => p2.messageId === messageId);
-  if (!item) return;
-  const threads = store.getState().threads.map(
-    (t2) => t2.id !== threadId ? t2 : {
-      ...t2,
-      pendingMessages: (t2.pendingMessages ?? []).map((p2) => {
-        if (p2.messageId !== messageId) return p2;
-        const {
-          mobilePromptGrantId: _mobilePromptGrantId,
-          threadPromptGrantId: _threadPromptGrantId,
-          ...editable
-        } = p2;
-        return {
-          ...editable,
-          payload: { ...p2.payload, content: withPayloadText(p2.payload.content, text) },
-          // Editing a hook-originated message keeps `kind: 'hook'` but
-          // flips `editedByUser` so the spine stays honest (decision 10).
-          ...p2.origin?.kind === "hook" ? { editedByUser: true } : {}
-        };
-      }),
-      updatedAt: Date.now()
-    }
+function replaceQueuedMessageText(store, projectId, threadId, messageId, text) {
+  patchQueuedMessageOwner(
+    store,
+    projectId,
+    threadId,
+    (current) => replaceQueuedMessageTextInThread(current, messageId, text)
   );
-  store.setState({ threads });
-  setMessageContent(store, messageId, text);
-  if (item.origin?.kind === "hook") {
-    const withEdit = store.getState().threads.map((t2) => ({
-      ...t2,
-      messages: t2.messages.map((m2) => m2.id !== messageId ? m2 : { ...m2, editedByUser: true })
-    }));
-    store.setState({ threads: withEdit });
-  }
   store.emit("threads_changed");
+}
+function replaceQueuedMessageTextInThread(thread, messageId, text) {
+  const item = thread.pendingMessages?.find((pending) => pending.messageId === messageId);
+  if (!item) return thread;
+  const editedByUser = item.origin?.kind === "hook";
+  return {
+    ...thread,
+    pendingMessages: (thread.pendingMessages ?? []).map((pending) => {
+      if (pending.messageId !== messageId) return pending;
+      const {
+        mobilePromptGrantId: _mobilePromptGrantId,
+        threadPromptGrantId: _threadPromptGrantId,
+        ...editable
+      } = pending;
+      return {
+        ...editable,
+        payload: {
+          ...pending.payload,
+          content: withPayloadText(pending.payload.content, text)
+        },
+        // Editing a hook-originated message keeps `kind: 'hook'` but
+        // flips `editedByUser` so the spine stays honest (decision 10).
+        ...editedByUser ? { editedByUser: true } : {}
+      };
+    }),
+    messages: thread.messages.map(
+      (message) => message.id !== messageId ? message : { ...message, content: text, ...editedByUser ? { editedByUser: true } : {} }
+    ),
+    updatedAt: Date.now()
+  };
+}
+function updateQueuedMessageText(store, threadId, messageId, text) {
+  const owner = getQueuedMessageOwner(store, threadId, messageId);
+  if (!owner || queuedSteeringIsBusy(store, owner.projectId, owner.thread, owner.item)) return;
+  replaceQueuedMessageText(store, owner.projectId, threadId, messageId, text);
 }
 function patchQueuedMessageOwner(store, projectId, threadId, patch) {
   const state = store.getState();
-  if (state.activeProjectId === projectId) {
+  if (state.activeProjectId === projectId && state.threads.some((thread) => thread.id === threadId)) {
     store.setState({
       threads: state.threads.map((thread) => thread.id === threadId ? patch(thread) : thread)
     });
@@ -28131,10 +28191,50 @@ function patchQueuedMessageOwner(store, projectId, threadId, patch) {
   }
   store.emit("threads_changed");
 }
+function getProjectThread(store, projectId, threadId) {
+  const state = store.getState();
+  if (state.activeProjectId === projectId) {
+    const active2 = state.threads.find((thread) => thread.id === threadId);
+    if (active2) return active2;
+  }
+  return state.backgroundThreads.find(
+    (entry) => entry.projectId === projectId && entry.thread.id === threadId
+  )?.thread;
+}
+function getQueuedMessageOwner(store, threadId, messageId) {
+  const state = store.getState();
+  const active2 = state.threads.find((thread) => thread.id === threadId);
+  const activeItem = active2?.pendingMessages?.find((item) => item.messageId === messageId);
+  if (state.activeProjectId && active2 && activeItem) {
+    return { projectId: state.activeProjectId, thread: active2, item: activeItem };
+  }
+  for (const entry of state.backgroundThreads) {
+    if (entry.thread.id !== threadId) continue;
+    const item = entry.thread.pendingMessages?.find(
+      (candidate) => candidate.messageId === messageId
+    );
+    if (item) return { projectId: entry.projectId, thread: entry.thread, item };
+  }
+  return void 0;
+}
+function withProjectMessage(thread, role, content) {
+  const message = {
+    id: globalThis.crypto.randomUUID(),
+    role,
+    content,
+    toolCalls: [],
+    createdAt: Date.now()
+  };
+  return {
+    ...thread,
+    messages: [...thread.messages, message],
+    updatedAt: Date.now()
+  };
+}
 async function deleteQueuedMessage(store, api, threadId, messageId) {
-  const projectId = getThreadProjectId(store, threadId);
-  const thread = getThreadById(store, threadId);
-  if (!projectId || !thread?.pendingMessages?.some((item) => item.messageId === messageId)) return;
+  const owner = getQueuedMessageOwner(store, threadId, messageId);
+  if (!owner || queuedSteeringIsBusy(store, owner.projectId, owner.thread, owner.item)) return;
+  const { projectId } = owner;
   patchQueuedMessageOwner(store, projectId, threadId, (current) => ({
     ...current,
     pendingMessages: (current.pendingMessages ?? []).map(
@@ -28208,6 +28308,218 @@ function prioritizeQueuedMessage(store, api, threadId, messageId) {
     drainMessageQueue(store, api, threadId);
   }
 }
+function queuedSteeringIsPending(thread, item) {
+  return thread.status === "running" && thread.nativeSteeringRunId !== void 0 && item.steeringRequested === thread.nativeSteeringRunId;
+}
+function canSteerQueuedMessage(thread, item) {
+  return thread.status === "running" && !!thread.nativeSteeringRunId && !queuedSteeringIsPending(thread, item) && item.origin === void 0 && typeof item.payload.content === "string" && item.payload.content.trim().length > 0 && item.payload.content.length <= 16e3 && (item.payload.invokedSkills?.length ?? 0) === 0 && item.payload.invokedAgent === void 0;
+}
+async function steerQueuedMessage(store, api, threadId, messageId) {
+  const owner = getQueuedMessageOwner(store, threadId, messageId);
+  if (!owner || !canSteerQueuedMessage(owner.thread, owner.item)) return;
+  const { item, projectId, thread } = owner;
+  const originalMessage = thread.messages.find((message) => message.id === messageId);
+  const runId = thread.nativeSteeringRunId;
+  if (!runId) return;
+  let sourceSnapshot = thread;
+  let sourceAvailable = true;
+  const hasCapturedPending = (candidate) => {
+    const pending = candidate.pendingMessages?.find((entry) => entry.messageId === messageId);
+    const snapshotPending = sourceSnapshot.pendingMessages?.find(
+      (entry) => entry.messageId === messageId
+    );
+    const payload = pending && JSON.stringify(pending.payload);
+    return candidate.createdAt === thread.createdAt && pending?.createdAt === item.createdAt && (payload === JSON.stringify(item.payload) || payload === (snapshotPending && JSON.stringify(snapshotPending.payload)));
+  };
+  const hasCapturedNote = (candidate) => {
+    const message = candidate.messages.find((entry) => entry.id === messageId);
+    const snapshotMessage = sourceSnapshot.messages.find((entry) => entry.id === messageId);
+    const messageContent = message?.content;
+    return hasCapturedPending(candidate) && messageContent !== void 0 && (messageContent === originalMessage?.content || messageContent === snapshotMessage?.content);
+  };
+  const withCapturedNote = (candidate) => {
+    const capturedMessage = sourceSnapshot.messages.find((entry) => entry.id === messageId);
+    const capturedPending = sourceSnapshot.pendingMessages?.find(
+      (entry) => entry.messageId === messageId
+    );
+    if (!capturedMessage || !capturedPending) return candidate;
+    const pendingMessages = candidate.pendingMessages?.map(
+      (entry) => entry.messageId === messageId ? capturedPending : entry
+    );
+    return {
+      ...candidate,
+      messages: candidate.messages.map(
+        (entry) => entry.id === messageId ? capturedMessage : entry
+      ),
+      ...pendingMessages ? { pendingMessages } : {}
+    };
+  };
+  const patchSource = (patch) => {
+    if (!sourceAvailable) return;
+    const live = getProjectThread(store, projectId, threadId);
+    if (live) {
+      if (!hasCapturedNote(live)) {
+        sourceAvailable = false;
+        return;
+      }
+      sourceSnapshot = patch(withCapturedNote(live));
+      patchQueuedMessageOwner(store, projectId, threadId, () => sourceSnapshot);
+      return;
+    }
+    sourceSnapshot = patch(sourceSnapshot);
+  };
+  const refreshSourceAfterHostWait = async () => {
+    const live = getProjectThread(store, projectId, threadId);
+    if (live) {
+      if (!hasCapturedNote(live)) return false;
+      sourceSnapshot = live;
+      return true;
+    }
+    try {
+      const persisted = await loadPersistedThread(api, projectId, threadId);
+      if (!persisted || !hasCapturedPending(persisted)) return false;
+      const messages = await api.threads.loadMessages(projectId, threadId);
+      const hydrated = {
+        ...persisted,
+        messages,
+        messagesLoaded: true
+      };
+      if (!hasCapturedNote(hydrated)) return false;
+      sourceSnapshot = hydrated;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const finishPersistence = beginSteeringPersistence(store, projectId, threadId, messageId);
+  const persistMetadata = async () => {
+    if (!sourceAvailable) throw new Error("The steering note source thread is no longer available");
+    await persistThreadMetadataNow(api, projectId, sourceSnapshot);
+  };
+  try {
+    patchSource((current) => ({
+      ...current,
+      pendingMessages: (current.pendingMessages ?? []).map(
+        (entry) => entry.messageId === messageId ? { ...entry, autoDispatch: false, steeringRequested: runId } : entry
+      )
+    }));
+    store.emit("threads_changed");
+    try {
+      await persistMetadata();
+      const result = await afterThreadWrites(
+        projectId,
+        threadId,
+        () => api.agent.steer(projectId, threadId, messageId, runId)
+      );
+      sourceAvailable = await refreshSourceAfterHostWait();
+      if (!sourceAvailable) return;
+      if (result.state === "applied") {
+        patchSource((current) => ({
+          ...current,
+          pendingMessages: (current.pendingMessages ?? []).filter(
+            (entry) => entry.messageId !== messageId
+          )
+        }));
+        store.emit("threads_changed");
+        return;
+      }
+      if (result.draft !== void 0) {
+        const draft = result.draft;
+        patchSource((current) => replaceQueuedMessageTextInThread(current, messageId, draft));
+      }
+      try {
+        if (result.draft !== void 0) {
+          const message = sourceSnapshot.messages.find((candidate) => candidate.id === messageId);
+          if (!message) throw new Error("The interrupted steering note is no longer available");
+          await persistThreadMessageNow(api, projectId, threadId, message);
+        }
+      } catch (error62) {
+        if (result.draft !== void 0 && originalMessage) {
+          const { steeringRequested: _requested, ...originalHeld } = item;
+          patchSource((current) => ({
+            ...current,
+            messages: current.messages.map(
+              (message) => message.id === messageId ? originalMessage : message
+            ),
+            pendingMessages: (current.pendingMessages ?? []).map(
+              (entry) => entry.messageId === messageId ? { ...originalHeld, autoDispatch: false, steeringRequested: runId } : entry
+            ),
+            updatedAt: Date.now()
+          }));
+          store.emit("threads_changed");
+          try {
+            await persistThreadMessageNow(api, projectId, threadId, originalMessage);
+          } catch {
+          }
+        }
+        patchSource((current) => ({
+          ...current,
+          pendingMessages: (current.pendingMessages ?? []).map((entry) => {
+            if (entry.messageId !== messageId) return entry;
+            const { steeringRequested: _requested, ...held } = entry;
+            return held;
+          })
+        }));
+        store.emit("threads_changed");
+        try {
+          await persistMetadata();
+        } catch {
+        }
+        patchSource(
+          (current) => withProjectMessage(
+            current,
+            "error",
+            ipcErrorMessage(error62, "Steering failed. Your note remains held.")
+          )
+        );
+        return;
+      }
+      patchSource((current) => ({
+        ...current,
+        pendingMessages: (current.pendingMessages ?? []).map((entry) => {
+          if (entry.messageId !== messageId) return entry;
+          const { steeringRequested: _requested, ...held } = entry;
+          return held;
+        })
+      }));
+      store.emit("threads_changed");
+      await persistMetadata();
+      patchSource(
+        (current) => withProjectMessage(
+          current,
+          "error",
+          result.draft === void 0 ? "Your steering note was not delivered. It remains held for you to release or edit." : "The turn ended during review. Your edits were saved as a held note; Release will open a new protected review."
+        )
+      );
+    } catch (error62) {
+      sourceAvailable = await refreshSourceAfterHostWait();
+      if (!sourceAvailable) return;
+      patchSource((current) => ({
+        ...current,
+        pendingMessages: (current.pendingMessages ?? []).map((entry) => {
+          if (entry.messageId !== messageId) return entry;
+          const { steeringRequested: _requested, ...held } = entry;
+          return held;
+        })
+      }));
+      store.emit("threads_changed");
+      try {
+        await persistMetadata();
+      } catch {
+      }
+      patchSource(
+        (current) => withProjectMessage(
+          current,
+          "error",
+          ipcErrorMessage(error62, "Steering failed. Your note remains held.")
+        )
+      );
+    }
+  } finally {
+    finishPersistence();
+    store.emit("threads_changed");
+  }
+}
 function enqueueHookMessage(store, api, threadId, input2) {
   const thread = store.getState().threads.find((t2) => t2.id === threadId);
   if (!thread) return;
@@ -28230,9 +28542,11 @@ function enqueueHookMessage(store, api, threadId, input2) {
   else drainMessageQueue(store, api, threadId);
 }
 function releaseHeldMessage(store, api, threadId, messageId) {
-  const thread = store.getState().threads.find((t2) => t2.id === threadId);
+  const state = store.getState();
+  const thread = state.threads.find((t2) => t2.id === threadId);
   const item = thread?.pendingMessages?.find((p2) => p2.messageId === messageId);
-  if (!thread || !item) return;
+  if (!state.activeProjectId || !thread || !item || queuedSteeringIsBusy(store, state.activeProjectId, thread, item))
+    return;
   const epoch = newEpoch();
   const threads = store.getState().threads.map((t2) => {
     if (t2.id !== threadId) return t2;
@@ -28260,7 +28574,7 @@ function releaseHeldMessage(store, api, threadId, messageId) {
   store.emit("threads_changed");
   prioritizeQueuedMessage(store, api, threadId, messageId);
 }
-var pendingDispatches, SUBTHREAD_OPERATION_PREFIX;
+var steeringPersistenceInFlight, pendingDispatches, SUBTHREAD_OPERATION_PREFIX;
 var init_message_queue = __esm({
   "src/renderer/controller/message-queue.ts"() {
     init_lm_studio_defaults();
@@ -28272,10 +28586,13 @@ var init_message_queue = __esm({
     init_perf();
     init_agent_turn_busy();
     init_ssh_thread_refused();
+    init_turn_refused_in_window();
     init_toast();
     init_thread_prompt();
     init_send_now_aborts();
     init_persistence();
+    init_ipc_error_message();
+    steeringPersistenceInFlight = /* @__PURE__ */ new WeakMap();
     pendingDispatches = /* @__PURE__ */ new WeakMap();
     SUBTHREAD_OPERATION_PREFIX = "subthread:";
   }
@@ -28309,6 +28626,19 @@ var init_project_view_state = __esm({
       rightPanelSplitMode: null,
       panelTab: "file"
     };
+  }
+});
+
+// src/renderer/confirmation-declined.ts
+function isConfirmationDeclined(err) {
+  return /\bwas not confirmed\.?$/.test(
+    unwrapIpcErrorText(errorMessage(err)).replace(/^\w*Error:\s*/, "")
+  );
+}
+var init_confirmation_declined = __esm({
+  "src/renderer/confirmation-declined.ts"() {
+    init_errors4();
+    init_ipc_error_message();
   }
 });
 
@@ -28779,6 +29109,20 @@ function attachProjectThreadCache(store) {
       cacheThreads(activeProjectId, threads);
     }
   });
+}
+function reloadThreadFromDisk(store, api, projectId, threadId) {
+  invalidateProjectThreadLoads(api, projectId);
+  residentThreads.delete(projectId);
+  const { activeProjectId, threads } = store.getState();
+  if (activeProjectId !== projectId) return;
+  const thread = threads.find((item) => item.id === threadId);
+  if (!thread || thread.messagesLoaded === false || thread.status === "running") return;
+  store.setState({
+    threads: threads.map(
+      (item) => item.id === threadId ? { ...item, messages: [], messagesLoaded: false } : item
+    )
+  });
+  store.emit("threads_changed");
 }
 async function refreshProjectThreadWorktrees(store, api, projectId) {
   invalidateProjectThreadLoads(api, projectId);
@@ -29368,21 +29712,10 @@ async function createNewProject(store, api) {
 }
 async function offerProjectTrust(api, root) {
   try {
-    if (await api.workspace.isTrusted()) return;
-    const unsandboxedHooks = await api.workspace.unsandboxedProjectHooks(root).catch(() => []);
-    const { confirmProjectTrust } = await import("./workspace-trust-consent-IF5AN4PG.js");
-    const confirmed = await confirmProjectTrust({
-      projectName: basename(root),
-      unsandboxedHooks,
-      lead: "Copse keeps new projects untrusted and asks before running their commands. Only trust a folder whose contents you wrote or have reviewed.",
-      cancelLabel: "Not now",
-      // Nobody asked for this dialog, so Enter must not grant trust.
-      focusCancel: true
-    });
-    if (!confirmed || await api.workspace.get() !== root) return;
+    if (await api.workspace.get() !== root || await api.workspace.isTrusted()) return;
     await api.workspace.setTrusted(true, root);
   } catch (err) {
-    showErrorToast("Could not trust project", err);
+    if (!isConfirmationDeclined(err)) showErrorToast("Could not trust project", err);
   }
 }
 function lastProjectDirectory(store) {
@@ -29403,7 +29736,7 @@ async function addProject(store, api) {
   return true;
 }
 async function addRemoteProject(store, api) {
-  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-V2WZFFYP.js");
+  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-NPLWWIKC.js");
   const picked = await openRemoteFolderDialog(api, { projects: store.getState().projects });
   if (!picked) return false;
   await addProjectFromRemotePath(store, api, picked.hostId, picked.path);
@@ -29484,6 +29817,7 @@ var init_projects = __esm({
     init_message_queue();
     init_project_view_state();
     init_toast();
+    init_confirmation_declined();
     init_sidebar_thread();
     init_background_threads();
     init_workspace_connection_error();
@@ -29705,8 +30039,8 @@ function classifyAutomationFailureMessage(message) {
   if (/worktree|checkout|isolated/i.test(message)) return "worktree-failed";
   return "unknown";
 }
-function isApprovalStalled(since, now) {
-  return since !== null && now - since >= AUTOMATION_APPROVAL_STALL_MS;
+function isApprovalStalled(since2, now) {
+  return since2 !== null && now - since2 >= AUTOMATION_APPROVAL_STALL_MS;
 }
 var DESCRIPTIONS, AUTOMATION_APPROVAL_STALL_MS;
 var init_automation_failure = __esm({
@@ -32058,6 +32392,9 @@ function parseChatGptPlanModel(value) {
   if (!selection2.agent || !selection2.id) throw new Error("Choose a ChatGPT account and model.");
   return { clientId: selection2.agent, model: selection2.id };
 }
+function isChatGptPlanModel(value) {
+  return parseModelSelection(value).namespace === "chatgpt-plan";
+}
 var init_chatgpt_plan = __esm({
   "packages/llm/src/chatgpt-plan.ts"() {
     init_model_selection();
@@ -32161,10 +32498,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 18.9,
+          value: 19,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'minimax-m3', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'minimax-m3', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "QwQ-32B-Preview": [
@@ -32233,8 +32570,8 @@ var init_model_intellect_generated = __esm({
         {
           value: 24,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'agnes-2-5-pro-theta', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'agnes-2-5-pro-theta', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "agnes-3-0-flash": [
@@ -32243,6 +32580,14 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'agnes-3-0-flash', fetched 2026-09-15",
           asOf: "2026-09-15"
+        }
+      ],
+      "amazon-ergo": [
+        {
+          value: 38,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'amazon-ergo', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "apertus-70b-instruct": [
@@ -32287,10 +32632,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 13.7,
+          value: 14,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'apodex-1-1', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'apodex-1-1', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "apriel-v1-5-15b-thinker": [
@@ -32545,10 +32890,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 7.4,
+          value: 7,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-4-5-haiku-reasoning', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-4-5-haiku-reasoning', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-4-5-sonnet": [
@@ -32657,10 +33002,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-11"
         },
         {
-          value: 49.2,
+          value: 49,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-1', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-1', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-fable-5-1-high": [
@@ -32671,10 +33016,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-11"
         },
         {
-          value: 47.2,
+          value: 47,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-1-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-1-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-fable-5-1-low": [
@@ -32685,10 +33030,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 38.7,
+          value: 39,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-1-low', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-1-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-fable-5-1-medium": [
@@ -32699,10 +33044,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 43.2,
+          value: 43,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-1-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-1-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-fable-5-1-xhigh": [
@@ -32721,42 +33066,42 @@ var init_model_intellect_generated = __esm({
       ],
       "claude-fable-5-2": [
         {
-          value: 64.6,
+          value: 65,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-fable-5-2-high": [
         {
-          value: 61.8,
+          value: 62,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-fable-5-2-low": [
         {
-          value: 53.9,
+          value: 54,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2-low', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-fable-5-2-medium": [
         {
-          value: 56.4,
+          value: 56,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-fable-5-2-xhigh": [
         {
-          value: 62.2,
+          value: 62,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2-xhigh', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-fable-5-2-xhigh', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-haiku-4-5": [
@@ -32775,10 +33120,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-13"
         },
         {
-          value: 36.5,
+          value: 37,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-haiku-5-5', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-haiku-5-5', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-haiku-5-5-high": [
@@ -32789,10 +33134,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-13"
         },
         {
-          value: 29.9,
+          value: 30,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-haiku-5-5-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-haiku-5-5-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "claude-haiku-5-5-low": [
@@ -32803,10 +33148,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-13"
         },
         {
-          value: 18.6,
+          value: 19,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-haiku-5-5-low', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'claude-haiku-5-5-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-haiku-5-5-medium": [
@@ -32817,10 +33162,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-13"
         },
         {
-          value: 24.6,
+          value: 25,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-haiku-5-5-medium', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'claude-haiku-5-5-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-haiku-5-5-xhigh": [
@@ -32831,10 +33176,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-13"
         },
         {
-          value: 34.6,
+          value: 35,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-haiku-5-5-xhigh', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-haiku-5-5-xhigh', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-instant": [
@@ -32969,10 +33314,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 44.2,
+          value: 44,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-opus-5', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-opus-5', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-opus-5-5": [
@@ -32983,10 +33328,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 59.1,
+          value: 59,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-opus-5-5-high": [
@@ -32997,10 +33342,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 51.8,
+          value: 52,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-opus-5-5-low": [
@@ -33011,10 +33356,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 34.8,
+          value: 35,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-low', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-opus-5-5-medium": [
@@ -33025,10 +33370,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 48.2,
+          value: 48,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-opus-5-5-xhigh": [
@@ -33039,10 +33384,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 57.4,
+          value: 58,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-xhigh', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-opus-5-5-xhigh', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-opus-5-high": [
@@ -33165,10 +33510,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 54.5,
+          value: 55,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-sonnet-5-5-high": [
@@ -33179,10 +33524,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 41.5,
+          value: 41,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-sonnet-5-5-low": [
@@ -33193,10 +33538,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 25.6,
+          value: 26,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-low', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-sonnet-5-5-medium": [
@@ -33207,10 +33552,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 30.8,
+          value: 31,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-sonnet-5-5-xhigh": [
@@ -33221,10 +33566,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 49.9,
+          value: 50,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-xhigh', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'claude-sonnet-5-5-xhigh', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "claude-sonnet-5-high": [
@@ -33301,10 +33646,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 6.2,
+          value: 6,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'command-a-plus', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'command-a-plus', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "command-r-03-2024": [
@@ -33729,26 +34074,26 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-20"
         },
         {
-          value: 32.6,
+          value: 32,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "deepseek-v4-1-flash-1017-high": [
         {
-          value: 28.6,
+          value: 29,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "deepseek-v4-1-flash-1017-non-reasoning": [
         {
-          value: 18.5,
+          value: 19,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017-non-reasoning', fetched 2026-11-03",
-          asOf: "2026-11-03"
+          source: "Artificial Analysis API (index v5), model 'deepseek-v4-1-flash-1017-non-reasoning', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "deepseek-v4-1-flash-non-reasoning": [
@@ -33851,10 +34196,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 23.1,
+          value: 23,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'deepseek-v4-pro', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'deepseek-v4-pro', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "deepseek-v4-pro-0424": [
@@ -33901,10 +34246,10 @@ var init_model_intellect_generated = __esm({
       ],
       "deepseek-v4-pro-high": [
         {
-          value: 20.8,
+          value: 21,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'deepseek-v4-pro-high', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'deepseek-v4-pro-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "deepseek-v4-pro-non-reasoning": [
@@ -33915,10 +34260,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 12.6,
+          value: 13,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'deepseek-v4-pro-non-reasoning', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'deepseek-v4-pro-non-reasoning', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "deepseek/deepseek-coder-v2-lite": [
@@ -34059,6 +34404,14 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'ernie-5-0-thinking-preview', fetched 2026-09-11",
           asOf: "2026-09-11"
+        }
+      ],
+      "ernie-5-5-flash": [
+        {
+          value: 31,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'ernie-5-5-flash', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "exaone-4-0-1-2b": [
@@ -34565,10 +34918,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 6.2,
+          value: 6,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-3-1-flash-lite-preview', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gemini-3-1-flash-lite-preview', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemini-3-1-pro-preview": [
@@ -34613,10 +34966,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 11.7,
+          value: 12,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-3-5-flash-lite', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'gemini-3-5-flash-lite', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemini-3-5-flash-medium": [
@@ -34711,10 +35064,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 30.8,
+          value: 31,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-3-8-flash', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gemini-3-8-flash', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemini-3-8-flash-low": [
@@ -34725,10 +35078,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 22.5,
+          value: 22,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-3-8-flash-low', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gemini-3-8-flash-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemini-3-8-flash-medium": [
@@ -34739,10 +35092,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 30.1,
+          value: 30,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-3-8-flash-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gemini-3-8-flash-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemini-3-flash": [
@@ -34809,106 +35162,106 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 50.4,
+          value: 51,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-argon', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-argon', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemini-4-argon-medium": [
         {
-          value: 47.6,
+          value: 48,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-argon-medium', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-argon-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemini-4-carbon": [
         {
           value: 60,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-carbon', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-carbon', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemini-4-carbon-low": [
         {
-          value: 54.2,
+          value: 54,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-carbon-low', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-carbon-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemini-4-carbon-medium": [
         {
-          value: 58.3,
+          value: 58,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-carbon-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-carbon-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemini-4-hydrogen": [
         {
-          value: 53.9,
+          value: 54,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemini-4-hydrogen-high": [
         {
-          value: 50.8,
+          value: 51,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-high', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-high', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemini-4-hydrogen-low": [
         {
-          value: 26.9,
+          value: 27,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-low', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemini-4-hydrogen-medium": [
         {
-          value: 41.2,
+          value: 41,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-medium', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-hydrogen-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemini-4-neon": [
         {
-          value: 61.4,
+          value: 62,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-neon', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-neon', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemini-4-neon-high": [
         {
-          value: 59.6,
+          value: 60,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-neon-high', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-neon-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemini-4-neon-low": [
         {
-          value: 44.1,
+          value: 44,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-neon-low', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-neon-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemini-4-neon-medium": [
         {
-          value: 54.9,
+          value: 55,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemini-4-neon-medium', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gemini-4-neon-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemma-3-1b": [
@@ -35021,6 +35374,12 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'gemma-4-12b', fetched 2026-09-11",
           asOf: "2026-09-11"
+        },
+        {
+          value: 3,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gemma-4-12b', fetched 2026-12-15",
+          asOf: "2026-12-15"
         }
       ],
       "gemma-4-12b-non-reasoning": [
@@ -35049,6 +35408,12 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'gemma-4-26b-a4b', fetched 2026-09-11",
           asOf: "2026-09-11"
+        },
+        {
+          value: 4,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gemma-4-26b-a4b', fetched 2026-12-01",
+          asOf: "2026-12-01"
         }
       ],
       "gemma-4-26b-a4b-non-reasoning": [
@@ -35079,10 +35444,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 4.4,
+          value: 4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemma-4-31b', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gemma-4-31b', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gemma-4-31b-non-reasoning": [
@@ -35379,10 +35744,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 31.7,
+          value: 32,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'glm-5-3', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'glm-5-3', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "glm-5-3-flash": [
@@ -35399,10 +35764,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 27.8,
+          value: 28,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'glm-5-3-flash', fetched 2026-11-03",
-          asOf: "2026-11-03"
+          source: "Artificial Analysis API (index v5), model 'glm-5-3-flash', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "glm-5-3-low": [
@@ -35413,10 +35778,34 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 23.1,
+          value: 23,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'glm-5-3-low', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'glm-5-3-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
+        }
+      ],
+      "glm-5-4": [
+        {
+          value: 42,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'glm-5-4', fetched 2026-12-08",
+          asOf: "2026-12-08"
+        }
+      ],
+      "glm-5-4-high": [
+        {
+          value: 36,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'glm-5-4-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
+        }
+      ],
+      "glm-5-4-low": [
+        {
+          value: 31,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'glm-5-4-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "glm-5-non-reasoning": [
@@ -35489,10 +35878,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-11"
         },
         {
-          value: 4.8,
+          value: 5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gemma-4-e4b', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'gemma-4-e4b', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-35-turbo": [
@@ -36209,10 +36598,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 32.3,
+          value: 32,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-5-6-terra', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-5-6-terra', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-5-6-terra-high": [
@@ -36467,10 +36856,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 23.8,
+          value: 24,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-5-6-luna', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-5-6-luna', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-5.6-sol": [
@@ -36497,10 +36886,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-30"
         },
         {
-          value: 54.6,
+          value: 55,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-1-sol-high": [
@@ -36511,10 +36900,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-30"
         },
         {
-          value: 50.3,
+          value: 50,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-1-sol-low": [
@@ -36525,10 +36914,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-30"
         },
         {
-          value: 34.8,
+          value: 35,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-low', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-1-sol-medium": [
@@ -36539,10 +36928,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-30"
         },
         {
-          value: 46.3,
+          value: 46,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-1-sol-xhigh": [
@@ -36553,10 +36942,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-30"
         },
         {
-          value: 52.5,
+          value: 52,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-xhigh', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-sol-xhigh', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-1-terra": [
@@ -36567,10 +36956,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-27"
         },
         {
-          value: 51.3,
+          value: 51,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-1-terra-high": [
@@ -36581,10 +36970,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-27"
         },
         {
-          value: 42.4,
+          value: 43,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-1-terra-low": [
@@ -36595,10 +36984,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-27"
         },
         {
-          value: 29.4,
+          value: 29,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-low', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-1-terra-medium": [
@@ -36609,10 +36998,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-27"
         },
         {
-          value: 38.2,
+          value: 38,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-1-terra-non-reasoning": [
@@ -36623,10 +37012,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-27"
         },
         {
-          value: 30.5,
+          value: 30,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-non-reasoning', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-non-reasoning', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-1-terra-xhigh": [
@@ -36637,34 +37026,34 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-27"
         },
         {
-          value: 45.3,
+          value: 45,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-xhigh', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-1-terra-xhigh', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-2-astra": [
         {
-          value: 62.1,
+          value: 62,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-2-astra-high": [
         {
-          value: 60.1,
+          value: 60,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-high', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-2-astra-low": [
         {
-          value: 45.7,
+          value: 46,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-low', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-2-astra-medium": [
@@ -36677,50 +37066,98 @@ var init_model_intellect_generated = __esm({
       ],
       "gpt-6-2-astra-xhigh": [
         {
-          value: 61.6,
+          value: 62,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-xhigh', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-astra-xhigh', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-2-sol": [
         {
-          value: 57.3,
+          value: 57,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-2-sol-high": [
         {
-          value: 54.9,
+          value: 55,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-high', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-2-sol-low": [
         {
-          value: 40.6,
+          value: 41,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-low', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-2-sol-medium": [
         {
-          value: 52.7,
+          value: 52,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-medium', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-2-sol-xhigh": [
         {
-          value: 55.7,
+          value: 56,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-xhigh', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-2-sol-xhigh', fetched 2026-12-08",
+          asOf: "2026-12-08"
+        }
+      ],
+      "gpt-6-3-astra": [
+        {
+          value: 64,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-3-astra', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "gpt-6-3-astra-high": [
+        {
+          value: 61,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-3-astra-high', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "gpt-6-3-astra-low": [
+        {
+          value: 43,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-3-astra-low', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "gpt-6-3-astra-medium": [
+        {
+          value: 57,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-3-astra-medium', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "gpt-6-3-astra-persistent": [
+        {
+          value: 63,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-3-astra-persistent', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "gpt-6-3-astra-xhigh": [
+        {
+          value: 62,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'gpt-6-3-astra-xhigh', fetched 2026-12-15",
+          asOf: "2026-12-15"
         }
       ],
       "gpt-6-astra": [
@@ -36731,10 +37168,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 56.9,
+          value: 57,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-astra', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-astra', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-astra-high": [
@@ -36745,10 +37182,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 54.8,
+          value: 55,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-high', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-astra-low": [
@@ -36759,10 +37196,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 43.3,
+          value: 43,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-low', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-astra-medium": [
@@ -36773,10 +37210,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 51.6,
+          value: 52,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-astra-non-reasoning": [
@@ -36795,10 +37232,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 55.3,
+          value: 55,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-xhigh', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-astra-xhigh', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-luna": [
@@ -36809,10 +37246,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 27.9,
+          value: 28,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-luna', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-luna', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-luna-high": [
@@ -36823,10 +37260,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 21.4,
+          value: 21,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-luna-high', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-luna-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-luna-low": [
@@ -36837,10 +37274,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 9.7,
+          value: 10,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-luna-low', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-luna-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-luna-medium": [
@@ -36851,10 +37288,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 18.5,
+          value: 18,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-luna-medium', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-luna-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-luna-non-reasoning": [
@@ -36865,10 +37302,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 9.4,
+          value: 9,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-luna-non-reasoning', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-luna-non-reasoning', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-luna-xhigh": [
@@ -36879,10 +37316,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 23.5,
+          value: 23,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-luna-xhigh', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-luna-xhigh', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-sol": [
@@ -36893,10 +37330,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 44.2,
+          value: 44,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-6-sol', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-6-sol', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-6-sol-high": [
@@ -36953,10 +37390,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 3.8,
+          value: 4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'gpt-oss-120b', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'gpt-oss-120b', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "gpt-oss-120b-low": [
@@ -37495,10 +37932,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 35.5,
+          value: 35,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'grok-4-7', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'grok-4-7', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "grok-4-7-high": [
@@ -37509,10 +37946,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 35.2,
+          value: 35,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'grok-4-7-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'grok-4-7-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "grok-4-7-low": [
@@ -37523,10 +37960,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 31.1,
+          value: 31,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'grok-4-7-low', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'grok-4-7-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "grok-4-fast": [
@@ -37767,26 +38204,26 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 12.5,
+          value: 13,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'inkling', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'inkling', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "inkling-2-mini": [
         {
-          value: 20.1,
+          value: 20,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'inkling-2-mini', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'inkling-2-mini', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "inkling-2-small": [
         {
-          value: 30.6,
+          value: 31,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'inkling-2-small', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'inkling-2-small', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "inkling-high": [
@@ -37811,18 +38248,18 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 12.9,
+          value: 13,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'inkling-small', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'inkling-small', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "inkling-small-high": [
         {
-          value: 9.6,
+          value: 10,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'inkling-small-high', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'inkling-small-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "intellect-3": [
@@ -37941,8 +38378,8 @@ var init_model_intellect_generated = __esm({
         {
           value: 28,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'joyai-vl', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'joyai-vl', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "jt-35b-flash": [
@@ -38017,10 +38454,10 @@ var init_model_intellect_generated = __esm({
       ],
       "k-exaone-2-0": [
         {
-          value: 7.6,
+          value: 8,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'k-exaone-2-0', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'k-exaone-2-0', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "k-exaone-2-0-0803": [
@@ -38089,10 +38526,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 2.7,
+          value: 3,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'k2-horizon-0-9b', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'k2-horizon-0-9b', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "k2-horizon-3-7b": [
@@ -38111,10 +38548,10 @@ var init_model_intellect_generated = __esm({
       ],
       "k2-horizon-32b": [
         {
-          value: 13.9,
+          value: 14,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'k2-horizon-32b', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'k2-horizon-32b', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "k2-horizon-375b-a23b": [
@@ -38125,10 +38562,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 17.8,
+          value: 18,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'k2-horizon-375b-a23b', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'k2-horizon-375b-a23b', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "k2-horizon-7b": [
@@ -38139,10 +38576,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 10.6,
+          value: 11,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'k2-horizon-7b', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'k2-horizon-7b', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "k2-horizon-mova-36b-a4b": [
@@ -38153,10 +38590,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 13.8,
+          value: 14,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'k2-horizon-mova-36b-a4b', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'k2-horizon-mova-36b-a4b', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "k2-mova-36b-mid5": [
@@ -38365,10 +38802,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-27"
         },
         {
-          value: 46.5,
+          value: 47,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'kimi-k3-1-pro', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'kimi-k3-1-pro', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "kimi-k3-low": [
@@ -38385,10 +38822,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 17.4,
+          value: 17,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'kimi-k3-low', fetched 2026-11-03",
-          asOf: "2026-11-03"
+          source: "Artificial Analysis API (index v5), model 'kimi-k3-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "kimi-linear-48b-a3b-instruct": [
@@ -38555,10 +38992,10 @@ var init_model_intellect_generated = __esm({
       ],
       "lfm3-vl-2b": [
         {
-          value: 1.7,
+          value: 2,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'lfm3-vl-2b', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'lfm3-vl-2b', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "ling-1t": [
@@ -38655,10 +39092,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 29.6,
+          value: 30,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'ling-3-1-flash', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'ling-3-1-flash', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "ling-3-1-flash-1019": [
@@ -38677,10 +39114,18 @@ var init_model_intellect_generated = __esm({
       ],
       "ling-3-2-air": [
         {
-          value: 23.4,
+          value: 23,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'ling-3-2-air', fetched 2026-11-24",
-          asOf: "2026-11-24"
+          source: "Artificial Analysis API (index v5), model 'ling-3-2-air', fetched 2026-12-08",
+          asOf: "2026-12-08"
+        }
+      ],
+      "ling-3-2-flash": [
+        {
+          value: 33,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'ling-3-2-flash', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "ling-flash-2-0": [
@@ -39167,6 +39612,14 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-11"
         }
       ],
+      "midm-k-3-0-pro": [
+        {
+          value: 11,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'midm-k-3-0-pro', fetched 2026-12-08",
+          asOf: "2026-12-08"
+        }
+      ],
       "mimo-v2-0206": [
         {
           value: 34,
@@ -39231,10 +39684,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 26.7,
+          value: 27,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'mimo-v2-6-flash', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'mimo-v2-6-flash', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "mimo-v2-6-pro": [
@@ -39245,10 +39698,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 29.9,
+          value: 30,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'mimo-v2-6-pro', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'mimo-v2-6-pro', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "mimo-v2-flash": [
@@ -39333,6 +39786,14 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'minicpm-v4-6-1-3b', fetched 2026-09-11",
           asOf: "2026-09-11"
+        }
+      ],
+      "minicpm5-15b-a2-5b": [
+        {
+          value: 11,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'minicpm5-15b-a2-5b', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "minicpm5-1b": [
@@ -39463,10 +39924,50 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-20"
         },
         {
-          value: 29.1,
+          value: 29,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'minimax-m3-1-flash', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'minimax-m3-1-flash', fetched 2026-12-08",
+          asOf: "2026-12-08"
+        }
+      ],
+      "minimax-m4": [
+        {
+          value: 47,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'minimax-m4', fetched 2026-12-08",
+          asOf: "2026-12-08"
+        }
+      ],
+      "minimax-m4-high": [
+        {
+          value: 40,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'minimax-m4-high', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "minimax-m4-low": [
+        {
+          value: 40,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'minimax-m4-low', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "minimax-m4-medium": [
+        {
+          value: 41,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'minimax-m4-medium', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "minimax-m4-xhigh": [
+        {
+          value: 42,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'minimax-m4-xhigh', fetched 2026-12-15",
+          asOf: "2026-12-15"
         }
       ],
       "ministral-3-14b": [
@@ -39603,26 +40104,26 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 26.1,
+          value: 26,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'mistral-large-4', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'mistral-large-4', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "mistral-large-4-medium": [
         {
-          value: 23.1,
+          value: 23,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'mistral-large-4-medium', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'mistral-large-4-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "mistral-large-4-preview": [
         {
-          value: 25.3,
+          value: 25,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'mistral-large-4-preview', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'mistral-large-4-preview', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "mistral-medium": [
@@ -39681,10 +40182,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 4.6,
+          value: 5,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'mistral-medium-3-5', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'mistral-medium-3-5', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "mistral-saba": [
@@ -39757,10 +40258,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 4.3,
+          value: 4,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'mistral-small-4', fetched 2026-11-03",
-          asOf: "2026-11-03"
+          source: "Artificial Analysis API (index v5), model 'mistral-small-4', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "mistral-small-4-non-reasoning": [
@@ -39913,16 +40414,24 @@ var init_model_intellect_generated = __esm({
         {
           value: 36,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'muse-ember', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'muse-ember', fetched 2026-12-08",
+          asOf: "2026-12-08"
+        }
+      ],
+      "muse-ember-1-1": [
+        {
+          value: 41,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'muse-ember-1-1', fetched 2026-12-15",
+          asOf: "2026-12-15"
         }
       ],
       "muse-ember-xhigh": [
         {
-          value: 34.1,
+          value: 34,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'muse-ember-xhigh', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'muse-ember-xhigh', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "muse-glimmer": [
@@ -39939,10 +40448,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 6.3,
+          value: 6,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'muse-glimmer', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'muse-glimmer', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "muse-spark": [
@@ -39995,10 +40504,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 36.6,
+          value: 37,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'muse-spark-1-3', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'muse-spark-1-3', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "muse-spark-1-3-xhigh": [
@@ -40017,10 +40526,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-20"
         },
         {
-          value: 24.9,
+          value: 25,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'muse-spark-open', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'muse-spark-open', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "muse-wonder": [
@@ -40031,10 +40540,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-13"
         },
         {
-          value: 43.6,
+          value: 44,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'muse-wonder', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'muse-wonder', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "muse-wonder-full": [
@@ -40045,18 +40554,18 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-13"
         },
         {
-          value: 50.1,
+          value: 50,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'muse-wonder-full', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'muse-wonder-full', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "muse-wonder-high": [
         {
-          value: 40.5,
+          value: 41,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'muse-wonder-high', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'muse-wonder-high', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "nanbeige4-1-3b": [
@@ -40075,10 +40584,18 @@ var init_model_intellect_generated = __esm({
       ],
       "nanbeige4-3-33b": [
         {
-          value: 20.4,
+          value: 20,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'nanbeige4-3-33b', fetched 2026-11-03",
-          asOf: "2026-11-03"
+          source: "Artificial Analysis API (index v5), model 'nanbeige4-3-33b', fetched 2026-12-08",
+          asOf: "2026-12-08"
+        }
+      ],
+      "nanbeige4-3-3b": [
+        {
+          value: 15,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'nanbeige4-3-3b', fetched 2026-12-15",
+          asOf: "2026-12-15"
         }
       ],
       "nemotron-3-5-bolt-74b-a9b": [
@@ -40103,10 +40620,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 5.5,
+          value: 6,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'nemotron-3-5-lightning', fetched 2026-11-03",
-          asOf: "2026-11-03"
+          source: "Artificial Analysis API (index v5), model 'nemotron-3-5-lightning', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "nemotron-3-5-super-vl": [
@@ -40117,10 +40634,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-20"
         },
         {
-          value: 13.6,
+          value: 14,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'nemotron-3-5-super-vl', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'nemotron-3-5-super-vl', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "nemotron-3-nano-omni-30b-a3b": [
@@ -40165,6 +40682,14 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-11"
         }
       ],
+      "nex-n3-flash-preview": [
+        {
+          value: 30,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'nex-n3-flash-preview', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
       "north-mini-code": [
         {
           value: 20.2,
@@ -40179,10 +40704,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 3.4,
+          value: 3,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'north-mini-code', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'north-mini-code', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "nova-2-0-lite": [
@@ -40423,10 +40948,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-06"
         },
         {
-          value: 1.8,
+          value: 2,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'nvidia-nemotron-3-nano-4b', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'nvidia-nemotron-3-nano-4b', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "nvidia-nemotron-3-super-120b-a12b": [
@@ -40457,10 +40982,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 11.8,
+          value: 12,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'nvidia-nemotron-3-ultra-550b-a55b', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'nvidia-nemotron-3-ultra-550b-a55b', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "nvidia-nemotron-nano-12b-v2-vl": [
@@ -40825,6 +41350,14 @@ var init_model_intellect_generated = __esm({
           indexVersion: "v4.3",
           source: "Artificial Analysis API (index v4.3), model 'pixtral-large-2411', fetched 2026-09-11",
           asOf: "2026-09-11"
+        }
+      ],
+      "quasar-1-2-358b": [
+        {
+          value: 23,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'quasar-1-2-358b', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "quasar-438b": [
@@ -41647,10 +42180,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 20.1,
+          value: 20,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'qwen3-8-27b', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'qwen3-8-27b', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "qwen3-8-27b-low": [
@@ -41667,10 +42200,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 15.7,
+          value: 16,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'qwen3-8-27b-low', fetched 2026-11-03",
-          asOf: "2026-11-03"
+          source: "Artificial Analysis API (index v5), model 'qwen3-8-27b-low', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "qwen3-8-27b-medium": [
@@ -41687,10 +42220,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 17.5,
+          value: 18,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'qwen3-8-27b-medium', fetched 2026-11-03",
-          asOf: "2026-11-03"
+          source: "Artificial Analysis API (index v5), model 'qwen3-8-27b-medium', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "qwen3-8-27b-non-reasoning": [
@@ -41727,10 +42260,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 28.6,
+          value: 28,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'qwen3-8-flash-next', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'qwen3-8-flash-next', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "qwen3-8-max": [
@@ -41747,10 +42280,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 33.7,
+          value: 34,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'qwen3-8-max', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'qwen3-8-max', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "qwen3-8-max-0803": [
@@ -42083,12 +42616,44 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-11"
         }
       ],
+      "qwen4-35b-a3b": [
+        {
+          value: 25,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'qwen4-35b-a3b', fetched 2026-12-08",
+          asOf: "2026-12-08"
+        }
+      ],
+      "qwen4-35b-a3b-high": [
+        {
+          value: 23,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'qwen4-35b-a3b-high', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "qwen4-35b-a3b-low": [
+        {
+          value: 23,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'qwen4-35b-a3b-low', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
+      "qwen4-35b-a3b-non-reasoning": [
+        {
+          value: 14,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'qwen4-35b-a3b-non-reasoning', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
       "qwen4-max": [
         {
-          value: 42.9,
+          value: 43,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'qwen4-max', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'qwen4-max', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "qwq-32b": [
@@ -42127,10 +42692,18 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-20"
         },
         {
-          value: 17.7,
+          value: 18,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'reflection-beam', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'reflection-beam', fetched 2026-12-08",
+          asOf: "2026-12-08"
+        }
+      ],
+      "reflection-beam-2-0-pre-rl-checkpoint": [
+        {
+          value: 31,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'reflection-beam-2-0-pre-rl-checkpoint', fetched 2026-12-15",
+          asOf: "2026-12-15"
         }
       ],
       "reka-flash": [
@@ -42273,6 +42846,14 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-11"
         }
       ],
+      "solar-mini-4-5": [
+        {
+          value: 24,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'solar-mini-4-5', fetched 2026-12-15",
+          asOf: "2026-12-15"
+        }
+      ],
       "solar-mini4": [
         {
           value: 24.1,
@@ -42393,10 +42974,10 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-10-20"
         },
         {
-          value: 14.2,
+          value: 14,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'solar-pro4', fetched 2026-11-17",
-          asOf: "2026-11-17"
+          source: "Artificial Analysis API (index v5), model 'solar-pro4', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       sonar: [
@@ -42519,18 +43100,34 @@ var init_model_intellect_generated = __esm({
           asOf: "2026-09-22"
         },
         {
-          value: 28.5,
+          value: 40,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'step-5', fetched 2026-10-29",
-          asOf: "2026-10-29"
+          source: "Artificial Analysis API (index v5), model 'step-5', fetched 2026-12-08",
+          asOf: "2026-12-08"
+        }
+      ],
+      "step-5-preview": [
+        {
+          value: 29,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'step-5-preview', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "tencent-hy4": [
         {
-          value: 34.6,
+          value: 35,
           indexVersion: "v5",
-          source: "Artificial Analysis API (index v5), model 'tencent-hy4', fetched 2026-11-10",
-          asOf: "2026-11-10"
+          source: "Artificial Analysis API (index v5), model 'tencent-hy4', fetched 2026-12-08",
+          asOf: "2026-12-08"
+        }
+      ],
+      "tencent-hy4-flash": [
+        {
+          value: 24,
+          indexVersion: "v5",
+          source: "Artificial Analysis API (index v5), model 'tencent-hy4-flash', fetched 2026-12-08",
+          asOf: "2026-12-08"
         }
       ],
       "tiny-aya-global": [
@@ -44070,6 +44667,9 @@ function parseRemoteAgentModelSelection(model) {
   const provider = selection2.agent;
   if (!isRemoteAgentProvider(provider)) return null;
   return selection2.id ? { provider, model: selection2.id } : { provider };
+}
+function isRemoteAgentModel(model) {
+  return parseRemoteAgentModelSelection(model) !== null;
 }
 function parseRemoteAgentModel(model) {
   return parseRemoteAgentModelSelection(model)?.provider ?? null;
@@ -47189,7 +47789,7 @@ function createSshWorkspaceSection(api, opts = {}) {
           setInlineStatus(
             status,
             "error",
-            "The key was not saved: this computer has no keychain to encrypt it, or the host changed meanwhile."
+            "The key was not saved: it was declined, this computer has no keychain to encrypt it, or the host changed meanwhile."
           );
           return;
         }
@@ -47210,6 +47810,13 @@ function createSshWorkspaceSection(api, opts = {}) {
       else openKeyBoxes.delete(host.id);
     });
     return box;
+  }
+  function machineNote() {
+    return el(
+      "p",
+      { class: "field-hint ssh-host-machine-note" },
+      "Copse machine. Keys its turns take also let it reach those keys' model providers. Tear it down under Copse machines below."
+    );
   }
   let renderGeneration = 0;
   async function renderHosts(signal) {
@@ -47245,7 +47852,13 @@ function createSshWorkspaceSection(api, opts = {}) {
       const summary = el(
         "div",
         { class: "ssh-host-summary" },
-        el("div", {}, el("strong", {}, host.label), `: ${target}`),
+        el(
+          "div",
+          {},
+          el("strong", {}, host.label),
+          `: ${target}`,
+          ...host.copseMachineId ? [el("span", { class: "ssh-host-machine-badge" }, " \xB7 Copse machine")] : []
+        ),
         el(
           "div",
           {
@@ -47273,14 +47886,27 @@ function createSshWorkspaceSection(api, opts = {}) {
         });
         actions.append(forget);
       }
-      actions.append(el("button", { type: "button", class: "ssh-host-delete" }, "Remove"));
+      if (!host.copseMachineId)
+        actions.append(el("button", { type: "button", class: "ssh-host-delete" }, "Remove"));
       const keys = keyState.get(host.id);
-      row.append(summary, actions, hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false));
+      row.append(
+        summary,
+        actions,
+        ...host.copseMachineId ? [machineNote()] : [],
+        hostKeys(host, keys?.providers ?? [], keys?.ownKeys ?? false)
+      );
       row.querySelector(".ssh-host-edit")?.addEventListener("click", () => {
         hostFields.edit(host);
       });
       row.querySelector(".ssh-host-delete")?.addEventListener("click", () => {
-        void api.sshWorkspace.forgetCredentials(host.id).then(() => api.sshWorkspace.forgetHostKeys(host.id)).then(() => persistHosts(removeHost(list, host.id)));
+        void api.sshWorkspace.forgetCredentials(host.id).then(() => api.sshWorkspace.forgetHostKeys(host.id)).then(
+          async () => persistHosts(
+            removeHost(
+              parseSshWorkspaceHosts(await api.settings.get("sshWorkspaceHosts")),
+              host.id
+            )
+          )
+        );
       });
       hostList.append(row);
     }
@@ -47394,6 +48020,446 @@ var init_ssh_workspace_section = __esm({
     init_ssh_host_fields();
     init_ssh_host_helpers();
     HOST_KEY_PROVIDERS = ["anthropic", "openai", "openrouter"];
+  }
+});
+
+// src/shared/copse-machines.ts
+function threadNoticeText(notice) {
+  return notice.title === null || notice.title === "" ? notice.text : `\u201C${notice.title}\u201D: ${notice.text}`;
+}
+var SCALEWAY_MACHINE_ZONES;
+var init_copse_machines = __esm({
+  "src/shared/copse-machines.ts"() {
+    SCALEWAY_MACHINE_ZONES = [
+      "fr-par-1",
+      "fr-par-2",
+      "fr-par-3",
+      "nl-ams-1",
+      "nl-ams-2",
+      "nl-ams-3",
+      "pl-waw-1",
+      "pl-waw-2",
+      "pl-waw-3",
+      "it-mil-1"
+    ];
+  }
+});
+
+// src/renderer/views/setup/copse-machines-section.ts
+function machineStateText(machine, docker) {
+  if (machine.state === "starting" || machine.state === "failed") return STATE_TEXT[machine.state];
+  if (machine.provider === "scaleway") {
+    if (machine.state === "running" && machine.worker !== null && machine.worker !== "running")
+      return `Running, server ${machine.worker}`;
+    return STATE_TEXT[machine.state];
+  }
+  if (!docker) return "Docker is not running";
+  if (machine.worker === null || machine.gateway === null)
+    return "Its containers are gone. Tear it down to remove the rest";
+  if (machine.state === "running" && (machine.worker !== "running" || machine.gateway !== "running"))
+    return `Running, containers ${machine.worker} and ${machine.gateway}`;
+  return STATE_TEXT[machine.state];
+}
+function since(createdAt, now) {
+  const minutes = Math.max(0, Math.round((now - createdAt) / 6e4));
+  if (minutes < 60) return `${String(minutes)} min`;
+  const hours = Math.floor(minutes / 60);
+  return `${String(hours)} h ${String(minutes % 60)} min`;
+}
+function costText(machine, now) {
+  if (machine.provider === "docker") return "No charge on this computer's Docker";
+  const hourly = machine.scaleway?.hourlyPrice;
+  if (hourly === null || hourly === void 0) {
+    return "Billed by Scaleway until Copse deletes it, halted or not";
+  }
+  const sofar = hourly * Math.max(0, now - machine.createdAt) / 36e5;
+  return `About \u20AC${hourly.toFixed(3)} an hour for the server, \u20AC${sofar.toFixed(2)} so far, plus its IP and volume. Billed until Copse deletes it, halted or not`;
+}
+function mayStillBillText(machine) {
+  if (machine.provider !== "scaleway" || machine.state !== "failed") return null;
+  if (machine.scaleway?.cleaned === true) return null;
+  return "Its server may still bill: Copse could not delete it yet, and tries again while open.";
+}
+function consoleText(machine) {
+  if (machine.provider !== "scaleway") return null;
+  const zone = machine.scaleway?.zone;
+  return `Copse deletes it only while Copse is open. To stop the charge without Copse, delete the server copse-m-${machine.id}${zone ? ` in ${zone}` : ""}, with its IP and volume, in Scaleway's console.`;
+}
+function machineTitle(machine) {
+  if (machine.provider === "docker") return `Copse machine ${machine.id} (Docker)`;
+  const where = [machine.scaleway?.commercialType, machine.scaleway?.zone].filter(Boolean);
+  return `Copse machine ${machine.id} (Scaleway${where.length > 0 ? `, ${where.join(" in ")}` : ""})`;
+}
+function scalewayForm() {
+  const projectId = el("input", {
+    type: "text",
+    class: "ui-input copse-scaleway-project",
+    placeholder: "Project ID",
+    "aria-label": "Scaleway project ID",
+    spellcheck: "false"
+  });
+  const zone = el(
+    "select",
+    { class: "ui-input copse-scaleway-zone", "aria-label": "Scaleway zone" },
+    ...SCALEWAY_MACHINE_ZONES.map((value) => el("option", { value }, value))
+  );
+  zone.value = "fr-par-2";
+  const commercialType = el("input", {
+    type: "text",
+    class: "ui-input copse-scaleway-type",
+    value: "PLAY2-MICRO",
+    "aria-label": "Scaleway server size",
+    spellcheck: "false"
+  });
+  const secretKey = el("input", {
+    type: "password",
+    class: "ui-input copse-scaleway-secret",
+    placeholder: "Secret key",
+    "aria-label": "Scaleway secret key",
+    autocomplete: "off"
+  });
+  const save = el(
+    "button",
+    { type: "button", class: "ui-btn ui-btn-secondary copse-scaleway-save" },
+    "Save"
+  );
+  const status = el("div", { class: "copse-scaleway-status", role: "status" });
+  const root = el(
+    "details",
+    { class: "copse-scaleway" },
+    el("summary", {}, "Scaleway"),
+    el(
+      "p",
+      { class: "field-hint" },
+      "Machines on Scaleway are billed to your account. The secret key is kept encrypted on this computer and never reaches the machine."
+    ),
+    el("div", { class: "copse-scaleway-fields" }, projectId, zone, commercialType, secretKey),
+    el("div", { class: "provider-actions" }, save),
+    status
+  );
+  let filled = false;
+  return {
+    root,
+    save,
+    status,
+    fill: (settings) => {
+      secretKey.placeholder = settings?.hasSecretKey ? "Secret key (saved)" : "Secret key";
+      if (filled || settings === null) return;
+      filled = true;
+      projectId.value = settings.projectId;
+      zone.value = settings.zone;
+      commercialType.value = settings.commercialType;
+    },
+    read: () => ({
+      projectId: projectId.value.trim(),
+      zone: zone.value,
+      commercialType: commercialType.value.trim(),
+      secretKey: secretKey.value.trim()
+    })
+  };
+}
+function ended(machine, now) {
+  const endsAt = machine.endsAt ?? 0;
+  return endsAt > 0 && now >= endsAt;
+}
+function limitsText(machine, now) {
+  const cost = costText(machine, now);
+  const cloud = machine.provider === "scaleway";
+  const endsAt = machine.endsAt ?? 0;
+  if (endsAt === 0) {
+    return `Made before machines stopped on their own: it runs until you stop it. Start a new one to get the limits \xB7 ${cost}`;
+  }
+  if (ended(machine, now)) {
+    if (cloud) return `Reached its end time. Copse deletes it while Copse is open \xB7 ${cost}`;
+    return `Reached its end time and stopped. Its files stay on it until you tear it down \xB7 ${cost}`;
+  }
+  const idleMinutes = machine.idleMinutes ?? 240;
+  const idleHours = idleMinutes / 60;
+  const idle = Number.isInteger(idleHours) ? `${String(idleHours)} h` : `${String(idleMinutes)} min`;
+  const left = since(now, endsAt);
+  if (machine.state === "stopped") {
+    if (cloud) return `Stays stopped until you start it. Ends in ${left} \xB7 ${cost}`;
+    return `Stays stopped, also after Docker restarts, until you start it. Ends in ${left} \xB7 ${cost}`;
+  }
+  return `Stops after ${idle} idle, unless something left running keeps it busy, and in ${left} at the latest \xB7 ${cost}`;
+}
+function createCopseMachinesSection(api, opts = {}) {
+  const status = el("div", { class: "copse-machine-status", role: "status" });
+  const list = el("div", { class: "copse-machine-list" });
+  const orphans = el("div", { class: "copse-machine-orphans" });
+  const start = el(
+    "button",
+    { type: "button", class: "ui-btn ui-btn-primary copse-machine-start" },
+    "Start a machine"
+  );
+  const startScaleway = el(
+    "button",
+    { type: "button", class: "ui-btn ui-btn-secondary copse-machine-start-scaleway" },
+    "Start on Scaleway"
+  );
+  const scaleway = scalewayForm();
+  const root = el(
+    "fieldset",
+    { class: "copse-machines-section", "data-testid": "copse-machines", hidden: true },
+    el("legend", {}, "Copse machines"),
+    el(
+      "p",
+      { class: "settings-fieldset-desc" },
+      "A machine Copse starts on Docker or Scaleway and adds to your SSH hosts. It reaches the internet only through its gateway, which admits GitHub, the destinations you allow below, and the model providers of keys its turns take."
+    ),
+    list,
+    orphans,
+    el("div", { class: "provider-actions" }, start, startScaleway),
+    status,
+    scaleway.root
+  );
+  let busy = false;
+  const unreachable = /* @__PURE__ */ new Set();
+  const act = async (label, work) => {
+    if (busy) return;
+    busy = true;
+    setInlineStatus(status, "pending", label);
+    try {
+      const result = await work();
+      if (result.ok) status.replaceChildren();
+      else if (result.error !== "declined")
+        setInlineStatus(status, "error", result.error ?? "Failed");
+      else status.replaceChildren();
+    } finally {
+      busy = false;
+      opts.onChanged?.();
+      await refresh();
+    }
+  };
+  const row = (machine, view, now) => {
+    const state = machineStateText(machine, view.docker);
+    const where = consoleText(machine);
+    const actions = el("div", { class: "provider-actions" });
+    if (!view.enabled) {
+    } else if (machine.state === "running") {
+      actions.append(
+        el(
+          "button",
+          { type: "button", class: "ui-btn ui-btn-secondary copse-machine-stop" },
+          "Stop"
+        )
+      );
+    } else if (machine.state === "stopped" && !ended(machine, now)) {
+      actions.append(
+        el(
+          "button",
+          { type: "button", class: "ui-btn ui-btn-secondary copse-machine-resume" },
+          "Start"
+        )
+      );
+    }
+    actions.append(
+      el(
+        "button",
+        { type: "button", class: "ui-btn ui-btn-danger copse-machine-teardown" },
+        "Tear down"
+      )
+    );
+    actions.querySelector(".copse-machine-stop")?.addEventListener("click", () => {
+      void act("Stopping\u2026", () => api.copseMachines.stop(machine.id));
+    });
+    actions.querySelector(".copse-machine-resume")?.addEventListener("click", () => {
+      void act("Starting\u2026", () => api.copseMachines.resume(machine.id));
+    });
+    if (machine.provider === "scaleway" && unreachable.has(machine.id)) {
+      actions.append(
+        el(
+          "button",
+          { type: "button", class: "ui-btn ui-btn-secondary copse-machine-forget" },
+          "Forget this machine"
+        )
+      );
+    }
+    actions.querySelector(".copse-machine-teardown")?.addEventListener("click", () => {
+      void act("Tearing down\u2026", async () => {
+        const result = await api.copseMachines.teardown(machine.id);
+        if (!result.ok && result.error !== "declined" && machine.provider === "scaleway")
+          unreachable.add(machine.id);
+        const notices = await api.copseMachines.takeThreadNotices().catch(() => []);
+        for (const notice of notices)
+          showToast(threadNoticeText(notice), { durationMs: TEARDOWN_NOTICE_MS });
+        return result;
+      });
+    });
+    actions.querySelector(".copse-machine-forget")?.addEventListener("click", () => {
+      void act("Forgetting\u2026", () => api.copseMachines.forget(machine.id));
+    });
+    const bills = mayStillBillText(machine);
+    return el(
+      "div",
+      { class: "copse-machine-row", "data-machine-id": machine.id },
+      el("strong", {}, machineTitle(machine)),
+      el(
+        "p",
+        { class: "field-hint" },
+        `${state} \xB7 up ${since(machine.createdAt, now)} \xB7 SSH on ${machine.scaleway?.address ?? "127.0.0.1"}:${String(machine.sshPort)}`
+      ),
+      el("p", { class: "field-hint copse-machine-limits" }, limitsText(machine, now)),
+      ...bills ? [el("p", { class: "field-hint copse-machine-bills" }, bills)] : [],
+      ...where ? [el("p", { class: "field-hint copse-machine-console" }, where)] : [],
+      ...machine.error ? [el("p", { class: "field-hint" }, machine.error)] : [],
+      egress(machine, view.enabled),
+      actions
+    );
+  };
+  const egress = (machine, editable) => {
+    const allowed = el("ul", { class: "copse-machine-allowed" });
+    for (const rule of machine.egressRules) {
+      const remove = el(
+        "button",
+        {
+          type: "button",
+          class: "ui-btn ui-btn-ghost ui-btn-compact copse-machine-disallow",
+          "aria-label": `Stop allowing ${rule}`
+        },
+        "Remove"
+      );
+      remove.addEventListener("click", () => {
+        void act("Saving\u2026", () => api.copseMachines.disallow(machine.id, rule));
+      });
+      allowed.append(el("li", {}, el("code", {}, rule), ...editable ? [" ", remove] : []));
+    }
+    const refused = el("ul", { class: "copse-machine-refused" });
+    const refusedBlock = el(
+      "div",
+      { hidden: true },
+      el("p", { class: "field-hint" }, "Refused lately:"),
+      refused
+    );
+    if (editable && machine.state === "running" && machine.gateway === "running") {
+      void api.copseMachines.refusals(machine.id).then((refusals) => {
+        refused.replaceChildren(
+          ...refusals.map((refusal) => {
+            const allow = el(
+              "button",
+              {
+                type: "button",
+                class: "ui-btn ui-btn-secondary ui-btn-compact copse-machine-allow"
+              },
+              "Allow"
+            );
+            allow.addEventListener("click", () => {
+              void act("Allowing\u2026", () => api.copseMachines.allow(machine.id, refusal.target));
+            });
+            const allowable = refusal.reason.includes("allowlist");
+            return el(
+              "li",
+              {},
+              el("code", {}, refusal.target),
+              ` ${refusal.reason} `,
+              ...allowable ? [allow] : []
+            );
+          })
+        );
+        refusedBlock.hidden = refusals.length === 0;
+      });
+    }
+    return el(
+      "div",
+      { class: "copse-machine-egress" },
+      el("p", { class: "field-hint" }, "Allowed out:"),
+      allowed,
+      refusedBlock
+    );
+  };
+  const render = (view) => {
+    root.hidden = !view.enabled && view.machines.length === 0;
+    if (root.hidden) return;
+    const now = Date.now();
+    list.replaceChildren(...view.machines.map((machine) => row(machine, view, now)));
+    start.hidden = !view.enabled;
+    start.disabled = busy || !view.enabled || !view.docker || view.machines.length > 0;
+    startScaleway.hidden = !view.enabled;
+    startScaleway.disabled = busy || !view.enabled || view.machines.length > 0 || view.scaleway === null || !view.scaleway.hasSecretKey;
+    scaleway.root.hidden = !view.enabled;
+    scaleway.fill(view.scaleway);
+    if (!view.enabled) {
+      if (!busy)
+        setInlineStatus(
+          status,
+          "warn",
+          "Copse machines are off in Settings \u2192 Experimental. This machine still runs until you tear it down."
+        );
+    } else if (!view.docker && !busy && view.scaleway === null)
+      setInlineStatus(status, "error", "Docker is not running on this computer.");
+    orphans.replaceChildren();
+    if (view.orphans.length > 0) {
+      const button = el(
+        "button",
+        { type: "button", class: "ui-btn ui-btn-secondary copse-machine-orphans-teardown" },
+        "Tear them down"
+      );
+      button.addEventListener("click", () => {
+        void act("Tearing down\u2026", async () => {
+          for (const id of view.orphans) {
+            const result = await api.copseMachines.teardown(id);
+            if (!result.ok) return result;
+          }
+          return { ok: true };
+        });
+      });
+      orphans.append(
+        el(
+          "p",
+          { class: "field-hint" },
+          `Copse found ${String(view.orphans.length)} machine${view.orphans.length === 1 ? "" : "s"} on Docker it no longer tracks.`
+        ),
+        button
+      );
+    }
+  };
+  async function refresh(signal) {
+    const view = await api.copseMachines.view();
+    if (signal?.aborted) return;
+    render(view);
+  }
+  startScaleway.addEventListener("click", () => {
+    void act(
+      "Starting a Scaleway machine. Making the server, installing Docker and building the image takes several minutes\u2026",
+      () => api.copseMachines.start("scaleway")
+    );
+  });
+  start.addEventListener("click", () => {
+    void act(
+      "Starting a machine. The first one builds its image, which takes a few minutes\u2026",
+      () => api.copseMachines.start()
+    );
+  });
+  scaleway.save.addEventListener("click", () => {
+    const { secretKey, ...settings } = scaleway.read();
+    void act("Saving\u2026", async () => {
+      const result = await api.copseMachines.setScaleway(
+        settings,
+        secretKey.length > 0 ? secretKey : void 0
+      );
+      if (result.ok) {
+        const input2 = scaleway.root.querySelector(".copse-scaleway-secret");
+        if (input2) input2.value = "";
+      }
+      return result;
+    });
+  });
+  return { root, refresh };
+}
+var TEARDOWN_NOTICE_MS, STATE_TEXT;
+var init_copse_machines_section = __esm({
+  "src/renderer/views/setup/copse-machines-section.ts"() {
+    init_copse_machines();
+    init_toast();
+    init_helpers();
+    init_inline_status();
+    TEARDOWN_NOTICE_MS = 6e4;
+    STATE_TEXT = {
+      starting: "Starting",
+      running: "Running",
+      stopped: "Stopped",
+      failed: "Failed to start"
+    };
   }
 });
 
@@ -51036,7 +52102,7 @@ var init_about_section = __esm({
 });
 
 // src/renderer/views/setup/mobile-companion-section.ts
-function createMobileCompanionSection(api) {
+function createMobileCompanionSection(api, keepConnectedRow = null) {
   const status = el("span", { class: "mobile-companion-status" });
   const enabledInput = el("input", { type: "checkbox", name: "mobileCompanionEnabled" });
   const addressSelect = el("select", { name: "mobileCompanionAddress" });
@@ -51498,6 +52564,7 @@ function createMobileCompanionSection(api) {
   function applyState(state) {
     lastState = state;
     enabledInput.checked = state.enabled;
+    if (keepConnectedRow) keepConnectedRow.hidden = !state.enabled;
     renderAddresses(state);
     renderConnection(state);
     renderPublicName(state);
@@ -51582,9 +52649,10 @@ function createMobileCompanionSection(api) {
     el(
       "p",
       { class: "field-hint" },
-      "Open your Copse threads from a phone on the same local network, or from anywhere through copse.me once this Mac has a trusted address. Choose the network interface your phone uses, pair phones, or turn sharing off. Copse must stay open and this computer must stay awake."
+      "Open your Copse threads from a phone on the same local network, or from anywhere through copse.me once this Mac has a trusted address. Choose the network interface your phone uses, pair phones, or turn sharing off. This computer must stay awake, and Copse must stay open unless you keep the phone connected after it closes."
     ),
     el("label", { class: "checkbox-label" }, enabledInput, " Enable Mobile Companion"),
+    ...keepConnectedRow ? [keepConnectedRow] : [],
     el("label", {}, "Network ", addressSelect),
     addressHint,
     connectionInfo,
@@ -52599,6 +53667,7 @@ var init_agent_logos = __esm({
 function agentChip(auth, verified = false) {
   if (verified) return "ready";
   if (auth === "signed-out") return "needs-sign-in";
+  if (auth === "signed-in") return "signed-in";
   return "unverified";
 }
 function listedAgents(known, detected, configured, auth, verified = /* @__PURE__ */ new Set()) {
@@ -52611,7 +53680,7 @@ function listedAgents(known, detected, configured, auth, verified = /* @__PURE__
       id: k2.id,
       title: k2.title,
       chip,
-      signInCommand: chip !== "ready" ? acpReauthCommand(k2) : null
+      signInCommand: chip === "needs-sign-in" || chip === "unverified" ? acpReauthCommand(k2) : null
     });
   }
   const knownIds = new Set(known.map((k2) => k2.id));
@@ -52992,8 +54061,13 @@ function createAcpAgentsSection(api, opts = {}) {
     formHost
   );
   async function persist(next) {
+    try {
+      await api.settings.set("registeredAcpAgents", next);
+    } catch (err) {
+      if (isConfirmationDeclined(err)) return;
+      throw err;
+    }
     agents = next;
-    await api.settings.set("registeredAcpAgents", agents);
     render();
   }
   async function scan() {
@@ -53438,6 +54512,7 @@ var AGENT_DATA_POLICY_URLS, ID_RE;
 var init_acp_agents_section = __esm({
   "src/renderer/views/setup/acp-agents-section.ts"() {
     init_acp_retention();
+    init_confirmation_declined();
     init_acp();
     init_acp_known_agents();
     init_helpers();
@@ -55052,13 +56127,38 @@ function createModelsAgentsList(api, opts = {}) {
   const repaint = () => {
     if (loaded && !activeSignal?.aborted) render();
   };
+  function connectionFingerprint(id) {
+    const saved = configured.find((agent) => agent.id === id);
+    const device = detected.get(id);
+    return JSON.stringify([
+      saved?.enabled,
+      saved?.command,
+      saved?.args ?? [],
+      Object.entries(saved?.env ?? {}).sort(([a4], [b2]) => a4.localeCompare(b2)),
+      saved?.sandbox,
+      device?.installed,
+      device?.path,
+      auth.get(id)
+    ]);
+  }
+  function forgetChangedVerifications() {
+    for (const [id, fingerprint] of verified) {
+      if (fingerprint !== connectionFingerprint(id)) verified.delete(id);
+    }
+    for (const [id, request] of verifying) {
+      if (request.fingerprint !== connectionFingerprint(id)) verifying.delete(id);
+    }
+  }
   const agentsPanel = createAcpAgentsSection(api, {
     embedded: true,
     hideRescanAction: true,
     onChanged: () => {
+      const mine = generation;
       void api.settings.get("registeredAcpAgents").then((value) => {
+        if (mine !== generation || activeSignal?.aborted) return;
         const previousIds = new Set(configured.map((agent) => agent.id));
         configured = parseAcpAgentConfigs(value);
+        forgetChangedVerifications();
         const added = configured.find((agent) => !previousIds.has(agent.id));
         if (added && menuOpen) {
           openId = `agent:${added.id}`;
@@ -55171,7 +56271,7 @@ function createModelsAgentsList(api, opts = {}) {
     rescan.disabled = true;
     scanStatus.textContent = "Scanning\u2026";
     try {
-      const pending = refresh(void 0, activeSignal);
+      const pending = refresh(void 0, activeSignal, true);
       const mine = generation;
       await pending;
       if (mine !== generation || activeSignal?.aborted || !loaded) return;
@@ -55235,14 +56335,14 @@ function createModelsAgentsList(api, opts = {}) {
     if (openId === rowId) r2.append(el("div", { class: "acp-row-options" }, ...options()));
     return r2;
   }
-  function commandButton(label, pendingLabel, command, cls) {
+  function commandButton(label, pendingLabel, command, cls, agentId) {
     const b2 = el("button", { type: "button", class: cls, title: command }, label);
     if (launched.has(command)) b2.textContent = opts.runInTerminal ? pendingLabel : "Copied";
     b2.addEventListener("click", () => {
       launched.add(command);
       if (opts.runInTerminal) {
-        verified.clear();
-        verifying.clear();
+        verified.delete(agentId);
+        verifying.delete(agentId);
         b2.textContent = pendingLabel;
         opts.runInTerminal(command);
       } else {
@@ -55267,14 +56367,14 @@ function createModelsAgentsList(api, opts = {}) {
       "button",
       {
         type: "button",
-        class: "ui-btn",
+        class: model.chip === "ready" || model.chip === "signed-in" ? "acp-link" : "ui-btn",
         title: "Open a temporary agent session without sending a prompt."
       },
-      verifying.has(model.id) ? "Verifying\u2026" : "Verify connection"
+      verifying.has(model.id) ? "Verifying\u2026" : verified.has(model.id) ? "Recheck connection" : model.chip === "signed-in" ? "Check connection" : "Verify connection"
     );
     verify.disabled = verifying.has(model.id);
     verify.addEventListener("click", () => {
-      const request = /* @__PURE__ */ Symbol();
+      const request = { fingerprint: connectionFingerprint(model.id) };
       verifying.set(model.id, request);
       verified.delete(model.id);
       verificationErrors.delete(model.id);
@@ -55282,7 +56382,7 @@ function createModelsAgentsList(api, opts = {}) {
       void api.acp.probeAgent(model.id).then(
         () => {
           if (verifying.get(model.id) !== request || activeSignal?.aborted) return;
-          verified.set(model.id, auth.get(model.id));
+          verified.set(model.id, request.fingerprint);
           verifying.delete(model.id);
           repaint();
         },
@@ -55295,19 +56395,23 @@ function createModelsAgentsList(api, opts = {}) {
       );
     });
     actions.push(verify);
-    if (model.signInCommand) {
+    const known = KNOWN_ACP_AGENTS.find((k2) => k2.id === model.id);
+    const checkFailed = verificationErrors.has(model.id);
+    const reauth = checkFailed && model.chip === "signed-in" ? acpReauthCommand(known) : null;
+    const signIn = model.signInCommand ?? reauth;
+    if (signIn) {
       actions.push(
         commandButton(
-          opts.runInTerminal ? "Sign in" : "Copy sign-in command",
+          opts.runInTerminal ? reauth ? "Sign in again" : "Sign in" : "Copy sign-in command",
           "Opened in a terminal\u2026",
-          model.signInCommand,
-          "ui-btn ui-btn-primary"
+          signIn,
+          reauth ? "ui-btn" : "ui-btn ui-btn-primary",
+          model.id
         )
       );
     }
     actions.push(options);
-    const known = KNOWN_ACP_AGENTS.find((k2) => k2.id === model.id);
-    const chips = model.chip === "ready" ? [chip("Ready", "ok")] : model.chip === "needs-sign-in" ? [chip("Needs sign-in", "warn")] : [chip("Not verified", "warn")];
+    const chips = model.chip === "ready" ? [chip("Ready", "ok")] : model.chip === "signed-in" ? [chip("Signed in", "")] : model.chip === "needs-sign-in" ? [chip("Needs sign-in", "warn")] : [chip("Not verified", "warn")];
     const r2 = row(
       rowId,
       logoTile(model.id, model.title),
@@ -55321,7 +56425,7 @@ function createModelsAgentsList(api, opts = {}) {
       }
     );
     r2.dataset["agent"] = model.id;
-    if (verificationErrors.has(model.id)) {
+    if (checkFailed) {
       r2.append(
         el(
           "p",
@@ -55501,7 +56605,8 @@ function createModelsAgentsList(api, opts = {}) {
           opts.runInTerminal ? "Install" : "Copy install command",
           "Installing in a terminal\u2026",
           known.install,
-          "ui-btn ui-btn-secondary"
+          "ui-btn ui-btn-secondary",
+          known.id
         )
       );
     }
@@ -55641,35 +56746,24 @@ function createModelsAgentsList(api, opts = {}) {
     }
     renderMenu(new Set(servers));
   }
-  async function scanDevice() {
+  async function scanDevice(mine) {
+    let nextDetected = detected;
     try {
-      const found = await api.acp.detectAgents();
-      for (const id of /* @__PURE__ */ new Set([...verified.keys(), ...verifying.keys()])) {
-        const next = found.find((agent) => agent.id === id);
-        const prev = detected.get(id);
-        if (next?.installed !== prev?.installed || next?.path !== prev?.path) {
-          verified.delete(id);
-          verifying.delete(id);
-        }
-      }
-      detected = new Map(found.map((d2) => [d2.id, d2]));
+      nextDetected = new Map((await api.acp.detectAgents()).map((agent) => [agent.id, agent]));
     } catch {
-      detected = /* @__PURE__ */ new Map();
-      verified.clear();
-      verifying.clear();
     }
-    const ids = KNOWN_ACP_AGENTS.filter((k2) => detected.get(k2.id)?.installed).map((k2) => k2.id);
+    if (mine !== generation || activeSignal?.aborted) return;
+    const ids = KNOWN_ACP_AGENTS.filter((k2) => nextDetected.get(k2.id)?.installed).map((k2) => k2.id);
+    let nextAuth = auth;
     try {
       const statuses = ids.length ? await api.acp.authStatus(ids) : [];
-      const next = new Map(statuses.map((s2) => [s2.id, s2.state]));
-      for (const [id, seen] of verified) {
-        if (next.get(id) !== seen) verified.delete(id);
-      }
-      auth = next;
+      nextAuth = new Map(statuses.map((status) => [status.id, status.state]));
     } catch {
-      auth = /* @__PURE__ */ new Map();
-      verified.clear();
     }
+    if (mine !== generation || activeSignal?.aborted) return;
+    detected = nextDetected;
+    auth = nextAuth;
+    forgetChangedVerifications();
   }
   async function readKeyStatus() {
     const ids = [...keysPanel.providerIds(), ...OTHER_KEY_PROVIDERS.map((entry) => entry.id)];
@@ -55727,20 +56821,23 @@ function createModelsAgentsList(api, opts = {}) {
     running = next;
     if (changed && !openId && !addForm) repaint();
   }
-  async function refresh(snapshot, signal) {
-    verified.clear();
+  async function refresh(snapshot, signal, waitForDevice = false) {
     verifying.clear();
     verificationErrors.clear();
     activeSignal = signal;
     const mine = ++generation;
     if (signal?.aborted) return;
     try {
-      configured = parseAcpAgentConfigs(await api.settings.get("registeredAcpAgents"));
+      const saved = await api.settings.get("registeredAcpAgents");
+      if (signal?.aborted || mine !== generation) return;
+      configured = parseAcpAgentConfigs(saved);
+      forgetChangedVerifications();
     } catch {
-      configured = [];
     }
+    if (signal?.aborted || mine !== generation) return;
+    const checkingDevice = quietRescan(mine);
     await Promise.all([
-      scanDevice(),
+      ...waitForDevice ? [checkingDevice] : [],
       keysPanel.refresh(snapshot, signal),
       serversPanel.refresh(snapshot, signal),
       tier.refresh(snapshot, signal),
@@ -55763,18 +56860,17 @@ function createModelsAgentsList(api, opts = {}) {
       [...verified]
     ]);
   }
-  let quietScanRunning = false;
-  async function quietRescan() {
-    if (activeSignal?.aborted || !loaded || quietScanRunning) return;
-    quietScanRunning = true;
+  let quietScanGeneration;
+  async function quietRescan(mine = generation) {
+    if (activeSignal?.aborted || quietScanGeneration === mine) return;
+    quietScanGeneration = mine;
     try {
-      const mine = generation;
       const before = signature();
-      await scanDevice();
-      if (!activeSignal?.aborted && mine === generation && signature() !== before && !openId && !menuOpen)
+      await scanDevice(mine);
+      if (loaded && !activeSignal?.aborted && mine === generation && signature() !== before && !openId && !menuOpen)
         render();
     } finally {
-      quietScanRunning = false;
+      if (quietScanGeneration === mine) quietScanGeneration = void 0;
     }
   }
   let watchTimer;
@@ -55800,7 +56896,6 @@ function createModelsAgentsList(api, opts = {}) {
   };
   window.addEventListener("focus", onFocus);
   function reset() {
-    verified.clear();
     verifying.clear();
     verificationErrors.clear();
     generation += 1;
@@ -71156,6 +72251,26 @@ var init_agent_markup = __esm({
                 here when you open Copse again. On by default. Turn off to stop them when Copse
                 closes.
               </p>
+              <label class="checkbox-label">
+                <input type="checkbox" name="turnsRunInHost" />
+                Run each turn in a background process, so a crash of Copse does not stop it
+              </label>
+              <p class="field-hint">
+                Turns run in a separate Copse process that keeps going if this window or the app
+                quits or crashes, and Copse follows them when it opens again. Approvals, staged
+                edits and questions come to this window as usual. Browser and canvas tools and
+                steering a running turn are not available there yet. Off by default. Takes effect
+                when Copse next starts.
+              </p>
+              <label class="checkbox-label">
+                <input type="checkbox" name="schedulesRunWhileClosed" />
+                Keep running schedules after Copse closes
+              </label>
+              <p class="field-hint">
+                Your enabled automations keep firing on time in the background, and their runs are
+                here when you open Copse again. Anything a run would ask you waits for your review.
+                Off by default. Not available on Windows yet.
+              </p>
             </fieldset>
 
             <div id="settings-agent-profiles-host" class="settings-mount"></div>
@@ -71281,6 +72396,8 @@ var init_agent_markup = __esm({
       },
       { name: "localTodoItemsEnabled", kind: "checkbox", default: true, save: true },
       { name: "continueTurnsAfterQuit", kind: "checkbox", default: true, save: true },
+      { name: "turnsRunInHost", kind: "checkbox", default: false, save: true },
+      { name: "schedulesRunWhileClosed", kind: "checkbox", default: false, save: false },
       { name: "postTurnReviewMinChangedLines", kind: "number", default: 1, save: true },
       { name: "bundledCursorSkillsEnabled", kind: "checkbox", default: true, save: true },
       { name: "skillExternalLinkWarnings", kind: "checkbox", default: true, save: true },
@@ -71577,9 +72694,9 @@ var init_permissions_markup = __esm({
                 Share command history across the project
               </label>
               <p class="field-hint">
-                When on (the default), Bash and Zsh terminals in this project use the same history
+                When on (the default), full-access Bash and Zsh terminals in this project use the same history
                 file, so a command from one thread can be recalled in another. Fish keeps its normal
-                shell-managed history. Turn off to keep each terminal's history separate.
+                shell-managed history. Turn off to keep each terminal's history separate. Confined project terminals do not save command history.
               </p>
               <label class="checkbox-label">
                 <input type="checkbox" name="webAllowUserApproval" />
@@ -72194,6 +73311,7 @@ var init_ssh_markup = __esm({
             </p>
             <div id="settings-machines-host" class="settings-mount"></div>
             <div id="settings-ssh-workspace-host" class="settings-mount"></div>
+            <div id="settings-copse-machines-host" class="settings-mount"></div>
 
             <fieldset>
               <legend>Agents on the remote machine</legend>
@@ -72266,6 +73384,18 @@ var init_experimental_markup = __esm({
               </p>
             </fieldset>
             <div id="settings-mobile-companion-host" class="settings-mount"></div>
+            <div data-testid="mobile-keep-connected" class="mobile-companion-keep-connected" hidden>
+              <label class="checkbox-label">
+                <input type="checkbox" name="mobileConnectedWhileClosed" />
+                Keep the phone connected after Copse closes
+              </label>
+              <p class="field-hint">
+                Phones you have already paired keep reaching this computer on your local network
+                while Copse is closed: they can read your threads, send messages and answer
+                approvals. Pairing a new phone still needs Copse open. Off by default. Not available
+                on Windows yet.
+              </p>
+            </div>
 
             <fieldset>
               <legend>Remote desktop viewer</legend>
@@ -72295,21 +73425,6 @@ var init_experimental_markup = __esm({
               </p>
             </fieldset>
 
-            <fieldset data-testid="turns-run-in-host-settings">
-              <legend>Background turn host</legend>
-              <label class="checkbox-label">
-                <input type="checkbox" name="turnsRunInHost" />
-                Run each turn in a background process, so a crash of Copse does not stop it
-              </label>
-              <p class="field-hint">
-                Turns run in a separate Copse process that keeps going if this window or the app
-                quits or crashes, and Copse follows them when it opens again. Its approvals, staged
-                edits and SSH questions come to this window as usual. ChatGPT plan models, external
-                coding agents and automations still run in the app. Takes effect when Copse next
-                starts.
-              </p>
-            </fieldset>
-
             <fieldset>
               <legend>Brokered GitHub credentials</legend>
               <label class="checkbox-label">
@@ -72328,6 +73443,48 @@ var init_experimental_markup = __esm({
             </fieldset>
 
             <fieldset>
+              <legend>Review before sending</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="protectedConfirmationsEnabled" />
+                Review desktop messages in a separate window before sending
+              </label>
+              <p class="field-hint">
+                Shows the message, target model and context in an isolated window. This does not change
+                confirmations for tools, settings, or other actions.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>SSH projects' turns</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="sshTurnsRunOnHost" />
+                Run an SSH project's turns on its host, so they keep going while this computer
+                sleeps
+              </label>
+              <p class="field-hint">
+                Copse installs a small helper on each SSH host and runs those projects' turns
+                there. Background commands started by those turns do not run yet. Needs "Run each
+                turn in a background process" in Settings \u2192 Agent. Takes effect when Copse next
+                starts.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>Copse machines</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="copseMachinesEnabled" />
+                Let Copse start machines for threads to run on
+              </label>
+              <p class="field-hint">
+                Adds "Copse machines" to Settings \u2192 Machines. A Copse machine is a container that
+                Copse starts on this computer's Docker and adds to your SSH hosts, so threads can
+                run there like on any SSH host. It reaches the internet only through Copse's
+                gateway, which admits GitHub, destinations you allow for the machine, and the
+                model providers of keys you let its turns take.
+              </p>
+            </fieldset>
+
+            <fieldset>
               <legend>Unattended container runs</legend>
               <label class="checkbox-label">
                 <input type="checkbox" name="containerRunsEnabled" />
@@ -72341,6 +73498,21 @@ var init_experimental_markup = __esm({
                 the npm registry, GitHub and Electron's download hosts. Needs Apple container or
                 Docker; the first run builds the worker image. External coding agents use their
                 selected API key, or your Codex or Gemini sign-in copied in if you opt in per run.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>Code mode</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="codeModeEnabled" />
+                Let the agent run TypeScript in a container
+              </label>
+              <p class="field-hint">
+                Gives the agent a run_code tool. Each thread gets its own container with no network
+                and none of your files; code there reads the thread's files only through Copse's
+                read-only tools, which still ask wherever they normally would. Cells run without
+                asking. One spare container stays running while this is on. Needs Apple container
+                or Docker; turning it on builds a small image the first time.
               </p>
             </fieldset>
 
@@ -72421,14 +73593,19 @@ var init_experimental_markup = __esm({
           </section>
 `;
     experimentalFields = [
+      // Moved into the Mobile Companion section, which shows it only while that is on.
+      { name: "mobileConnectedWhileClosed", kind: "checkbox", default: false, save: false },
       { name: "remoteSystemOneModelsEnabled", kind: "checkbox", default: false, save: true },
       { name: "vncEnabled", kind: "checkbox", default: false, save: true },
       { name: "modelClassifierEnabled", kind: "checkbox", default: false, save: true },
       { name: "deferredWorktreesEnabled", kind: "checkbox", default: false, save: true },
       { name: "containerRunsEnabled", kind: "checkbox", default: false, save: true },
-      { name: "turnsRunInHost", kind: "checkbox", default: false, save: true },
+      { name: "copseMachinesEnabled", kind: "checkbox", default: false, save: true },
+      { name: "sshTurnsRunOnHost", kind: "checkbox", default: false, save: true },
+      { name: "codeModeEnabled", kind: "checkbox", default: false, save: true },
       { name: "planModeEnabled", kind: "checkbox", default: false, save: true },
       { name: "githubCredentialBrokerEnabled", kind: "checkbox", default: false, save: true },
+      { name: "protectedConfirmationsEnabled", kind: "checkbox", default: false, save: false },
       { name: "orchestrationStrategyEnabled", kind: "checkbox", default: false, save: true },
       { name: DEVELOPER_MODE_SETTING, kind: "checkbox", default: false, save: true }
     ];
@@ -72783,6 +73960,14 @@ function mountSettingsDialog(store, api) {
     }
   });
   qsRequired(overlay, "#settings-ssh-workspace-host").append(sshWorkspaceSection.root);
+  const copseMachinesSection = createCopseMachinesSection(api, {
+    // Starting or tearing down a machine adds or removes its SSH host above.
+    onChanged: () => {
+      void sshWorkspaceSection.refresh();
+      store.emit("settings_changed");
+    }
+  });
+  qsRequired(overlay, "#settings-copse-machines-host").append(copseMachinesSection.root);
   const providersSection = createProvidersSection(overlay, api, {
     // Agent installs and sign-ins are interactive programs: close Settings so
     // the new shell is visible, as the Usage page's plan sign-in does.
@@ -72798,7 +73983,10 @@ function mountSettingsDialog(store, api) {
   qsRequired(overlay, "#settings-usage-host").append(usageSection.root);
   const aboutSection = createAboutSection(api);
   qsRequired(overlay, "#settings-about-host").append(aboutSection.root);
-  const mobileCompanionSection = createMobileCompanionSection(api);
+  const mobileCompanionSection = createMobileCompanionSection(
+    api,
+    overlay.querySelector('[data-testid="mobile-keep-connected"]')
+  );
   qsRequired(overlay, "#settings-mobile-companion-host").append(mobileCompanionSection.root);
   const form = qsRequired(overlay, "form");
   const status = qsRequired(overlay, "#settings-save-status");
@@ -72909,7 +74097,11 @@ function mountSettingsDialog(store, api) {
       },
       ssh: {
         refresh: async (_values, signal) => {
-          await Promise.all([sshWorkspaceSection.refresh(signal), machinesSection.refresh(signal)]);
+          await Promise.all([
+            sshWorkspaceSection.refresh(signal),
+            machinesSection.refresh(signal),
+            copseMachinesSection.refresh(signal)
+          ]);
           if (signal.aborted) return;
           machineRefreshTimer = setInterval(() => {
             if (!overlay.isConnected || !overlay.open || signal.aborted) {
@@ -73094,6 +74286,16 @@ function mountSettingsDialog(store, api) {
       store.emit("settings_changed");
       window.dispatchEvent(new Event("copse:skills-changed"));
       await security.save(data, savedDirty);
+      if (savedDirty.has("schedulesRunWhileClosed")) {
+        const on2 = data.get("schedulesRunWhileClosed") === "on";
+        if (await api.settings.setSchedulesRunWhileClosed(on2) === "declined")
+          inputControl(form, "schedulesRunWhileClosed").checked = false;
+      }
+      if (savedDirty.has("mobileConnectedWhileClosed")) {
+        const on2 = data.get("mobileConnectedWhileClosed") === "on";
+        if (await api.settings.setMobileConnectedWhileClosed(on2) === "declined")
+          inputControl(form, "mobileConnectedWhileClosed").checked = false;
+      }
       if (!await webSearchSection.saveKeys()) {
         nav.show("web-search");
         status.textContent = "Preferences saved. Review the search API key before saving again.";
@@ -73109,13 +74311,27 @@ function mountSettingsDialog(store, api) {
         return;
       }
       if (changes.appIconVariant) await api.appIcon.apply();
+      if (savedDirty.has("protectedConfirmationsEnabled")) {
+        try {
+          await api.settings.set(
+            "protectedConfirmationsEnabled",
+            data.get("protectedConfirmationsEnabled") === "on"
+          );
+        } catch (error62) {
+          if (mine !== openGeneration || !isSettingsDialogOpen()) return;
+          const detail = isConfirmationDeclined(error62) ? "Review before sending was not changed." : ipcErrorMessage(error62, "Could not save Review before sending.");
+          status.textContent = Object.keys(changes).length > 0 ? `Other preferences saved. ${detail}` : detail;
+          status.hidden = false;
+          return;
+        }
+      }
       if (mine === openGeneration && isSettingsDialogOpen()) {
         setSettingsSubmitting(false);
         closeSettingsDialog();
       }
     })().catch((error62) => {
       if (mine !== openGeneration || !isSettingsDialogOpen()) return;
-      status.textContent = ipcErrorMessage(error62, "Could not save settings. Please try again.");
+      status.textContent = isConfirmationDeclined(error62) ? "Cancelled. The change you were asked to confirm was not saved." : ipcErrorMessage(error62, "Could not save settings. Please try again.");
       status.hidden = false;
     }).finally(() => {
       submitting2 = false;
@@ -73143,6 +74359,7 @@ function mountSettingsDialog(store, api) {
 }
 var init_settings_dialog = __esm({
   "src/renderer/views/settings-dialog.ts"() {
+    init_confirmation_declined();
     init_dialog_shell();
     init_helpers();
     init_icons();
@@ -73152,6 +74369,7 @@ var init_settings_dialog = __esm({
     init_agent_profiles_section();
     init_web_search_section();
     init_ssh_workspace_section();
+    init_copse_machines_section();
     init_tool_permissions_panel();
     init_usage_section();
     init_about_section();
@@ -75016,13 +76234,15 @@ function mountAnnotationLayer(host, options) {
   };
   const fitStrip = () => {
     if (!strip || !sendBtn || !active2) return;
+    delete strip.dataset["compactFit"];
     for (const layout of STRIP_LAYOUTS) {
       strip.dataset["send"] = layout.send;
       strip.dataset["shapes"] = layout.shapes;
       strip.dataset["spacing"] = layout.spacing;
       sendBtn.textContent = layout.send === "long" ? sendLabel : compactSendLabel;
-      if (strip.scrollWidth <= strip.clientWidth) break;
+      if (strip.scrollWidth <= strip.clientWidth) return;
     }
+    strip.dataset["compactFit"] = "true";
   };
   const currentToolButton = () => {
     if (foldBtn && isShape(tool) && strip?.dataset["shapes"] === "folded") return foldBtn;
@@ -75971,12 +77191,14 @@ export {
   init_zod,
   mountProductAnnouncements,
   init_product_announcement_dialog,
-  memberOf,
-  init_member_of,
-  init_member_of2,
   errorMessage,
   init_errors3 as init_errors,
   init_errors4 as init_errors2,
+  isConfirmationDeclined,
+  init_confirmation_declined,
+  memberOf,
+  init_member_of,
+  init_member_of2,
   clamp,
   init_clamp,
   LMSTUDIO_MODEL_PREFIX,
@@ -75991,6 +77213,8 @@ export {
   agentProfilesSchema,
   findAgentProfile,
   init_agent_profiles,
+  isChatGptPlanModel,
+  init_chatgpt_plan,
   getIntellectScore,
   init_model_intellect,
   getLocalModelCapability,
@@ -76000,6 +77224,7 @@ export {
   init_composite_intellect,
   DEFAULT_CURSOR_AGENT_BASE_URL,
   parseRemoteAgentModelSelection,
+  isRemoteAgentModel,
   parseRemoteAgentModel,
   remoteAgentGroupLabel,
   init_remote_agent,
@@ -76013,6 +77238,8 @@ export {
   parseAcpModelSelection,
   isAcpModel,
   init_acp,
+  parsePluginModelSelection,
+  init_plugin_model,
   MATCH_PROMPT_MODEL_SELECTOR,
   BEST_INTELLECT_MODEL_SELECTOR,
   BEST_LOCAL_MODEL_SELECTOR,
@@ -76038,6 +77265,10 @@ export {
   mountModelPicker,
   mountModelSelectPicker,
   init_model_picker,
+  threadNoticeText,
+  init_copse_machines,
+  machineTitle,
+  init_copse_machines_section,
   formatUsd,
   formatTokenCount,
   init_format_usage_summary,
@@ -76302,6 +77533,7 @@ export {
   init_thread_hydration,
   takeSendNowAbort,
   init_send_now_aborts,
+  queuedSteeringIsBusy,
   isHeldMessage,
   startHumanTurnTree,
   foldBackContinuationUsed,
@@ -76316,6 +77548,8 @@ export {
   updateQueuedMessageText,
   deleteQueuedMessage,
   sendQueuedMessageNow,
+  canSteerQueuedMessage,
+  steerQueuedMessage,
   enqueueHookMessage,
   releaseHeldMessage,
   init_message_queue,
@@ -76351,6 +77585,7 @@ export {
   isProjectSwitchInFlight,
   preloadSidebarThreads,
   attachProjectThreadCache,
+  reloadThreadFromDisk,
   refreshProjectThreadWorktrees,
   removeProject,
   openNewProjectThread,
