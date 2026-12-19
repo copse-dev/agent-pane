@@ -32,8 +32,8 @@ export function scalewayStartPrompt(
     title: `Start a ${quote.commercialType} in ${quote.zone}?`,
     detail: [
       `It is billed to Scaleway project ${quote.projectId} ${priceText(quote.hourlyPrice)} for the server, plus its IP and ${String(SCALEWAY_VOLUME_GB)} GB volume.`,
-      'Copse deletes it when you tear it down, or once it is 24 hours old, but only while Copse is open. Idle for 4 hours, it halts itself, and Copse, while open, then powers it off; its IP and volume bill until it is deleted.',
-      "While Copse is closed nothing stops the billing: the machine's row names the server to delete in Scaleway's console.",
+      'The machine halts after 4 idle hours or at 24 hours. Copse attempts to stop compute charges and clean up an expired machine only while Copse is open.',
+      'If Copse cannot bring back all thread work, it keeps the machine. The disk and IP can still incur charges even after the server powers off. Check the machine in Settings before tearing it down.',
     ].join('\n\n'),
     approveLabel: 'Start',
   }

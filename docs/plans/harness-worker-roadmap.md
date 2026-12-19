@@ -785,8 +785,8 @@ starting it, fencing its network, limiting what it costs, and tearing it down.
    create answer was lost is still found. Deleting powers the VM off, deletes it, then its
    volumes, IP and security group. The sweep runs at launch, every 15 minutes and when
    Settings looks (not awaited there): it tears down Scaleway machines past their end time
-   (step 3 leaves an ended Docker machine for the user to tear down, since its work stays on it
-   and it costs nothing; a Scaleway one bills until deleted, so this differs on purpose), powers off
+   only after their threads are safely back (see R10). Step 3 leaves an ended Docker machine
+   for the user to tear down, since its work stays on it and it costs nothing. The sweep also powers off
    a VM that halted itself (a guest halt is billed standby, "stopped in place"), deletes
    tagged servers past their end time, and deletes tagged volumes and IPs no record names
    whose server is gone. The quit notice and the row say a Scaleway machine bills while Copse
@@ -1078,9 +1078,12 @@ Rules every step keeps:
      with what it did since its last copy back (`threadsLeftOnMachines`), so a later move
      of the thread to that same machine is refused, saying to move it to another machine;
      moving it there would replace that copy. The record goes when the machine goes away.
-   - **A machine going away.** Tear down, and with it the sweep of a machine past its end
-     time, brings the machine's threads back first and lets go of any that cannot come back;
-     so does the sweep's delete of an unrecorded Scaleway server past its end time. "Let go"
+   - **A machine going away.** Explicit Tear down brings the machine's threads back first
+     and can let go of the rest after confirmation. Automatic expiry never lets go. It
+     tries hand-back again after a late reopen and retains the Scaleway server and its
+     resources if work was not recovered. This also applies to servers and disks found
+     only by their tags. An already halted server can be powered off without
+     deleting its disks; retained storage and IPs may still incur charges. "Let go"
      (`copse-machines:let-thread-go`, asked natively) forgets a placement without reaching
      the machine, keeping this computer's copy up to its last copy back. Deleting a thread
      forgets its placement. Each thread is told what became of it: the notice is kept in
@@ -1094,8 +1097,8 @@ Rules every step keeps:
      back before then, once for each machine and end time however many sweeps try again;
      the same words not yet shown for a thread are not kept or told twice. Differs from the plan: the watchdog itself brings nothing back, and
      nothing is brought back while Copse is closed. A Docker machine past its end time
-     keeps the thread placed, offering only let-go; an expired Scaleway machine is torn
-     down by the sweep, which lets the thread go and says so. With the Experimental switch
+     keeps the thread placed, offering only let-go; an expired Scaleway machine with
+     unrecovered work keeps that work and its placement. With the Experimental switch
      off, the sweep still runs over the records while any thread is placed, so a thread on
      a Docker machine comes back before its end time too.
    - **IPC.** In `createCopseMachinesHandlers`: `copse-machines:move-thread` (behind the

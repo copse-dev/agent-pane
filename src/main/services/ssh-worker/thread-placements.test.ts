@@ -10,11 +10,13 @@ import {
   bringPlacedThreadsBackBeforeEnd,
   onThreadHandOffNotice,
   recordThreadHandOffNotice,
+  recoverExpiredPlacedThreads,
   releasePlacedThreads,
   setPlacedThreadsRelease,
   sshTurnPlaceOf,
   takeThreadHandOffNotices,
   THREAD_HAND_OFF_NOTICES_KEY,
+  THREAD_LEFT_ON_KEY,
   THREAD_PLACEMENTS_KEY,
   threadPlacedElsewhere,
   threadPlacementOf,
@@ -222,6 +224,37 @@ describe('threads of a machine that goes away or nears its end', () => {
     }
     rmSync(dir, { recursive: true, force: true })
     storageSet(THREAD_PLACEMENTS_KEY, [])
+  })
+
+  it('does not let automatic deletion discard work previously left on the machine', async () => {
+    const hostId = 'copse-machine-abcd1234'
+    storageSet(THREAD_PLACEMENTS_KEY, [])
+    storageSet(THREAD_LEFT_ON_KEY, [{ projectId: 'local', threadId: 't1', hostId }])
+    try {
+      assert.equal(await recoverExpiredPlacedThreads(hostId), false)
+      assert.equal(await recoverExpiredPlacedThreads('copse-machine-wxyz1234'), true)
+    } finally {
+      storageSet(THREAD_LEFT_ON_KEY, [])
+    }
+  })
+
+  it('keeps an expired machine if hand-back is unavailable or a placement remains', async () => {
+    const hostId = 'copse-machine-abcd1234'
+    const placement = placed('t1')
+    storageSet(THREAD_PLACEMENTS_KEY, [placement])
+    try {
+      setPlacedThreadsRelease(null)
+      assert.equal(await recoverExpiredPlacedThreads(hostId), false)
+      setPlacedThreadsRelease(() =>
+        Promise.resolve([
+          { projectId: 'local', threadId: 't1', hostId, result: { ok: true }, letGo: false },
+        ]),
+      )
+      assert.equal(await recoverExpiredPlacedThreads(hostId), false)
+    } finally {
+      setPlacedThreadsRelease(null)
+      storageSet(THREAD_PLACEMENTS_KEY, [])
+    }
   })
 
   it('brings threads back before the end time without letting go, and says so either way', async () => {
