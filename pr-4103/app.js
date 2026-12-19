@@ -6,6 +6,7 @@ import {
   AUTOMATIONS_PLUGIN_ID,
   CHARS_PER_TOKEN,
   DEFAULT_ADVISOR_MODEL_ID,
+  KEEP_FOR_PROJECT_READ_FOOTER,
   PRODUCT_ANNOUNCEMENTS,
   ThreadPrRelationshipIndex,
   backlinksFor,
@@ -21,21 +22,26 @@ import {
   init_model_parameters,
   init_product_announcement_dialog,
   init_product_announcements,
+  init_sandbox_read_access,
   init_settings_dialog,
+  init_sleep,
   init_storage_cleanup,
   init_thread_links2 as init_thread_links,
-  init_thread_pr_relations,
+  init_thread_pr_relations2 as init_thread_pr_relations,
   init_token_estimate,
   init_tool_interruption,
   init_working_brief,
   init_zod,
   isReasoningLevel,
+  keepForProjectReadLabel,
   mountProductAnnouncements,
   openSettingsDialog,
+  sleep,
   useAnnouncementCatalog,
   workingBriefFromUserContent
-} from "./chunks/chunk-ZJWNRJTS.js";
-import "./chunks/chunk-D55J6ZRP.js";
+} from "./chunks/chunk-2RFZLFJD.js";
+import "./chunks/chunk-D6VXI7H3.js";
+import "./chunks/chunk-EPQ747CR.js";
 import {
   init_icons,
   init_unknown_value,
@@ -44,7 +50,9 @@ import {
   maximizeIcon,
   minimizeIcon,
   stringRecordOrEmpty
-} from "./chunks/chunk-6YY6Y3HG.js";
+} from "./chunks/chunk-GAQ32PYI.js";
+import "./chunks/chunk-WL34AAUC.js";
+import "./chunks/chunk-QFUPXTRM.js";
 import "./chunks/chunk-EMIRHVRH.js";
 import {
   __commonJS,
@@ -113,6 +121,7 @@ function parseAgentRunPayload(rawPrompt) {
         ...typeof parsed["workingBrief"] === "string" ? { workingBrief: parsed["workingBrief"] } : {},
         ...typeof parsed["model"] === "string" && parsed["model"] ? { model: parsed["model"] } : {},
         ...isReasoningLevel(parsed["reasoning"]) ? { reasoning: parsed["reasoning"] } : {},
+        ...typeof parsed["profileId"] === "string" && parsed["profileId"] ? { profileId: parsed["profileId"] } : {},
         ...typeof parsed["turnTreeId"] === "string" && parsed["turnTreeId"] ? { turnTreeId: parsed["turnTreeId"] } : {},
         ...typeof parsed["continuationBudgetUsed"] === "number" && Number.isFinite(parsed["continuationBudgetUsed"]) ? { continuationBudgetUsed: parsed["continuationBudgetUsed"] } : {},
         ...reviewContext !== void 0 ? { reviewContext } : {}
@@ -164,9 +173,6 @@ var init_parse_agent_run_payload = __esm({
 });
 
 // src/renderer/demo/trace-player.ts
-function defaultSleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 function sliceForStreaming(text, sliceChars) {
   if (text === "") return [];
   const slices = [];
@@ -189,7 +195,7 @@ async function playTrace(trace, emit, options = {}) {
     stepPauseMs = DEFAULT_STEP_PAUSE_MS,
     instant = false,
     signal,
-    sleep: sleep2 = defaultSleep
+    sleep: sleep2 = sleep
   } = options;
   const pause = async (ms) => {
     if (instant || ms <= 0) return;
@@ -204,7 +210,7 @@ async function playTrace(trace, emit, options = {}) {
     if (chunk.type === "text" || chunk.type === "reasoning") {
       for (const slice of sliceForStreaming(chunk.text, sliceChars)) {
         if (aborted()) return;
-        emit({ type: chunk.type, text: slice });
+        emit({ ...chunk, text: slice });
         await pause(slice.length / charsPerSecond * 1e3);
       }
       continue;
@@ -215,6 +221,7 @@ async function playTrace(trace, emit, options = {}) {
 var DEFAULT_CHARS_PER_SECOND, DEFAULT_SLICE_CHARS, DEFAULT_STEP_PAUSE_MS;
 var init_trace_player = __esm({
   "src/renderer/demo/trace-player.ts"() {
+    init_sleep();
     DEFAULT_CHARS_PER_SECOND = 240;
     DEFAULT_SLICE_CHARS = 12;
     DEFAULT_STEP_PAUSE_MS = 260;
@@ -1807,7 +1814,30 @@ var init_demo_bridged_tools = __esm({
 });
 
 // src/shared/approval-copy.ts
+function projectPortBindingApproval(workspaceRoot, command) {
+  return {
+    title: "Allow this project to bind a local port?",
+    body: command || "(no command given)",
+    bodyAdvice: `The agent wants to start a long-running background task that binds a loopback port and stays alive across turns:
+
+Project: ${workspaceRoot}`,
+    bodyFooter: "One-time approval covers this start. Remembered permission lets future tasks and chats in this project, including its worktrees, bind on localhost until revoked. Other shell permissions still apply. Revoke it in Context \u2192 Permissions \u2192 Project \u2192 Local port binding. Stop running tasks separately.",
+    allowRemember: true,
+    rememberLabel: `Always allow local port binding in this project: ${workspaceRoot}`,
+    approveLabel: "Allow for this project",
+    approveOnceLabel: "Allow once"
+  };
+}
 function threadAccessApproval(access) {
+  if (access === "orchestrate")
+    return {
+      title: "Allow subthread orchestration?",
+      body: "",
+      bodyAdvice: "Allow this thread to start subthreads in isolated checkouts, read their conversations, and send them further instructions. This allows additional model usage. Only subthreads created by this thread are included; their normal permissions and limits still apply.",
+      bodyFooter: "Applies only to this thread until revoked in the thread\u2019s Context panel \u2192 Permissions.",
+      approveLabel: "Allow orchestration",
+      allowRemember: false
+    };
   return {
     title: access === "read" ? "Read your other threads?" : "Send prompts to your other threads?",
     body: "",
@@ -2135,6 +2165,7 @@ var init_demo_scenarios = __esm({
     init_demo_concise_states();
     init_demo_bridged_tools();
     init_approval_copy();
+    init_sandbox_read_access();
     FIXED_TIME = Date.UTC(2026, 6, 17, 9, 0, 0);
     SIDE_CHATS_MAIN_ID = "7b3e9a10-5c2d-4f6e-8a41-0d9c2b7e5f13";
     SIDE_CHATS_OTHER_ID = "3c1f0a52-8b3e-4d7a-9f10-2a6b7c8d9e01";
@@ -2799,6 +2830,100 @@ var init_demo_scenarios = __esm({
             cleanupError: null,
             secretCanary: { present: false, detail: "canary absent from every surface" }
           },
+          error: null,
+          continuedFrom: null
+        }
+      },
+      {
+        id: "container-run-live",
+        label: "Watching a container run as it goes",
+        project: project("demo-container-project"),
+        settings: {
+          onboardingCompleted: true,
+          theme: "dark",
+          uiTintStrength: "off",
+          model: "claude-sonnet-4-6",
+          containerRunsEnabled: true
+        },
+        threads: [
+          {
+            id: "demo-container-thread",
+            title: "Clear the lint backlog",
+            status: "idle",
+            gitBranch: "demo/lint-backlog",
+            messages: [
+              {
+                id: "demo-container-user",
+                role: "user",
+                content: "Clear the lint backlog and open a PR.",
+                toolCalls: [],
+                createdAt: FIXED_TIME
+              }
+            ],
+            usage: { inputTokens: 120400, outputTokens: 9800 },
+            createdAt: FIXED_TIME,
+            updatedAt: FIXED_TIME
+          }
+        ],
+        // A run still going: the card shows what the turn has come to so far
+        // (R5 step 2), not the log, with the call it is in the middle of running.
+        containerRun: {
+          threadId: "demo-container-thread",
+          runtimeId: "run-demo-live",
+          phase: "running",
+          startedAt: FIXED_TIME,
+          finishedAt: null,
+          prompt: "Clear the lint suppression backlog in the renderer views",
+          model: "claude-sonnet-4-6",
+          egressAllowlist: ["inference.copse.internal:443"],
+          credential: "host",
+          warnings: [],
+          checkout: null,
+          log: [
+            "[thread-container] starting copse-run-demo-live from copse-worker:local",
+            "[guest] [worker] egress proxy on 127.0.0.1:3128, token-gated"
+          ],
+          transcript: [
+            {
+              id: "guest-1",
+              role: "assistant",
+              reasoning: "The report lists suppressions by rule; start with the ones that no longer fire.",
+              content: "Reading the lint report to see which suppressions are still needed.",
+              toolCalls: [
+                {
+                  id: "guest-t1",
+                  name: "run_shell",
+                  args: { command: "pnpm run lint -- --format json" },
+                  status: "done",
+                  result: "14 suppressions, 11 of them for rules that no longer fire"
+                }
+              ],
+              createdAt: FIXED_TIME + 6e4
+            },
+            {
+              id: "follow-up-1",
+              role: "user",
+              content: "Leave the suppressions in the test helpers alone.",
+              toolCalls: [],
+              createdAt: FIXED_TIME + 3 * 6e4
+            },
+            {
+              id: "guest-2",
+              role: "assistant",
+              content: "Removing the eleven stale suppressions, then running the lint again.",
+              toolCalls: [
+                {
+                  id: "guest-t2",
+                  name: "run_shell",
+                  args: { command: "pnpm run lint" },
+                  status: "running",
+                  result: null
+                }
+              ],
+              createdAt: FIXED_TIME + 4 * 6e4
+            }
+          ],
+          record: null,
           error: null,
           continuedFrom: null
         }
@@ -5150,6 +5275,7 @@ var init_demo_scenarios = __esm({
           rightPanelMode: "context",
           threadReadAccess: [SIDE_CHATS_MAIN_ID],
           threadSendAccess: [SIDE_CHATS_MAIN_ID],
+          threadSubthreadAccess: [SIDE_CHATS_MAIN_ID],
           webAllowedOrigins: ["https://example.org:443"],
           toolPermissionOverrides: { "copse:run_shell": "ask" },
           layout: {
@@ -5557,7 +5683,7 @@ var init_demo_scenarios = __esm({
       ...SITE_TOUR_SCENARIOS,
       // Concise thread view in each state a thread can be in (see demo-concise-states.ts).
       ...CONCISE_STATE_SCENARIOS,
-      ...["read", "send"].map(
+      ...["read", "send", "orchestrate"].map(
         (access) => approvalRiskScenario(`approval-thread-${access}`, {
           id: `thread-${access}`,
           type: "mcp",
@@ -5571,6 +5697,57 @@ var init_demo_scenarios = __esm({
           ...gitPushApproval("copse/friendly-action-names-213c32", sha)
         })
       ),
+      {
+        ...approvalRiskScenario("approval-project-preview", {
+          id: "preview-port",
+          type: "shell",
+          ...projectPortBindingApproval("/home/mira/harbor-board", "npm run dev")
+        }),
+        project: project(
+          "demo-approval-project-preview-project",
+          "Harbor Board",
+          "/home/mira/harbor-board"
+        )
+      },
+      // The read-outside prompt for a sibling checkout: the chat grant is the
+      // primary action, keeping the folder for the project an unticked box.
+      approvalRiskScenario("approval-read-outside-folder", {
+        id: "read-outside-folder",
+        title: "Allow read access outside of the project?",
+        body: "rg --files ~/code/harbor-api",
+        bodyAdvice: "The agent requests read access to this path for this thread:\n\u2022 ~/code/harbor-api\n\n\u26A0\uFE0F A listed directory can contain sensitive files. Approving it also covers files nested inside it.",
+        bodyFooter: KEEP_FOR_PROJECT_READ_FOOTER,
+        type: "shell",
+        collapseDetails: true,
+        approveLabel: "Allow reads for this chat",
+        approveOnceLabel: "Approve this command",
+        allowTurnTreeLease: true,
+        turnTreeLeaseLabel: keepForProjectReadLabel(1),
+        turnTreeLeaseDefault: false,
+        turnTreeLeaseSubject: "project-read:/home/mira/code/harbor-api"
+      }),
+      approvalRiskScenario("approval-port-binding", {
+        id: "port-binding-pending",
+        threadId: "demo-approval-port-binding-thread",
+        title: "Allow this project to bind a local port?",
+        body: "npm run dev",
+        bodyAdvice: "The agent wants to start a long-running background task that binds a loopback port and stays alive across turns:\n\nProject: /workspace/copse",
+        type: "shell",
+        allowRemember: true,
+        rememberLabel: "Always allow local port binding in this project"
+      }),
+      approvalRiskScenario("approval-automation-preparation", {
+        id: "automation-preparation",
+        title: "Prepare this worktree?",
+        type: "shell",
+        body: "Install dependencies:\n'corepack' 'pnpm@10.34.5' 'install' '--frozen-lockfile' '--ignore-scripts' '--prod=false'\nProject setup:\n'node' 'scripts/prepare-native-artifacts.mts'",
+        bodyAdvice: "Install locked dependencies with lifecycle scripts disabled. Project setup executes repository code.",
+        bodyFooter: "Network: allowed during preparation; checks stay offline. Writes are limited to this project and Copse-managed caches.\nRemembering permits this exact preparation plan and network scope in future runs of this automation. Changed inputs require approval again.",
+        allowRemember: true,
+        rememberLabel: "Remember for this automation (\u201CMorning caretaker\u201D)",
+        rememberDefault: true,
+        rememberSubject: "project/schedule/preparation-plan"
+      }),
       approvalRiskScenario("approval-web-url", {
         id: "web-url",
         title: "Allow web origin?",
@@ -5798,6 +5975,13 @@ function createDemoApi(scenario2, options = {}) {
     typeof scenarioModel === "string" ? scenarioModel : void 0
   );
   const api = {
+    remote: {
+      publish: async () => {
+      },
+      watched: () => Promise.resolve([]),
+      onWatchedChanged: () => () => {
+      }
+    },
     clientActions: {
       claim: () => Promise.resolve(false),
       publish: async () => {
@@ -5808,11 +5992,22 @@ function createDemoApi(scenario2, options = {}) {
       }
     },
     threadPrompts: {
+      // Demo scenarios never dispatch native delegated work.
+      activateGrant: () => resolved("rejected"),
+      canDispatch: () => resolved(false),
+      canSubmit: () => resolved(true),
       onPrompt: () => () => {
       },
       reply: async () => {
       },
-      revokeAccess: async () => {
+      revokeAccess: (threadId, access) => {
+        const key = access === "read" ? "threadReadAccess" : access === "send" ? "threadSendAccess" : "threadSubthreadAccess";
+        const grants = settings.get(key);
+        settings.set(
+          key,
+          Array.isArray(grants) ? grants.filter((id) => id !== threadId) : []
+        );
+        return resolvedVoid();
       }
     },
     mobile: {
@@ -5856,6 +6051,9 @@ function createDemoApi(scenario2, options = {}) {
       registerName: () => resolvedVoid(),
       removeName: () => resolvedVoid(),
       recheckNameDns: () => resolvedVoid(),
+      setRelayEnabled: () => resolvedVoid(),
+      createShellPairing: () => resolvedVoid(),
+      clearShellPairing: () => resolvedVoid(),
       onChat: () => () => {
       },
       reply: async () => {
@@ -5882,6 +6080,8 @@ function createDemoApi(scenario2, options = {}) {
       },
       isTrusted: () => resolved(true),
       setTrusted: emptyArray,
+      trustFromApproval: () => resolved(true),
+      trustOfferDetails: () => resolved(null),
       unsandboxedProjectHooks: emptyArray,
       // The demo bundle is browser-targeted (no `node:path`), and demo paths are
       // display-only POSIX strings, so join by hand rather than importing path.
@@ -5913,6 +6113,7 @@ function createDemoApi(scenario2, options = {}) {
           portBindingAllowed: false
         }
       ),
+      revokeProjectPortBinding: () => resolved(void 0),
       enableGuardedYolo: (threadId) => updateGuardedYolo(threadId, "armed"),
       disableGuardedYolo: (threadId) => updateGuardedYolo(threadId, "off"),
       onGuardedYoloChanged: (listener) => {
@@ -5945,6 +6146,8 @@ function createDemoApi(scenario2, options = {}) {
         continuedFrom: request.continueFrom ?? null
       }),
       stopRun: () => resolved(null),
+      attendRun: () => resolved(null),
+      followUpRun: () => resolved(true),
       adoptRun: () => resolved({
         applied: [
           "a1b2c3d fix(lint): remove unused imports across src/main",
@@ -6035,12 +6238,12 @@ function createDemoApi(scenario2, options = {}) {
         replay?.abort();
         return resolvedVoid();
       },
+      steer: () => resolved({ state: "held" }),
       // A fixture thread seeded as running IS the live run in the demo world.
       // Answering [] here would have resumePendingQueues flip it to idle as a
       // crash leftover the moment the project loads (#1406's reconciliation).
       runningThreadIds: () => resolved(threads.filter((t) => t.status === "running").map((t) => t.id)),
       retryReview: resolvedVoid,
-      clearHistory: resolvedVoid,
       refreshModelContext: resolvedVoid,
       suggestTitle: () => resolved(null),
       suggestTerminalTitle: () => resolved(null),
@@ -6115,12 +6318,13 @@ function createDemoApi(scenario2, options = {}) {
       },
       onConflict: subscribe
     },
-    approval: { respond: resolvedVoid },
+    approval: { respond: resolvedVoid, openProtected: () => Promise.resolve(void 0) },
     review: { run: resolvedVoid, dismissFinding: resolvedVoid, restoreFinding: resolvedVoid },
     ask: { respond: resolvedVoid },
     alerts: { threadFinished: resolvedVoid, onOpenThread: subscribe },
     deepLinks: { ready: resolvedVoid, onOpenThread: subscribe },
     sshPrompt: {
+      onDismissed: subscribe,
       respond: resolvedVoid,
       onRequest: subscribe
     },
@@ -6151,6 +6355,11 @@ function createDemoApi(scenario2, options = {}) {
       getStates: emptyArray,
       listCredentialHostIds: emptyArray,
       forgetCredentials: resolvedVoid,
+      listHostKeyProviders: emptyArray,
+      setHostKey: () => resolved(false),
+      hostUsesOwnKeys: () => resolved(false),
+      setHostUsesOwnKeys: () => resolved("missing"),
+      forgetHostKeys: resolvedVoid,
       connect: emptyArray,
       disconnect: emptyArray,
       reconnect: emptyArray,
@@ -6258,6 +6467,14 @@ function createDemoApi(scenario2, options = {}) {
         thread.updatedAt = Date.now();
         return resolved(true);
       },
+      actionState: () => resolved({
+        entries: [],
+        assessed: 0,
+        total: 0,
+        pending: 0,
+        assessing: false,
+        budgetLimited: false
+      }),
       onAutoArchived: () => () => {
       },
       storageSize: () => resolved({ bytes: 24576, truncated: false }),
@@ -6288,6 +6505,8 @@ function createDemoApi(scenario2, options = {}) {
         incomplete: false
       }),
       cancelRequestSearch: () => resolvedVoid(),
+      // Demo transcripts carry their images inline; there is no thread store.
+      storedToolImage: () => Promise.resolve(null),
       loadMessages: (_projectId, threadId) => scenario2.holdThreadHydration === true ? new Promise(() => void 0) : scenario2.failThreadHydration === true ? Promise.reject(new Error("demo: transcript read failed")) : resolved(structuredClone(threads.find((t) => t.id === threadId)?.messages ?? [])),
       // Demo threads link no PRs, so a backfill answers each one with an empty ref set —
       // the settled "no PR" the sidebar waits for before it draws a row's changes glyph.
@@ -6316,6 +6535,16 @@ function createDemoApi(scenario2, options = {}) {
         const thread = threads.find((candidate) => candidate.id === threadId);
         if (thread && !thread.messages.some((candidate) => candidate.id === message.id)) {
           thread.messages.push(message);
+        }
+        return resolvedVoid();
+      },
+      deleteQueuedMessage: (_projectId, threadId, messageId) => {
+        const thread = threads.find((candidate) => candidate.id === threadId);
+        if (thread) {
+          thread.messages = thread.messages.filter((message) => message.id !== messageId);
+          const pending = thread.pendingMessages?.filter((item) => item.messageId !== messageId);
+          if (pending?.length) thread.pendingMessages = pending;
+          else delete thread.pendingMessages;
         }
         return resolvedVoid();
       },
@@ -6370,7 +6599,9 @@ function createDemoApi(scenario2, options = {}) {
           prRefs: []
         }))
       ),
-      listOrphans: emptyArray
+      listOrphans: emptyArray,
+      listExternalSessions: () => resolved({ sessions: [], sourcesFound: [] }),
+      importExternalSessions: () => resolved({ imported: [], alreadyImported: [], failed: [] })
     },
     openRouter: { models: emptyArray },
     models: {
@@ -6457,6 +6688,25 @@ function createDemoApi(scenario2, options = {}) {
       onUiScaleZoomIn: subscribe,
       onUiScaleZoomOut: subscribe,
       onUiScaleReset: subscribe
+    },
+    copseMachines: {
+      view: () => resolved({ enabled: false, docker: false, machines: [], orphans: [], scaleway: null }),
+      start: () => resolved({ ok: false, error: "Not available in the demo" }),
+      setScaleway: () => resolved({ ok: false, error: "Not available in the demo" }),
+      stop: () => resolved({ ok: false, error: "Not available in the demo" }),
+      resume: () => resolved({ ok: false, error: "Not available in the demo" }),
+      teardown: () => resolved({ ok: false, error: "Not available in the demo" }),
+      forget: () => resolved({ ok: false, error: "Not available in the demo" }),
+      refusals: () => resolved([]),
+      allow: () => resolved({ ok: false, error: "Not available in the demo" }),
+      disallow: () => resolved({ ok: false, error: "Not available in the demo" }),
+      threadPlacements: () => resolved([]),
+      moveThread: () => resolved({ ok: false, error: "Not available in the demo" }),
+      bringThreadBack: () => resolved({ ok: true }),
+      letThreadGo: () => resolved({ ok: true }),
+      takeThreadNotices: () => resolved([]),
+      onThreadsChanged: () => () => {
+      }
     },
     machines: {
       state: () => resolved({
@@ -6548,6 +6798,27 @@ function createDemoApi(scenario2, options = {}) {
         return resolvedVoid();
       },
       setSecurity: resolvedVoid,
+      setSchedulesRunWhileClosed: (on) => {
+        settings.set("schedulesRunWhileClosed", on);
+        return resolved("saved");
+      },
+      setMobileConnectedWhileClosed: (on) => {
+        settings.set("mobileConnectedWhileClosed", on);
+        return resolved("saved");
+      },
+      revokeSandboxReadFolder: (projectRoot, folder) => {
+        const key = "sandboxReadProjectFolders";
+        const current = settings.get(key);
+        if (current && typeof current === "object" && !Array.isArray(current)) {
+          const entries = Object.entries(current).flatMap(([root, folders]) => {
+            if (!Array.isArray(folders)) return [];
+            const kept = root === projectRoot ? folders.filter((path) => path !== folder) : folders;
+            return kept.length > 0 ? [[root, kept]] : [];
+          });
+          settings.set(key, Object.fromEntries(entries));
+        }
+        return resolvedVoid();
+      },
       // The demo stands in for a configured install: the provider behind the
       // scenario's model reads as available, so the footer names the model that
       // answered instead of labelling it "(no key)".
@@ -6593,37 +6864,7 @@ function createDemoApi(scenario2, options = {}) {
         });
       },
       getThreadClassifierUse: () => resolved({ calls: 0, rows: [] }),
-      getPlanUsage: () => resolved({ providers: [], checkedAt: DEMO_TIME }),
-      getPlanWorthIt: () => resolved({
-        worthIt: {
-          verdict: "insufficient_history",
-          reason: "Need a couple of completed weekly windows \u2014 keep Copse signed into Claude and reopen Usage after resets.",
-          apiEquivalentBurnPerWeek: null,
-          planFeePerWeek: null,
-          monthlyFeeUsd: null,
-          feeHint: null,
-          completedWeeklyCount: 0,
-          inferenceFrontierNote: null
-        },
-        windowExhaustion: [],
-        historySampleCount: 0,
-        completedWeeklyCount: 0
-      }),
-      setClaudePlanMonthlyFee: () => resolved({
-        worthIt: {
-          verdict: "insufficient_history",
-          reason: "Need a couple of completed weekly windows \u2014 keep Copse signed into Claude and reopen Usage after resets.",
-          apiEquivalentBurnPerWeek: null,
-          planFeePerWeek: null,
-          monthlyFeeUsd: null,
-          feeHint: null,
-          completedWeeklyCount: 0,
-          inferenceFrontierNote: null
-        },
-        windowExhaustion: [],
-        historySampleCount: 0,
-        completedWeeklyCount: 0
-      })
+      getPlanUsage: () => resolved({ providers: [], checkedAt: DEMO_TIME })
     },
     index: {
       query: (pattern) => resolved(
@@ -6776,6 +7017,7 @@ function createDemoApi(scenario2, options = {}) {
     automations: {
       list: () => resolved(structuredClone(automationSchedules)),
       permissionOptions: () => resolved(showAutomationPermissions ? structuredClone(DEMO_AUTOMATION_PERMISSIONS) : []),
+      reviewPreparation: unsupported,
       upsert: unsupported,
       remove: unsupported,
       runNow: unsupported,
@@ -6885,6 +7127,8 @@ function createDemoApi(scenario2, options = {}) {
         currentBranch = branch;
         return resolvedVoid();
       },
+      setPathStaged: () => resolved({ ok: false, message: "The demo has no git checkout." }),
+      setLinesStaged: () => resolved({ ok: false, message: "The demo has no git checkout." }),
       listBranches: () => resolved([
         { name: currentBranch, lastCommitDate: DEMO_TIME },
         { name: "main", lastCommitDate: DEMO_TIME }
@@ -6919,10 +7163,12 @@ function createDemoApi(scenario2, options = {}) {
       createPrForThread: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
       rerunFailedRuns: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
       approvePr: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
+      replyToReviewThread: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
+      setReviewThreadResolved: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
       markPrReady: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" }),
       enableAutoMerge: () => resolved({ ok: false, message: "Unavailable in demo", backend: "mock" })
     },
-    shell: { openExternal: resolvedVoid, openWorkspaceFileInBrowser: resolvedVoid },
+    shell: { openExternal: resolvedVoid },
     editors: {
       list: () => resolved({ editors: [], lastUsedId: null }),
       open: resolvedVoid
@@ -7283,9 +7529,6 @@ var init_scenarios = __esm({
 });
 
 // src/renderer/demo/autoplay.ts
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 async function waitForElement(root, selector, timeoutMs, signal) {
   const deadline = Date.now() + timeoutMs;
   for (; ; ) {
@@ -7422,6 +7665,7 @@ async function startAutoplay(doc, options) {
 var COMPOSER_SELECTOR, SUBMIT_SELECTOR, RUNNING_CLASS, MOUNT_TIMEOUT_MS, RUN_TIMEOUT_MS, PREVIEW_TIMEOUT_MS, POLL_MS, DEFAULT_CHARS_PER_SECOND2, DEFAULT_START_DELAY_MS, DEFAULT_LOOP_PAUSE_MS;
 var init_autoplay = __esm({
   "src/renderer/demo/autoplay.ts"() {
+    init_sleep();
     COMPOSER_SELECTOR = ".prompt-input";
     SUBMIT_SELECTOR = ".submit-btn";
     RUNNING_CLASS = "with-stop";
@@ -7465,7 +7709,7 @@ var require_main = __commonJS({
     if (scenario2.staticSite) document.documentElement.dataset["demoStaticSite"] = scenario2.staticSite;
     if (autoplay) document.documentElement.dataset["demoAutoplay"] = "on";
     if (embedded) document.documentElement.dataset["demoEmbedded"] = "on";
-    void import("./chunks/main-YQCLLCWS.js").then(async (main) => {
+    void import("./chunks/main-XHMAOVCL.js").then(async (main) => {
       await main.rendererReady;
       if (scenario2.id.startsWith("product-announcements")) {
         await mountProductAnnouncements(
