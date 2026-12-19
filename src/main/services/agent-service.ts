@@ -1,5 +1,7 @@
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
+import { releaseAcpSessionElsewhere } from './acp/acp-session-owner.ts'
 import { shellReplayLeaseStore } from './security/capability-lease.ts'
+import { assertAutomationBudgetModel } from './automations/automation-budget.ts'
 import { agentTurnScheduler, AGENT_TURN_QUEUE_NOTICE } from './agent-turn-scheduler.ts'
 import { OpenAiCancellationError } from './remote/openai-agents-api.ts'
 import { runWithInlineCanvas } from './inline-canvas-context.ts'
@@ -21,6 +23,11 @@ import {
   stripInlineVisualizationReferences,
 } from '@shared/inline-visualization.ts'
 import { runAgentLoop } from '@copse/agent/run-agent-loop.ts'
+import {
+  bindNativeSteering,
+  NativeSteeringSession,
+  prepareNativeSteeringNote,
+} from './native-steering.ts'
 import type { AgentHost } from '@copse/agent/agent-host.ts'
 import {
   AGENT_RUN_HARD_MAX_MS,
@@ -280,7 +287,7 @@ import {
   offerAcpClaudeFallback,
   type CloudAgentBlockReason,
 } from './providers/acp-billing-fallback.ts'
-import { parseAcpModelSelection } from '@shared/acp.ts'
+import { isAcpModel, parseAcpModelSelection } from '@shared/acp.ts'
 import { AcpTurnFailure, runAcpAgentFromSettings } from './acp/acp-agent-service.ts'
 import {
   cancelAgentInitiatedAcpTurn,
@@ -837,11 +844,13 @@ export interface RunAgentOptions {
    * Called with the turn's provider history as it grows, so a host can persist
    * progress a run that never returns would otherwise take with it. Fired once
    * the (redacted) prompt has been prepared and again at each LLM call, always
-   * with turn-local system/developer instructions already stripped — the same
-   * shape `runAgent` returns.
+   * with system messages stripped (developer steering is kept in place) — the
+   * same shape `runAgent` returns.
    * Purely observational: never awaited, and a throwing sink cannot fail a turn.
    */
   onHistoryCheckpoint?: (messages: LLMMessage[]) => void
+  /** Durable human steering checkpoint; errors must stop delivery. */
+  onSteeringCheckpoint?: (messages: LLMMessage[]) => Promise<void>
   /**
    * Summary of the Copse Reviewer runs the user started since the model's last
    * reply (#2519). Leads the outbound prompt — after `beforeSubmitPrompt`, which
@@ -951,7 +960,16 @@ async function runAgentWithInlineCanvas(
     resolveAgentChatModel(previousPromptModel ?? requestedModel),
   )
   admission.signal.throwIfAborted()
+  // An external agent's turn is refused as busy while the turn host's copy
+  // of the thread's agent still works, before anything of it is recorded or
+  // any submit hook runs (`acp-session-owner.ts`).
+  if (isAcpModel(resolved.model)) {
+    const here = await releaseAcpSessionElsewhere(threadId, admission.signal)
+    admission.signal.throwIfAborted()
+    if (!here) throw new AgentTurnBusyError(threadId, 'the background turn host')
+  }
   let model = resolved.model
+  assertAutomationBudgetModel(model)
   recordThreadModel(threadId, model)
   // Persist the resolved model so a turn that fails before any usage (e.g. a
   // provider rejecting the model) still leaves the concrete id in meta.json —
@@ -1321,12 +1339,31 @@ async function runAgentWithInlineCanvas(
   // after the user accepted the offer to switch. Both need the identical run —
   // abort registration, advisor bridge, partial-transcript salvage — so it lives
   // in one closure rather than being duplicated down the remote-agent path.
+  // The thread's agent lives in one process (`acp-session-owner.ts`): while
+  // the turn host's copy still works, the turn is refused as busy before
+  // anything of it is recorded, a switch of the thread's model included.
+  // A Stop while it waits ends the turn as stopped, never as busy, which would
+  // be queued again: null then, the turn's result.
+  const acpAgentHere = async (): Promise<RunAgentResult | null> => {
+    const here = await releaseAcpSessionElsewhere(threadId, admission.signal)
+    if (admission.signal.aborted) {
+      sendChunk({ type: 'done', stopReason: 'cancelled' })
+      return {
+        usage: { inputTokens: 0, outputTokens: 0 },
+        messages: [...priorMessages, { role: 'user', content: outboundPrompt }],
+      }
+    }
+    if (!here) throw new AgentTurnBusyError(threadId, 'the background turn host')
+    return null
+  }
   const runAcpTurn = async (
     acpRunAgentId: string,
     acpRunModel: string | undefined,
     executorModel: string,
   ): Promise<RunAgentResult> => {
     perfMark('ttft:acp-route-start')
+    const stopped = await acpAgentHere()
+    if (stopped !== null) return stopped
     terminalContext = { executor: 'acp', provider: acpRunAgentId, model: executorModel }
     const controller = admission
     abortMap.set(threadId, controller)
@@ -1745,6 +1782,8 @@ async function runAgentWithInlineCanvas(
       ...(resolved.blockedRemoteAgent.model ? { model: resolved.blockedRemoteAgent.model } : {}),
     })
     if (choice) {
+      const stopped = await acpAgentHere()
+      if (stopped !== null) return stopped
       const switched = parseAcpModelSelection(choice.modelValue)
       recordThreadModel(threadId, choice.modelValue)
       setActiveRunModel(choice.modelValue)
@@ -1874,6 +1913,8 @@ async function runAgentWithInlineCanvas(
       return resultWithOutcome(emptyTurn)
     }
 
+    const stopped = await acpAgentHere()
+    if (stopped !== null) return stopped
     const switched = parseAcpModelSelection(choice.modelValue)
     recordThreadModel(threadId, choice.modelValue)
     setActiveRunModel(choice.modelValue)
@@ -1889,11 +1930,13 @@ async function runAgentWithInlineCanvas(
   let outputTokens = 0
 
   /**
-   * The turn's history in the shape the host persists: turn-local operator
-   * steering never outlives the turn that injected it.
+   * The turn's history in the shape the host persists. `system` messages (the
+   * leading prompt and late-system steering) are rebuilt every turn. A trailing
+   * `developer` instruction stays where it was injected so the next turn's
+   * request extends this turn's cached prefix instead of diverging right after
+   * the user message (decision 22).
    */
-  const persistableHistory = (): LLMMessage[] =>
-    trimmed.filter((m) => m.role !== 'system' && m.role !== 'developer')
+  const persistableHistory = (): LLMMessage[] => trimmed.filter((m) => m.role !== 'system')
 
   /**
    * Hand the host the turn's history so far. Observational — a sink that throws
@@ -2096,9 +2139,15 @@ async function runAgentWithInlineCanvas(
       })
     }
 
+    // Earlier GPT turns persist their developer steering. A model that cannot
+    // take that role (the thread switched models) gets the history without it;
+    // the switch has already invalidated the cached prefix.
+    const placement = operatorInstructionPlacement(model)
     const messages: LLMMessage[] = [
       { role: 'system', content: systemPrompt },
-      ...priorMessages,
+      ...(placement === 'trailing-developer'
+        ? priorMessages
+        : priorMessages.filter((m) => m.role !== 'developer')),
       { role: 'user', content: outboundPrompt },
     ]
 
@@ -2146,13 +2195,10 @@ async function runAgentWithInlineCanvas(
     // genuine late-system support gets a trailing system turn, and everything
     // else folds into the leading system prompt. In particular, an OpenAI-
     // compatible LM Studio / MLX transport does not imply developer-role support.
-    // Both operator roles stay turn-local and are stripped from persisted history.
+    // The developer turn is persisted in place so later requests only append;
+    // late-system turns stay turn-local (decision 22).
     const turnStartInjected = mergeBlockingOutcomes(turnStart.outcomes).injectContext
-    appendOperatorInstruction(
-      messages,
-      [turnStartInjected, submitInjectContext],
-      operatorInstructionPlacement(model),
-    )
+    appendOperatorInstruction(messages, [turnStartInjected, submitInjectContext], placement)
 
     // An explicit /name turn runs the named worker and returns its report.
     // Instructions alone did not prevent parents from repeating the task, and
@@ -2290,7 +2336,7 @@ async function runAgentWithInlineCanvas(
       sendChunk({ type: 'done' })
       return resultWithOutcome({
         usage: { inputTokens: 0, outputTokens: 0 },
-        messages: trimmed.filter((m) => m.role !== 'system' && m.role !== 'developer'),
+        messages: persistableHistory(),
       })
     }
 
@@ -2802,82 +2848,133 @@ async function runAgentWithInlineCanvas(
         await runWithAgentRunReadonly(readonlyMode, async () => {
           await runWithAgentRunReadFileLimits(runReadLimits, async () => {
             await runWithAgentRunExploreMode(subagentsEnabled, async () => {
-              await runAgentLoop({
-                provider: parentInstructionDelivery.provider,
-                messages: trimmed,
-                tools: parentLoopTools,
-                usageModel: model,
-                maxLlmCalls: options?.maxLlmCalls ?? DEFAULT_MAX_LLM_CALLS,
-                ...(options?.maxSteps !== undefined ? { maxSteps: options.maxSteps } : {}),
-                ...(options?.adaptiveExtensions !== undefined
-                  ? { adaptiveExtensions: options.adaptiveExtensions }
-                  : {}),
-                reasoningCheckpointPolicy: productReasoningCheckpointPolicy(
-                  options?.reasoningRecoveryMaxTokens,
-                ),
-                reasoningRunawayTextToleranceChars:
-                  PRODUCT_REASONING_CHECKPOINT_TEXT_TOLERANCE_CHARS,
-                runDeadline: runAbort.deadline,
-                onRunDeadlineActivity: runAbort.schedule,
-                coerceTextToolCallArgs: (name, args) => registry.tryCoerceArgs(name, args),
-                getOpenTodos: () => getAgentRunTodos(),
-                continuationBudget,
-                resolvePluginSetting,
-                artifactCheckpointEligible: true,
-                recordHookRun: recordFunctionHookRun,
-                recordAppliedNudge: recordAppliedNudgeRun,
-                onLlmCall: (count) => {
-                  setHookRunStep(count)
-                  // `messages` above is `trimmed`, mutated in place as turns land, so
-                  // this persists everything the previous step produced.
-                  checkpointHistory()
-                  // The previous step's tool results have been streamed; a notice
-                  // here cannot come between a tool call and its result.
-                  flushNestedInstructionNotices()
-                },
-                recordStreamCut: (record) => {
-                  recordStreamCut(record, model)
-                },
-                recordReasoningCheckpoint: (record) => {
-                  recordReasoningCheckpoint(record, model)
-                },
-                executeTool: executeParentTool,
-                signal: controller.signal,
-                maxContextTokens: contextWindow,
-                toolSchemaReserveTokens: toolSchemaReserve,
-                onHistoryTrimmed: () => {
-                  notifyTrimmed(sendTrimNotice)
-                },
-                getLastUsage: () => (hasLastUsage(provider) ? provider.lastUsage : null),
-                onChunk: (chunk) => {
-                  if (chunk.type === 'done') {
-                    // Suppress the loop's terminal `done` (E3): the run emits one
-                    // terminal `done` after post-turn work. Keep its stop reason.
-                    loopStopReason = chunk.stopReason
-                    return
-                  }
-                  sendLoopChunk(chunk)
-                  if (chunk.type === 'context_compacted' && runContext) {
-                    // The boundary is canonical; the opaque item stays in the
-                    // provider-history projection. Best effort like the other
-                    // observational spine lines: a failed append must not fail the turn.
-                    void appendContextCompaction(runContext.projectId, threadId, {
-                      v: SPINE_SCHEMA_VERSION,
-                      type: 'context_compaction',
-                      id: randomUUID(),
-                      recordedAt: Date.now(),
-                      provider: chunk.provider,
-                      model: chunk.model,
-                      projectionVersion: 1,
-                      itemId: chunk.itemId,
-                    }).catch(() => undefined)
-                  }
-                  if (chunk.type === 'usage') {
-                    inputTokens += chunk.inputTokens
-                    outputTokens += chunk.outputTokens
-                  }
-                },
-              })
+              const commitSteering = options?.onSteeringCheckpoint
+              const steering =
+                runContext && explicitTurnTreeId && commitSteering
+                  ? new NativeSteeringSession(
+                      runContext.projectId,
+                      threadId,
+                      turnTreeId,
+                      model,
+                      controller.signal,
+                    )
+                  : null
+              const unbindSteering = steering ? bindNativeSteering(steering) : null
+              if (steering) sendChunk({ type: 'steering_ready', runId: steering.runId })
+              try {
+                await runAgentLoop({
+                  provider: parentInstructionDelivery.provider,
+                  messages: trimmed,
+                  ...(steering && commitSteering
+                    ? {
+                        beforeStep: (): Promise<void> =>
+                          steering.drain(
+                            trimmed,
+                            () => commitSteering(persistableHistory()),
+                            (item, text): void => {
+                              sendChunk({
+                                type: 'steering_applied',
+                                messageId: item.messageId,
+                                text,
+                                promptRepresentation: 'canonical-provider',
+                              })
+                            },
+                            (text) =>
+                              prepareNativeSteeringNote(text, {
+                                submit: (note) => runBeforeSubmitPrompt(threadId, note),
+                                redact: (note) => redactUserContent(threadId, note),
+                                signal: controller.signal,
+                                inject: (context) =>
+                                  appendOperatorInstruction(
+                                    trimmed,
+                                    [context],
+                                    operatorInstructionPlacement(model),
+                                  ),
+                                notice: (notice) => {
+                                  sendChunk({ type: 'text', text: notice })
+                                },
+                              }),
+                          ),
+                      }
+                    : {}),
+                  tools: parentLoopTools,
+                  usageModel: model,
+                  maxLlmCalls: options?.maxLlmCalls ?? DEFAULT_MAX_LLM_CALLS,
+                  ...(options?.maxSteps !== undefined ? { maxSteps: options.maxSteps } : {}),
+                  ...(options?.adaptiveExtensions !== undefined
+                    ? { adaptiveExtensions: options.adaptiveExtensions }
+                    : {}),
+                  reasoningCheckpointPolicy: productReasoningCheckpointPolicy(
+                    options?.reasoningRecoveryMaxTokens,
+                  ),
+                  reasoningRunawayTextToleranceChars:
+                    PRODUCT_REASONING_CHECKPOINT_TEXT_TOLERANCE_CHARS,
+                  runDeadline: runAbort.deadline,
+                  onRunDeadlineActivity: runAbort.schedule,
+                  coerceTextToolCallArgs: (name, args) => registry.tryCoerceArgs(name, args),
+                  getOpenTodos: () => getAgentRunTodos(),
+                  continuationBudget,
+                  resolvePluginSetting,
+                  artifactCheckpointEligible: true,
+                  recordHookRun: recordFunctionHookRun,
+                  recordAppliedNudge: recordAppliedNudgeRun,
+                  onLlmCall: (count) => {
+                    setHookRunStep(count)
+                    // `messages` above is `trimmed`, mutated in place as turns land, so
+                    // this persists everything the previous step produced.
+                    checkpointHistory()
+                    // The previous step's tool results have been streamed; a notice
+                    // here cannot come between a tool call and its result.
+                    flushNestedInstructionNotices()
+                  },
+                  recordStreamCut: (record) => {
+                    recordStreamCut(record, model)
+                  },
+                  recordReasoningCheckpoint: (record) => {
+                    recordReasoningCheckpoint(record, model)
+                  },
+                  executeTool: executeParentTool,
+                  signal: controller.signal,
+                  maxContextTokens: contextWindow,
+                  toolSchemaReserveTokens: toolSchemaReserve,
+                  onHistoryTrimmed: () => {
+                    notifyTrimmed(sendTrimNotice)
+                  },
+                  getLastUsage: () => (hasLastUsage(provider) ? provider.lastUsage : null),
+                  onChunk: (chunk) => {
+                    if (chunk.type === 'done') {
+                      // Suppress the loop's terminal `done` (E3): the run emits one
+                      // terminal `done` after post-turn work. Keep its stop reason.
+                      loopStopReason = chunk.stopReason
+                      return
+                    }
+                    sendLoopChunk(chunk)
+                    if (chunk.type === 'context_compacted' && runContext) {
+                      // The boundary is canonical; the opaque item stays in the
+                      // provider-history projection. Best effort like the other
+                      // observational spine lines: a failed append must not fail the turn.
+                      void appendContextCompaction(runContext.projectId, threadId, {
+                        v: SPINE_SCHEMA_VERSION,
+                        type: 'context_compaction',
+                        id: randomUUID(),
+                        recordedAt: Date.now(),
+                        provider: chunk.provider,
+                        model: chunk.model,
+                        projectionVersion: 1,
+                        itemId: chunk.itemId,
+                      }).catch(() => undefined)
+                    }
+                    if (chunk.type === 'usage') {
+                      inputTokens += chunk.inputTokens
+                      outputTokens += chunk.outputTokens
+                    }
+                  },
+                })
+              } finally {
+                unbindSteering?.()
+                if (steering) sendChunk({ type: 'steering_ready', runId: null })
+                await steering?.close()
+              }
               // A loop that stopped on a tool step (step cap, abort) still owes
               // the notice for what that step activated.
               flushNestedInstructionNotices()
@@ -3282,9 +3379,19 @@ export function mobileRunId(threadId: string): string | null {
   return id
 }
 
+let mobileRunStopper: ((threadId: string) => void) | null = null
+
+/**
+ * How a phone's Stop ends a turn. A turn host sets its own, so the Stop ends
+ * a host turn as the app's Stop does (a staged edit waiting included).
+ */
+export function setMobileRunStopper(next: ((threadId: string) => void) | null): void {
+  mobileRunStopper = next
+}
+
 export function stopMobileRun(threadId: string, runId: string): boolean {
   if (mobileRunId(threadId) !== runId) return false
-  abortAgent(threadId)
+  ;(mobileRunStopper ?? abortAgent)(threadId)
   return true
 }
 

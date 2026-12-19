@@ -3,8 +3,9 @@
 // pointer was on, or that WebDriver had just found, was replaced underneath it.
 import { $, $$, browser, expect } from '@wdio/globals'
 import type { Thread } from '@shared/types'
-import { resetUserData, writeSeedConfig } from './helpers/seed-config.ts'
+import { resetUserData, seedStableWorkspace, writeSeedConfig } from './helpers/seed-config.ts'
 import { waitForAgentIdle } from './helpers.ts'
+import { submitComposer } from './helpers/composer.ts'
 import { expectAssistantReply, prepareMockTurn } from './helpers/mock-scenario.ts'
 import { saveFramedElementScreenshot, withCaptureFrame } from './helpers/screenshot.ts'
 
@@ -19,6 +20,9 @@ function thread(id: string, title: string, at: number): Thread {
     id,
     title,
     status: 'idle',
+    // These seeded prompts contain no PR links. Avoid legacy PR discovery
+    // replacing every row while this test isolates one status transition.
+    prRefs: [],
     messages: [
       {
         id: `${id}-message`,
@@ -42,6 +46,24 @@ async function tagRows(): Promise<void> {
       row.setAttribute(probe, row.querySelector('.chat-title')?.textContent ?? '')
     }
   }, PROBE)
+}
+
+/**
+ * Tag the rows once the sidebar has settled: startup reads (PR refs, change
+ * summaries) may still redraw every row, which is not what this spec checks.
+ */
+async function tagSettledRows(): Promise<void> {
+  await tagRows()
+  let steadyChecks = 0
+  await browser.waitUntil(
+    async () => {
+      if ((await keptRows()).length === 3) return ++steadyChecks >= 3
+      steadyChecks = 0
+      await tagRows()
+      return false
+    },
+    { timeout: 10_000, interval: 150, timeoutMsg: 'the seeded sidebar rows kept redrawing' },
+  )
 }
 
 /** Titles of the rows still carrying the tag, so the nodes that were kept. */
@@ -78,9 +100,10 @@ describe('sidebar rows update in place', () => {
     process.env['OPENAI_API_KEY'] = ''
     resetUserData()
 
+    const root = seedStableWorkspace()
     const now = Date.now()
     writeSeedConfig({
-      projects: [{ id: PROJECT_ID, path: process.cwd(), name: 'workspace' }],
+      projects: [{ id: PROJECT_ID, path: root, name: 'workspace' }],
       activeProjectId: PROJECT_ID,
       expandedProjectId: PROJECT_ID,
       activeThreadId: 'working',
@@ -108,11 +131,12 @@ describe('sidebar rows update in place', () => {
     const turn = await prepareMockTurn('Keep refactoring the loader', [
       { waitFor: 'finish', text: 'The loader now reads settings once.' },
     ])
-    await tagRows()
+    await tagSettledRows()
     await $(`.chat-row*=${HOVERED_TITLE}`).moveTo()
     expect(await hoveredRowTitle()).toBe(HOVERED_TITLE)
 
-    await $('.submit-btn').click()
+    // A human prompt crosses the protected review before it dispatches.
+    await submitComposer()
     await turn.waitForHold('finish')
     await browser.waitUntil(async () => rowIsRunning(WORKING_TITLE), {
       timeout: 10_000,

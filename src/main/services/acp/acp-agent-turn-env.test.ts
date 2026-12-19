@@ -1,5 +1,6 @@
 import { after, afterEach, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { setSshHostWorker } from './acp-host-worker.ts'
 import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
@@ -241,6 +242,21 @@ describe('resolveAcpAgentTurnEnv', { skip: process.platform === 'win32' }, () =>
     })
     assert.equal(env, undefined)
     assert.equal(existsSync(acpAgentConfigDir(PROJECT_ID, 'thread-ssh', 'my-claude')), false)
+  })
+
+  it("never hands an agent in Copse's worker on an SSH host a scoped config dir", async () => {
+    setSshHostWorker('dev box')
+    try {
+      const env = await resolveAcpAgentTurnEnv({
+        agent: claudeAgent(bin),
+        projectId: PROJECT_ID,
+        threadId: 'thread-worker',
+        sshTarget: null,
+      })
+      assert.equal(env, undefined)
+    } finally {
+      setSshHostWorker(null)
+    }
   })
 
   it('asks to forward only the env the user configured to an SSH host', async () => {

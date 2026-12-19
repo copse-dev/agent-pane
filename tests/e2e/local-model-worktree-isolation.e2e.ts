@@ -20,7 +20,7 @@ import {
 import { loadProjectThreads } from '../../src/main/services/thread-store.ts'
 import { getCopseUserDataDir, waitForAgentIdle } from './helpers.ts'
 import { assertNoErrorToasts } from './helpers/assert-no-error-toasts.ts'
-import { setComposerValue } from './helpers/composer.ts'
+import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import { expectAssistantReply } from './helpers/mock-scenario.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { resetUserData, seedEmptyProject, writeSeedConfig } from './helpers/seed-config.ts'
@@ -157,7 +157,7 @@ describe('local provider default worktree isolation', () => {
     assert.equal(initialStatus, '')
 
     await setComposerValue('Create the requested fixture file in this task checkout.')
-    await $('.submit-btn').click()
+    await submitComposer()
     await browser.waitUntil(
       async () => {
         const stop = $('.stop-btn')
@@ -233,6 +233,21 @@ describe('local provider default worktree isolation', () => {
     // The sidebar summary has its own status refresh, independent of the
     // composer's round trip. Capture only once both report this unlanded write.
     await $('.chat-row.selected .chat-changes-status').waitForDisplayed({ timeout: 40_000 })
-    await saveAppScreenshot('local-model-worktree-isolation.png')
+    await saveAppScreenshot('local-model-worktree-isolation.png', undefined, async () => {
+      // The sidebar and composer refresh independently after capture framing.
+      const summary = await browser.execute(
+        async ({ projectId, threadId }) => {
+          const summaries = await window.api.git.threadChangeSummary([{ projectId, threadId }], {
+            fresh: true,
+          })
+          return summaries[0]
+        },
+        { projectId: PROJECT_ID, threadId: THREAD_ID },
+      )
+      assert.deepEqual(summary, { dirty: true }, 'The isolated write must remain unlanded')
+      await expect($('.chat-row.selected .chat-changes-status')).toBeDisplayed()
+      await expect($('.follow-up-bubble-changes .follow-up-stat-add')).toHaveText('+1')
+      await expectAssistantReply(FINAL_RESPONSE)
+    })
   })
 })

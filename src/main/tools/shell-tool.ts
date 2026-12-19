@@ -3,7 +3,8 @@ import {
   type ShellRunResult,
   type ShellYieldOptions,
 } from '../services/exec/foreground-shell-process.ts'
-import { homedir } from 'node:os'
+import type { AutoApprovalTier } from '@shared/auto-approval.ts'
+import { homedir, tmpdir } from 'node:os'
 import { z } from 'zod'
 import { defineTool } from '@shared/types'
 import { currentAgentRoots, getAgentExecutionRoot } from '../services/execution-root.ts'
@@ -15,8 +16,11 @@ import { REQUEST_WRITE_ACCESS_TOOL } from '@shared/tools/readonly-tools.ts'
 import {
   isProjectSandboxEnabled,
   sandboxViolationCountForCommand,
+  sandboxViolationsAreNetworkOnlyForCommand,
 } from '../project-sandbox/index.ts'
 import {
+  guardedYoloContainsFirst,
+  guardedYoloContainsShellCommand,
   shellReadGrantTargets,
   shellRunsOutsideSandbox,
 } from '../services/security/command-routing-config.ts'
@@ -33,6 +37,7 @@ import {
   SANDBOX_DENIAL_RETRY_NOTE,
   sandboxDenialRetryClassification,
   sandboxForwardEscalationMaySkipApproval,
+  sandboxRetryEvidence,
   sandboxRetryMaySkipApproval,
 } from '../services/security/sandbox-denial-signatures.ts'
 import {
@@ -40,13 +45,19 @@ import {
   recordApprovedDeniedOperation,
 } from '../services/security/denied-operations.ts'
 import {
+  consumeScopedNetworkApproval,
   promptExpectedSandboxBlock,
   promptUnsandboxedShell,
+  scopedNetworkRunFor,
 } from '../services/security/permission-gate.ts'
+import type { ScopedNetworkPlan } from '../services/security/network-scoped-shell.ts'
+import { resolveProgramOutsideRoots } from '../services/security/program-resolution.ts'
+import { resolveGitHubApiToken } from '../services/github/backend/github-token.ts'
 import {
   shellExpectedBlockEscalation,
   shellSandboxFailureShouldOfferUnsandboxedRetry,
 } from '../services/security/permission-policy.ts'
+import { reliesOnStandingReadRoots } from '../services/security/shell-scope.ts'
 import { envForRendererChildProcess } from '../services/exec/child-process-env.ts'
 import {
   isSigpipeOnlyFailure,
@@ -177,8 +188,24 @@ interface UnsandboxedRetryResult {
 
 interface UnsandboxedRetryOptions {
   readonly guardedYolo: boolean
+  /**
+   * Guarded YOLO's contain-first setting is on for this thread: a retry outside
+   * the sandbox always asks, whatever the evidence.
+   */
+  readonly containFirst: boolean
+  /**
+   * Contain-first moved this command, which would otherwise have run outside,
+   * into the sandbox. Any block the sandbox reports is then a real one worth
+   * asking about, whatever the static verdict says about the command.
+   */
+  readonly containedByContainFirst: boolean
   readonly unattendedContainer: boolean
-  readonly readGrantApplied: boolean
+  /**
+   * The run was contained only because its outside paths sit under standing
+   * read roots (`reliesOnStandingReadRoots`). Its retry is never answered
+   * without the user, Guarded YOLO's runner-evidence path included.
+   */
+  readonly standingReadRootRun: boolean
   readonly outsideRootPath: string | null
   /** Whether the failed attempt itself was already run outside the project sandbox. */
   readonly ranOutsideSandbox: boolean
@@ -211,7 +238,10 @@ async function maybeRetryUnsandboxed(
 ): Promise<UnsandboxedRetryResult | 'declined' | null> {
   const { rawCommand, executedCommand } = commandText
   if (!isProjectSandboxEnabled()) return null
-  if (!shellSandboxFailureShouldOfferUnsandboxedRetry(rawCommand, cwd, options.ranOutsideSandbox)) {
+  if (
+    !options.containedByContainFirst &&
+    !shellSandboxFailureShouldOfferUnsandboxedRetry(rawCommand, cwd, options.ranOutsideSandbox)
+  ) {
     if (options.outsideRootPath !== null && !options.ranOutsideSandbox) {
       recordRetryWithheld(RETRY_WITHHELD_REASONS.notEligible)
     }
@@ -245,12 +275,40 @@ async function maybeRetryUnsandboxed(
     }
     return null
   }
-  const evidence = runnerDetection.likely ? 'runner' : 'signature'
+  const evidence = sandboxRetryEvidence({
+    likely: runnerDetection.likely,
+    spawnFailed: result.spawnFailed ?? false,
+  })
+  const READ_TIER: AutoApprovalTier = 'read'
+  // Command-shape auto-approval judges what the command looks like, not what
+  // the sandbox refused it. A network denial of a read-tier shape (`git fetch
+  // origin`) is the reach that shape is rated for, so only the read tier may
+  // answer it: a local-write shape (`git commit`) runs repository hooks the
+  // sandbox was containing. A refused write always asks, at any tier: outside
+  // the sandbox nothing would contain it.
+  const networkOnlyViolation =
+    evidence === 'violation' &&
+    (result.sandboxViolationsNetworkOnly ??
+      sandboxViolationsAreNetworkOnlyForCommand(executedCommand))
   const approved =
-    sandboxRetryMaySkipApproval(evidence, options.guardedYolo, options.unattendedContainer) ||
+    (!options.standingReadRootRun &&
+      sandboxRetryMaySkipApproval(
+        evidence,
+        options.guardedYolo && !options.containFirst,
+        options.unattendedContainer,
+      )) ||
     (await promptUnsandboxedShell(rawCommand, detection.reasons, signal, {
-      readGrantApplied: options.readGrantApplied,
-      requireInteractiveApproval: evidence === 'signature',
+      // Contain-first promises a person answers every escape, and so does a run
+      // contained only by standing read roots: the auto-approval level and a
+      // replay lease do not answer either.
+      requireInteractiveApproval:
+        options.containFirst ||
+        options.standingReadRootRun ||
+        evidence === 'signature' ||
+        (evidence === 'violation' && !networkOnlyViolation),
+      ...(evidence === 'violation' && !options.containFirst && !options.standingReadRootRun
+        ? { autoApproveUpToTier: READ_TIER }
+        : {}),
     }))
   if (signatureMatch) {
     // The output signature is forgeable. It becomes useful cache evidence only
@@ -281,6 +339,22 @@ async function maybeRetryUnsandboxed(
   return { result: retryResult, retryNote: signatureMatch ? SANDBOX_DENIAL_RETRY_NOTE : null }
 }
 
+/**
+ * Whether every program a network plan names resolves to the same file on the
+ * child's PATH as on main's, the PATH the plan was checked against.
+ */
+function scopedProgramsResolveAlike(
+  plan: ScopedNetworkPlan,
+  childPath: string | undefined,
+  cwd: string,
+): boolean {
+  const roots = [cwd, tmpdir(), '/tmp']
+  return plan.programs.every((program) => {
+    const main = resolveProgramOutsideRoots(program, process.env['PATH'] ?? '', roots)
+    return main !== null && main === resolveProgramOutsideRoots(program, childPath ?? '', roots)
+  })
+}
+
 function formatShellSuccess(result: ShellRunResult): string {
   const clean = stripTerminalControlSequences(result.output).trim()
   return clean || '(no output)'
@@ -302,6 +376,7 @@ export const runShellTool = defineTool({
     'Run a shell command for tests, builds, installs, and other tasks not covered by a dedicated tool — not for reading files or searching code (use read_file/search tools or explore). Commands run in the working directory named in your system prompt, which is also the only directory the sandbox lets them reach; do not `cd` to an absolute path you inferred, and prefer paths relative to that directory. In worktree mode it is the checkout for this thread rather than the main clone — the same files by a different path. Prefer dedicated tools over shell for GitHub/CI (`gh_pr_*`, `gh_run_*`, `get_ci_status`, `get_ci_failure_logs`) and for git status/diff/log/show/commit (`git_*`). Never drive `gh` or network `git fetch`/`push`/`pull` through run_shell when those tools exist. Do not use `git reset --hard` or `git clean -fd` for routine branch setup. ' +
     'Output is streamed to the conversation. ' +
     'Commands contained within the sandbox auto-run; network or outside-workspace access (e.g. gh, curl, git push) prompts for approval and runs outside the sandbox when the macOS project sandbox is active. ' +
+    'Exception: `git fetch`/`ls-remote`/`push` to a configured remote, `git clone` from github.com or a configured remote host, and `gh` read commands, when auto-approved, run inside the sandbox with network to their own host only, with no prompt; expects_sandbox_block is not needed for them. `git pull` is not one of them: run `git fetch` and merge locally instead. ' +
     'If a sandbox-contained command fails because the sandbox blocks filesystem/process access (e.g. Playwright), the user may approve running it once outside the sandbox. ' +
     'A sandbox-contained failure recognized as one of a known set of sandbox denials (e.g. gh reading its own config, a package install unable to download from inside the sandbox) may be retried once with elevation, subject to the same approval as expects_sandbox_block; the result is prefixed with a one-line note when that happens, and the denial is remembered for that specific operation for the rest of this thread — a denied `git fetch` never implies `git push` or anything else is blocked too. ' +
     'If you already expect a command to need the network or files outside the workspace (e.g. gh, cloud CLIs), set expects_sandbox_block so the user is asked up front instead of after a failed sandboxed attempt. ' +
@@ -393,6 +468,8 @@ export const runShellTool = defineTool({
     const unattendedContainer = currentRunIsUnattendedContainer(threadId)
     const agentRoots = currentAgentRoots()
     let outsideSandbox = shellRunsOutsideSandbox(command, agentRoots)
+    // Guarded YOLO's opt-in contain-first setting (`guardedYoloContainsFirst`).
+    const containFirst = guardedYoloContainsFirst(threadId)
 
     // Advisory only, and derived from the RAW model-authored command — the same
     // input the routing decision above reads, never the command's own output
@@ -431,6 +508,35 @@ export const runShellTool = defineTool({
       })
     }
 
+    // Per-command network scope (`network-scoped-shell.ts`): a recognised network
+    // shape the gate allowed runs contained in its own sandbox host, reaching only
+    // its own hosts, instead of asking to leave the sandbox. Decided from the RAW
+    // command by the same function the gate used. If the gate approved this
+    // command only because it would be scoped, it must never run outside the
+    // sandbox, even should the plan no longer hold here.
+    const gateApprovedScope = consumeScopedNetworkApproval(command, cwd)
+    let networkPlan =
+      !isRemote &&
+      sandboxEnabled &&
+      !guardedYolo &&
+      !unattendedContainer &&
+      !readonlyCheckout &&
+      readGrantTargets === null &&
+      resolveToolPermission('run_shell')?.policy !== 'ask'
+        ? scopedNetworkRunFor(command, cwd)
+        : null
+    if (networkPlan || gateApprovedScope) outsideSandbox = false
+
+    // Contain-first: an external command the user did not list as trusted
+    // starts inside the sandbox. The permission gate made the same call on the
+    // same RAW command, so its "runs inside" audit and this run agree. Only a
+    // block the sandbox reports below can take it outside, and that asks.
+    const containedByContainFirst =
+      outsideSandbox &&
+      !isRemote &&
+      guardedYoloContainsShellCommand(command, agentRoots, 'run_shell', threadId)
+    if (containedByContainFirst) outsideSandbox = false
+
     // A denial confirmed earlier THIS thread for the same operation (issue #1436
     // point 2) pulls the same escalation forward the agent's own
     // `expects_sandbox_block` hint would — so the second attempt at an
@@ -459,8 +565,14 @@ export const runShellTool = defineTool({
       suppressUnsandboxedRetry = true
     } else if (
       readGrantTargets === null &&
+      networkPlan === null &&
+      !gateApprovedScope &&
       !outsideSandbox &&
-      (expects_sandbox_block === true || cachedAdvice !== null)
+      // Contain-first asks only after a block the sandbox reports, so the
+      // agent's own hint does not pull an escape (or a prompt) forward. A
+      // denial remembered earlier in the thread was already approved by a
+      // person, and still asks again before it is reused.
+      ((expects_sandbox_block === true && !containFirst) || cachedAdvice !== null)
     ) {
       const escalation = shellExpectedBlockEscalation(command, cwd, sandboxEnabled)
       if (escalation.eligible) {
@@ -476,6 +588,8 @@ export const runShellTool = defineTool({
           (await promptExpectedSandboxBlock(command, reasons, signal, {
             source: cachedAdvice === null ? 'agent' : 'prior-denial',
             executionRoot: cwd,
+            // No replay lease answers it either under contain-first.
+            ...(containFirst ? { requireInteractiveApproval: true } : {}),
           }))
         ) {
           outsideSandbox = true
@@ -505,6 +619,24 @@ export const runShellTool = defineTool({
     // can prompt for passphrases / host keys instead of failing in BatchMode.
     const gitSsh = leaseGitSshEnv(envForRendererChildProcess(env))
     const childEnv = worktreePreparationShellEnvironment(cwd, gitSsh.env)
+    // The plan resolved git/gh on main's PATH; the child's PATH must find the same.
+    if (networkPlan && !scopedProgramsResolveAlike(networkPlan, childEnv['PATH'], cwd)) {
+      networkPlan = null
+    }
+    const scopedNetwork = networkPlan
+      ? {
+          domains: networkPlan.domains,
+          git: {
+            githubToken: networkPlan.github ? await resolveGitHubApiToken('github.com') : null,
+            disableGitHooks: networkPlan.disableGitHooks,
+            hooksPath: networkPlan.hooksPath,
+            usesGh: networkPlan.programs.includes('gh'),
+            githubRepos: networkPlan.githubRepos,
+          },
+          freshGhConfig: networkPlan.programs.includes('gh'),
+          trustEvaluation: networkPlan.trustEvaluation,
+        }
+      : undefined
 
     // Bracket the run so any file this agent-triggered command changes (e.g. a
     // formatter rewriting a file Copse just edited) is adopted as Copse-owned —
@@ -551,6 +683,7 @@ export const runShellTool = defineTool({
         onDetach,
         readonlyCheckout,
         revalidateShellYield(yieldOptions, timeout_ms),
+        scopedNetwork,
       )
 
       if (result.backgroundId) return backgroundResult(result.backgroundId)
@@ -581,8 +714,11 @@ export const runShellTool = defineTool({
           childEnv,
           {
             guardedYolo,
+            containFirst,
+            containedByContainFirst,
             unattendedContainer,
-            readGrantApplied: readGrantTargets !== null,
+            standingReadRootRun:
+              !outsideSandbox && reliesOnStandingReadRoots(command, agentRoots.executionRoot),
             outsideRootPath: cdTarget,
             ranOutsideSandbox: outsideSandbox,
             threadId,

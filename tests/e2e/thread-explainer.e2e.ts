@@ -13,6 +13,7 @@ import {
   E2E_SCREENSHOT_DIR,
   savePreparedAppScreenshot,
   waitForSettledLayout,
+  withCaptureFrame,
 } from './helpers/screenshot.ts'
 
 const story = {
@@ -97,6 +98,7 @@ describe('thread explainer', () => {
       theme: 'dark',
       autoPortraitRightPanel: false,
       rightPanelPosition: 'side',
+      windowBounds: { width: 1280, height: 900 },
     })
     await browser.reloadSession()
     await browser.execute(async () => {
@@ -152,58 +154,65 @@ describe('thread explainer', () => {
       'Isometric mailroom',
     )
     assert.equal(await guest('document.getElementById("style").textContent', 1), 'Paper desk')
-    await prepareE2eScreenshot()
-    await browser.execute(() => {
-      const card = document.querySelectorAll('.canvas-inline-artefact')[1]
-      if (!card) throw new Error('Expected the second explainer card')
-      card.scrollIntoView({ block: 'center' })
-    })
-    await waitForPlayer(1)
-    await guest(
-      'document.getElementById("seek").value=10;document.getElementById("seek").dispatchEvent(new Event("input"))',
-      1,
-    )
-    await waitForSettledLayout('#app')
-    assert.equal(
+    await withCaptureFrame(async () => {
+      await prepareE2eScreenshot({ width: 1280, height: 900 })
+      await browser.execute(() => {
+        const card = document.querySelectorAll('.canvas-inline-artefact')[1]
+        if (!card) throw new Error('Expected the second explainer card')
+        card.scrollIntoView({ block: 'center' })
+      })
+      await waitForPlayer(1)
       await guest(
-        '(()=>{const c=document.getElementById("scene").getBoundingClientRect(), b=document.getElementById("play").getBoundingClientRect();return c.width<=innerWidth+1&&b.bottom<=innerHeight})()',
+        'document.getElementById("seek").value=10;document.getElementById("seek").dispatchEvent(new Event("input"))',
         1,
-      ),
-      true,
-    )
-    await assertNoErrorToasts('before reload')
-    // ChromeDriver does not reliably composite macOS out-of-process guests.
-    // Capture the live guest through Copse's normal screenshot API, then use
-    // that exact frame in the existing preview layer for the app screenshot.
-    const frame = await browser.execute(async () => {
-      const card = document.querySelectorAll('.canvas-inline-artefact')[1]
-      if (!card) throw new Error('Expected the second explainer card')
-      const view = card.querySelector<Electron.WebviewTag>('webview')
-      if (!view) throw new Error('Expected a live guest')
-      const id = view.getWebContentsId()
-      const screenshot = await window.api.browser.captureScreenshot(id)
-      const preview = card.querySelector('img')
-      if (!preview) throw new Error('Expected preview and guest')
-      preview.src = screenshot.dataUrl
-      await preview.decode()
-      preview.style.objectFit = 'contain'
-      preview.style.visibility = 'visible'
-      view.style.opacity = '0'
-      return screenshot.dataUrl
+      )
+      await waitForSettledLayout('#app')
+      assert.equal(
+        await guest(
+          '(()=>{const c=document.getElementById("scene").getBoundingClientRect(), b=document.getElementById("play").getBoundingClientRect();return c.width<=innerWidth+1&&b.bottom<=innerHeight})()',
+          1,
+        ),
+        true,
+      )
+      await assertNoErrorToasts('before reload')
+      // ChromeDriver does not reliably composite macOS out-of-process guests.
+      // Capture the live guest through Copse's normal screenshot API, then use
+      // that exact frame in the existing preview layer for the app screenshot.
+      const frame = await browser.execute(async () => {
+        const card = document.querySelectorAll('.canvas-inline-artefact')[1]
+        if (!card) throw new Error('Expected the second explainer card')
+        const view = card.querySelector<Electron.WebviewTag>('webview')
+        if (!view) throw new Error('Expected a live guest')
+        const id = view.getWebContentsId()
+        const screenshot = await window.api.browser.captureScreenshot(id)
+        const preview = card.querySelector('img')
+        if (!preview) throw new Error('Expected preview and guest')
+        preview.src = screenshot.dataUrl
+        await preview.decode()
+        preview.style.objectFit = 'contain'
+        preview.style.visibility = 'visible'
+        view.style.opacity = '0'
+        return screenshot.dataUrl
+      })
+      await writeFile(
+        join(E2E_SCREENSHOT_DIR, 'thread-explainer-player.png'),
+        Buffer.from(frame.split(',')[1] ?? '', 'base64'),
+      )
+      // Frame the answer around the card below the pinned prompt (the test's own
+      // scrollIntoView above does not reserve its band), then prove it is clear.
+      const framing = await frameInTranscript(['.msg:has(.canvas-inline-artefact)'], 1)
+      assert.equal(
+        framing.fits,
+        true,
+        `Entire explainer answer must fit: ${JSON.stringify(framing)}`,
+      )
+      const pinned = await stickyPromptCollisions({
+        selector: '.msg:has(.canvas-inline-artefact)',
+        nth: 1,
+      })
+      assert.deepEqual(pinned.collisions, [], JSON.stringify(pinned.geometry))
+      await savePreparedAppScreenshot('thread-explainer-inline.png')
     })
-    await writeFile(
-      join(E2E_SCREENSHOT_DIR, 'thread-explainer-player.png'),
-      Buffer.from(frame.split(',')[1] ?? '', 'base64'),
-    )
-    // Frame the answer around the card below the pinned prompt (the test's own
-    // scrollIntoView above does not reserve its band), then prove it is clear.
-    await frameInTranscript(['.msg:has(.canvas-inline-artefact)'], 1)
-    const pinned = await stickyPromptCollisions({
-      selector: '.msg:has(.canvas-inline-artefact)',
-      nth: 1,
-    })
-    assert.deepEqual(pinned.collisions, [], JSON.stringify(pinned.geometry))
-    await savePreparedAppScreenshot('thread-explainer-inline.png')
 
     await assertNoErrorToasts('captured preview')
     await browser.reloadSession()

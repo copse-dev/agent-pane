@@ -1,5 +1,6 @@
 import { mkdirSync } from 'node:fs'
 import { $, browser, expect } from '@wdio/globals'
+import { acceptProtectedPrompt } from './helpers/composer.ts'
 import { resetUserData, writeSeedConfig } from './helpers/seed-config.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
 import {
@@ -88,6 +89,8 @@ describe('saved reviewer input', () => {
       [`threads:${PROJECT_ID}`]: [
         {
           id: THREAD_ID,
+          // Context documents this saved thread's branch, not a later send's binding.
+          gitBranch: 'work',
           title: 'Review open pull requests',
           status: 'idle',
           usage: { inputTokens: 0, outputTokens: 0 },
@@ -163,19 +166,43 @@ describe('saved reviewer input', () => {
     await origin.waitForDisplayed({ timeout: 30_000 })
     await expect(origin).toHaveAttribute('open')
     await expect(origin).toHaveElementClass('reviewer-input-highlight')
-    await saveAppScreenshot('reviewer-input-origin.png')
+    await saveAppScreenshot('reviewer-input-origin.png', undefined, async () => {
+      const state = await browser.execute(
+        async ({ projectId, threadId }) => {
+          const thread = (await window.api.threads.loadProject(projectId)).find(
+            (candidate) => candidate.id === threadId,
+          )
+          if (!thread) throw new Error('Saved reviewer thread is missing')
+          const status = await window.api.git.branchStatus(projectId, threadId, thread.gitBranch)
+          return { branch: thread.gitBranch, currentBranch: status.currentBranch }
+        },
+        { projectId: PROJECT_ID, threadId: THREAD_ID },
+      )
+      expect(state).toEqual({ branch: 'work', currentBranch: 'work' })
+      await expect($('.thread-context-repo .thread-context-meta')).toHaveText('Primary · work')
+    })
   })
 
   it('sends a saved answer and keeps it after reopening the task', async () => {
+    await expect($('.chat-row.selected')).toHaveAttribute('data-thread-id', THREAD_ID)
+    if (!(await $('.reviewer-input-panel').isDisplayed())) {
+      await $('[aria-label="Open thread context"]').click()
+    }
+    await $('.reviewer-input-panel').waitForDisplayed({ timeout: 30_000 })
     const scenario = await installMockScenario({
       title: 'Review answer',
       turns: [{ user: ANSWER_PROMPT, responses: [{ text: ANSWER_REPLY }] }],
     })
     const panel = $('.reviewer-input-panel')
+    // Run on its own (burn-in isolation), the previous test has not opened Context.
+    if (!(await panel.isDisplayed())) await $('[aria-label="Open thread context"]').click()
+    await panel.waitForDisplayed({ timeout: 30_000 })
     const row = panel.$('[data-reviewer-input-id="request-tokens"]')
+    await row.waitForDisplayed({ timeout: 30_000 })
     await row.$('.reviewer-input-question').click()
     await row.$('.reviewer-input-option').click()
     await row.$('.ui-btn-primary').click()
+    await acceptProtectedPrompt()
     await expectAssistantReply(ANSWER_REPLY)
     await scenario.assertComplete()
     await expect($('.reviewer-input-toggle')).toHaveText('2 questions')

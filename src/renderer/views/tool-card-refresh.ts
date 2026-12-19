@@ -437,6 +437,14 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
     }
   }
 
+  function isPolicyDenial(call: ToolCall): boolean {
+    if (call.status !== 'error' || !call.result) return false
+    return (
+      call.result.includes('This action was rejected due to unacceptable risk.') ||
+      call.result.includes('Status: Denied')
+    )
+  }
+
   function applyToolCardOpenState(
     card: HTMLDetailsElement,
     item: ToolCallDisplayItem,
@@ -448,8 +456,11 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
     if (card.classList.contains('thread-proposal')) return
     const key = `${threadId}:${messageId}:${toolCardKey(item)}`
     // Keep dataset.status aligned with the live tool status for styling.
-    const itemStatus =
-      item.type === 'individual' ? cardStatus([item.toolCall]) : cardStatus(item.toolCalls)
+    const calls = item.type === 'individual' ? [item.toolCall] : item.toolCalls
+    const itemStatus = cardStatus(calls)
+    const failures = calls.filter(
+      (call) => call.status === 'error' && userInterruption(call) === undefined,
+    )
     card.dataset['status'] = itemStatus
     bindDisclosure(card, threadId, key)
     const container = item.type === 'rollup' || item.type === 'step'
@@ -459,6 +470,7 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
       kind: container ? 'container' : 'tool',
       status: subagentRunning ? 'running' : itemStatus,
       autoRevealEligible,
+      compactError: failures.length > 0 && failures.every(isPolicyDenial),
     })
     if (card.open) ensureToolCardBodyRendered(card)
 
@@ -488,6 +500,7 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
             kind: 'entry',
             status: cardStatus([call]),
             autoRevealEligible: false,
+            compactError: isPolicyDenial(call),
           })
           if (entry.open) ensureToolCardBodyRendered(entry)
         })

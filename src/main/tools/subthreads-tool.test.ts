@@ -23,6 +23,16 @@ import { hasThreadAccess, revokeThreadAccess } from '../services/security/thread
 import { z } from 'zod'
 import { ToolSchema } from '@modelcontextprotocol/sdk/types.js'
 import { safeJsonParse, decodeWithSchema } from '@shared/safe-json.ts'
+import {
+  createAutomationBudget,
+  withAutomationBudget,
+} from '../services/automations/automation-budget.ts'
+import { storageRemoveFile } from '../services/storage/user-data-files.ts'
+import {
+  sendThreadPrompt,
+  setThreadPromptSender,
+  threadPromptRefusal,
+} from '../services/thread-prompts.ts'
 
 describe('subthread orchestration', () => {
   let root: string
@@ -86,11 +96,122 @@ describe('subthread orchestration', () => {
     }
   })
   afterEach(async () => {
+    await storageRemoveFile('automation-budgets/project/parent.json')
     await setSetting('threadSubthreadAccess', [])
     await setSetting('threadSubthreadOwners', [])
     if (previous === undefined) delete process.env['COPSE_WORKSPACE_DIR']
     else process.env['COPSE_WORKSPACE_DIR'] = previous
     await rm(root, { recursive: true, force: true })
+  })
+
+  it('refuses budgeted child creation before approval, ownership or persistence', async () => {
+    await createAutomationBudget('project', 'parent', 10)
+    const before = await readdir(join(root, 'project'))
+    await assert.rejects(
+      withAutomationBudget('project', 'parent', () => run(start)),
+      /separate worker threads/,
+    )
+    assert.deepEqual(await readdir(join(root, 'project')), before)
+    assert.deepEqual(getSetting('threadSubthreadOwners', []), [])
+    assert.deepEqual(sent, [])
+  })
+
+  it('returns why no prompt can be sent before it reserves or creates a child', async () => {
+    await setSetting('threadSubthreadAccess', ['parent'])
+    let refusal: string | null = 'Open the desktop window to send a prompt.'
+    const sentTo: string[] = []
+    tool = createSubthreadsTool(
+      async (command) => {
+        sent.push(command)
+        sentTo.push(command.thread.id)
+        return { ok: true, queued: false }
+      },
+      () => refusal,
+    )
+    const before = await readdir(join(root, 'project'))
+    for (let attempt = 0; attempt < 5; attempt++)
+      assert.equal(await run(start), 'Open the desktop window to send a prompt.')
+    assert.equal(
+      await run({ action: 'send', thread_id: 'missing', prompt: 'Continue' }),
+      'Open the desktop window to send a prompt.',
+    )
+    assert.deepEqual(await readdir(join(root, 'project')), before)
+    assert.deepEqual(getSetting('threadSubthreadOwners', []), [])
+    assert.deepEqual(sent, [])
+    // Once a prompt can be sent, the parent still has every one of its starts.
+    refusal = null
+    const childId = id(await run(start))
+    assert.deepEqual(sentTo, [childId])
+  })
+
+  it("asks the process's sender why it cannot send before it makes a child", async () => {
+    await setSetting('threadSubthreadAccess', ['parent'])
+    tool = createSubthreadsTool()
+    const before = await readdir(join(root, 'project'))
+    // No sender at all, as in a process with no window.
+    assert.equal(threadPromptRefusal(), 'Open the desktop window to send a prompt.')
+    assert.equal(await run(start), 'Open the desktop window to send a prompt.')
+    // A turn host's sender, with its own check.
+    let refusal: string | null = 'Only client-only apps are attached.'
+    setThreadPromptSender(
+      async (command) => {
+        sent.push(command)
+        return { ok: true, queued: false }
+      },
+      () => refusal,
+    )
+    try {
+      assert.equal(await run(start), 'Only client-only apps are attached.')
+      assert.deepEqual(await readdir(join(root, 'project')), before)
+      assert.deepEqual(getSetting('threadSubthreadOwners', []), [])
+      assert.deepEqual(sent, [])
+      refusal = null
+      assert.equal(threadPromptRefusal(), null)
+      id(await run(start))
+      assert.equal(sent.length, 1)
+    } finally {
+      setThreadPromptSender(null)
+    }
+    assert.equal(threadPromptRefusal(), 'Open the desktop window to send a prompt.')
+  })
+
+  it('refuses detached sends and restored child dispatch using the durable parent allowance', async () => {
+    await setSetting('threadSubthreadAccess', ['parent'])
+    const childId = id(await run(start))
+    await createAutomationBudget('project', 'parent', 10)
+    sent.length = 0
+    // No inherited async budget context: model work recovered from a queue must
+    // recheck its parent's durable restriction before the new turn can start.
+    await assert.rejects(
+      run({ action: 'send', thread_id: childId, prompt: 'Continue' }),
+      /separate worker threads/,
+    )
+    let dispatched = false
+    await assert.rejects(
+      dispatchSubthreadPrompt('project', 'parent', childId, async () => {
+        dispatched = true
+      }),
+      /separate worker threads/,
+    )
+    assert.equal(dispatched, false)
+    assert.deepEqual(sent, [])
+  })
+
+  it('refuses the shared cross-thread prompt transport before queueing', async () => {
+    await createAutomationBudget('project', 'parent', 10)
+    const destination = await getProjectThread('other-project', 'other')
+    assert.ok(destination)
+    await assert.rejects(
+      withAutomationBudget('project', 'parent', () =>
+        sendThreadPrompt({
+          sourceThreadId: 'parent',
+          projectId: 'other-project',
+          thread: destination,
+          text: 'Work outside this allowance',
+        }),
+      ),
+      /separate worker threads/,
+    )
   })
 
   it('one approval starts multiple children, reads and sends, without granting unrelated access', async () => {
@@ -113,6 +234,10 @@ describe('subthread orchestration', () => {
         )
         assert.equal(sent.length, 3)
         assert.ok(sent.every((command) => command.requireWorktree))
+        assert.deepEqual(
+          sent.map((command) => command.unattended),
+          [true, true, undefined],
+        )
         assert.equal((await getProjectThread('project', childId))?.followUpOf, undefined)
         assert.equal(hasThreadAccess('parent', 'read'), false)
         assert.equal(hasThreadAccess('parent', 'send'), false)

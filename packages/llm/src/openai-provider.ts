@@ -13,6 +13,7 @@ import type {
 import { withAppAttribution } from './app-attribution.ts'
 import {
   isImageUnsupportedError,
+  isNamedToolChoiceRejectedError,
   isOutputCeilingRejectedError,
   isStrictSchemaRejectedError,
   yieldStreamWithRetry,
@@ -98,7 +99,8 @@ export class OpenAIProvider implements LLMProvider {
        * OpenAI's `{ type: 'function', function: { name } }`. `'only-tool'`
        * offers just that tool with `tool_choice: 'required'`, which forces
        * the same call, for servers that reject the named form (LM Studio does
-       * with reasoning on, answering HTTP 400).
+       * with reasoning on, answering HTTP 400). A server that refuses the
+       * named form switches this provider to `'only-tool'` for good.
        */
       forcedToolChoice?: 'named' | 'only-tool'
     } = {},
@@ -138,7 +140,7 @@ export class OpenAIProvider implements LLMProvider {
   private readonly cacheDiagnostics: PromptCacheDiagnostics
   private readonly openRouterCache: boolean
   private strictTools: boolean
-  private readonly forcedToolChoice: 'named' | 'only-tool'
+  private forcedToolChoice: 'named' | 'only-tool'
   private readonly extraBody: Record<string, unknown> | undefined
   private readonly reasoningSuppressionBody: Record<string, unknown> | undefined
   private readonly promptCacheKey: string | undefined
@@ -192,7 +194,7 @@ export class OpenAIProvider implements LLMProvider {
             : undefined
           return { mapped, restore: strictSet?.restoreArgs }
         }
-        // Two request-changing retries, each taken at most once. Deliberately
+        // Request-changing retries, each taken at most once. Deliberately
         // not part of `isRetryableStreamError`: those are blind replays, and
         // these send something different.
         //
@@ -203,6 +205,8 @@ export class OpenAIProvider implements LLMProvider {
         //  - A published output ceiling the endpoint won't accept: drop it and
         //    let the server's own default stand. Nothing the user chose is lost;
         //    the ceiling was ours to offer, not theirs to set.
+        //  - A named `tool_choice` the endpoint won't parse: force the same
+        //    call with `required` over only the named tool (`'only-tool'`).
         let outbound = sendable
         let ceiling = self.maxOutputTokens
         let droppedImages = false
@@ -220,15 +224,19 @@ export class OpenAIProvider implements LLMProvider {
               : undefined
           return only?.length ? only : mappedTools.mapped
         }
-        const toolChoice =
+        const chosenToolChoice = ():
+          | 'required'
+          | { type: 'function'; function: { name: string } }
+          | undefined =>
           forced === undefined
             ? undefined
             : self.forcedToolChoice === 'only-tool' && offered()?.length === 1
-              ? ('required' as const)
-              : { type: 'function' as const, function: { name: forced } }
+              ? 'required'
+              : { type: 'function', function: { name: forced } }
         for (;;) {
           try {
             const tools = offered()
+            const toolChoice = chosenToolChoice()
             const request = {
               model,
               stream: true as const,
@@ -263,6 +271,14 @@ export class OpenAIProvider implements LLMProvider {
               strictOn = false
               self.strictTools = false
               mappedTools = buildTools()
+              continue
+            }
+            if (
+              forced !== undefined &&
+              self.forcedToolChoice === 'named' &&
+              isNamedToolChoiceRejectedError(err)
+            ) {
+              self.forcedToolChoice = 'only-tool'
               continue
             }
             if (!droppedImages && isImageUnsupportedError(err)) {

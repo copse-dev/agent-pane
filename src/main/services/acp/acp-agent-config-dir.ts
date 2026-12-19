@@ -1,3 +1,4 @@
+import { sshHostWorkerLabel } from './acp-host-worker.ts'
 import { mkdir, readFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { z } from 'zod'
@@ -163,7 +164,9 @@ async function scopedClaudeConfigEnv(input: {
   const { agent, projectId } = input
   // A path on this machine means nothing on an SSH host, and in `env` it would
   // also have the forwarding gate ask to send it there.
-  if (input.sshTarget) return undefined
+  // Nor does one in Copse's worker on an SSH host get one: its login and
+  // sessions stay the host's own, as for one the app starts there.
+  if (input.sshTarget || sshHostWorkerLabel() !== null) return undefined
   if (!projectId) return undefined
   if (!(await localClaudeConfigIsScoped(agent))) return undefined
   try {

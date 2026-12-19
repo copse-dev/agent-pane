@@ -1,3 +1,4 @@
+import { sshHostWorkerLabel } from './acp-host-worker.ts'
 import type { AcpTranscriptCheckpoint } from './acp-transcript-checkpoint.ts'
 import type { AcpAgentSpawnConfig, AcpTransportFactory, OpenAcpSession } from './acp-client.ts'
 import {
@@ -463,7 +464,8 @@ async function acquireAcpSessionUnlocked(
   // exists (#771): the bridge listens on THIS machine's loopback, which the
   // remote host cannot reach, and handing its URL + bearer token to the remote
   // process would expose the token to whatever listens on that port there.
-  const remote = spawnConfigSshTarget(opts.config) !== null
+  // So does one Copse's worker on an SSH host runs: it is on that host too.
+  const remote = spawnConfigSshTarget(opts.config) !== null || sshHostWorkerLabel() !== null
   const shareNetworkScope = !remote && willSandboxAcpAgent(opts.config.sandbox)
   // A bridge that fails to start used to resolve to null silently, which is
   // indistinguishable from an agent that simply was not offered one — the
@@ -649,13 +651,14 @@ export type IdleAcpSessionResult<T> = { status: 'busy' } | { status: 'released';
 export function withIdleAcpSession<T>(
   threadId: string,
   operation: () => Promise<T>,
+  options: { toolsStaleAfterMs?: number } = {},
 ): Promise<IdleAcpSessionResult<T>> {
   // Startup can be waiting for a user. An automatic cleanup must neither wait
   // for that approval nor queue an unconditional close behind it.
   if (threadOperations.has(threadId)) return Promise.resolve({ status: 'busy' })
   return runThreadOperation(threadId, async () => {
     const entry = pool.get(threadId)
-    if (entry && sessionHasActiveTurn(entry)) return { status: 'busy' }
+    if (entry && sessionHasActiveTurn(entry, options.toolsStaleAfterMs)) return { status: 'busy' }
     // The guard and connection close run synchronously, before the first
     // disposal await. No update can start a turn between them.
     if (entry) {
@@ -668,15 +671,25 @@ export function withIdleAcpSession<T>(
   })
 }
 
-function sessionHasActiveTurn(entry: PooledAcpSession): boolean {
+/**
+ * Whether the session still works. `toolsStaleAfterMs` stops counting tool
+ * calls it reported once it has been quiet that long: an agent can leave one
+ * unsettled for good, and another process must not be shut out for good.
+ */
+function sessionHasActiveTurn(entry: PooledAcpSession, toolsStaleAfterMs?: number): boolean {
+  const tools = acpSessionActivity(entry.open)
   return (
     entry.open.updates.hasPendingUpdates() ||
     entry.open.turnStop !== null ||
     entry.open.agentInitiated?.isActive() === true ||
     entry.open.agentInitiatedCancel !== undefined ||
-    acpSessionActivity(entry.open).hasPendingTools
+    (tools.hasPendingTools &&
+      (toolsStaleAfterMs === undefined || Date.now() - tools.lastUpdateAt < toolsStaleAfterMs))
   )
 }
+
+/** How long a quiet agent's unsettled tool calls hold it for another process. */
+export const ACP_TOOLS_STALE_MS = 30 * 60_000
 
 /**
  * Stop the turn a thread's agent started on its own, if one is running. Stop
@@ -696,6 +709,41 @@ export function hasActiveAcpTurn(threadId: string): boolean {
   if (threadOperations.has(threadId)) return true
   const entry = pool.get(threadId)
   return entry !== undefined && sessionHasActiveTurn(entry)
+}
+
+/**
+ * Let the thread's agent go unless it still works: for a turn of the thread
+ * that runs in another process (`acp-session-owner.ts`). Whether none is left.
+ */
+export async function releaseIdleAcpSession(threadId: string): Promise<boolean> {
+  // A reap or an eviction may be under way; one waiting on the user (an
+  // agent's startup approval) is not waited out.
+  const pending = threadOperations.get(threadId)
+  if (pending !== undefined) {
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([
+      pending,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, RELEASE_SETTLE_MS)
+      }),
+    ])
+    clearTimeout(timer)
+  }
+  const released = await withIdleAcpSession(threadId, () => Promise.resolve(), {
+    toolsStaleAfterMs: ACP_TOOLS_STALE_MS,
+  })
+  return released.status === 'released'
+}
+
+/** How long a release waits for the thread's agent operation under way. */
+const RELEASE_SETTLE_MS = 2_000
+
+/** Whether any pooled agent still works: a turn, one it started itself, or tools it reported. */
+export function anyActiveAcpTurn(): boolean {
+  if (threadOperations.size > 0) return true
+  for (const entry of pool.values())
+    if (sessionHasActiveTurn(entry, ACP_TOOLS_STALE_MS)) return true
+  return false
 }
 
 /** Revoke every self-started turn's bridge authority before app teardown awaits IO. */

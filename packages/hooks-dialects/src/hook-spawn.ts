@@ -143,10 +143,24 @@ export interface HookSandboxRuntime {
     command: string,
     opts: { cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal; localOnly?: boolean },
   ): Promise<ChildProcess>
-  /** Runner-recorded sandbox policy violations for this command (never stdout-derived). */
-  violationCount(command: string): number
+  /**
+   * Runner-recorded sandbox policy violations for this spawn of `command`
+   * (never stdout-derived). `child` is the process `spawnShell` returned, so a
+   * host that attributes each spawn by its own id counts only this run's.
+   */
+  violationCount(command: string, child: ChildProcess): number
   /** Per-command sandbox cleanup, mirroring the shell tool's `afterSandboxedCommand`. */
   afterCommand(): void
+  /**
+   * The host's check before an unsandboxed hook runs in `cwd`: it rejects when
+   * a contained command left configuration there that could not be undone.
+   */
+  admitUnsandboxed?(cwd: string): Promise<void>
+  /**
+   * Settles once the host has checked what a sandboxed hook (`child`) changed,
+   * with a note for the hook's stderr when something was reverted.
+   */
+  settled?(child: ChildProcess): Promise<string>
 }
 
 let sandboxRuntimeOverride: HookSandboxRuntime | null = null
@@ -252,6 +266,27 @@ export async function spawnHookProcess(
       // present in `env`, gated by workspace trust + `cursorHooksEnabled` (see
       // docs/cursor-hooks.md#security). Session env (H4) is layered on the
       // scrubbed child env, depth guard re-applied last.
+      const admission = await sandboxRuntime()
+        .admitUnsandboxed?.(opts.cwd)
+        .then(
+          () => null,
+          (error: unknown) => (error instanceof Error ? error.message : String(error)),
+        )
+      if (admission) {
+        return {
+          stdin,
+          stdout: '',
+          stderr: admission,
+          exitCode: null,
+          timedOut: false,
+          timeoutMs,
+          spawnError: true,
+          sandboxed,
+          sandboxViolationCount: 0,
+          startedAt,
+          durationMs: Date.now() - startedAt,
+        }
+      }
       const baseEnv = childHookEnv()
       const env = opts.sessionEnv ? { ...baseEnv, ...opts.sessionEnv, ...depthEnv } : baseEnv
       child = spawn(command, {
@@ -298,7 +333,7 @@ export async function spawnHookProcess(
       clearTimeout(timer)
       // Query the runner-recorded violation count BEFORE per-command cleanup,
       // matching the shell tool's ordering. Only meaningful for a sandboxed run.
-      const sandboxViolationCount = sandboxed ? sandboxRuntime().violationCount(command) : 0
+      const sandboxViolationCount = sandboxed ? sandboxRuntime().violationCount(command, child) : 0
       if (sandboxed) sandboxRuntime().afterCommand()
       resolve({
         stdin,
@@ -336,7 +371,25 @@ export async function spawnHookProcess(
     })
     child.on('close', (code) => {
       exitCode = code
-      finish(false)
+      // A sandboxed hook's result waits for the host's check of what it
+      // changed, so dependent work never runs before a revert. The note goes
+      // to stderr: stdout is the hook's response channel.
+      const settling = sandboxed && !settled ? sandboxRuntime().settled?.(child) : undefined
+      if (!settling) {
+        finish(false)
+        return
+      }
+      // The hook has exited; only the host's check is left, so stop the kill timer.
+      clearTimeout(timer)
+      void settling.then(
+        (note) => {
+          if (note && stderr.length <= OUTPUT_CAP_BYTES) stderr += note
+          finish(false)
+        },
+        () => {
+          finish(false)
+        },
+      )
     })
 
     // A process that exits before draining stdin (e.g. a command that does not

@@ -288,6 +288,9 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
   openRouterFreeMode: z.boolean(),
   localSubagentsEnabled: z.boolean(),
   localTodoItemsEnabled: z.boolean(),
+  // On by default: a quit hands running turns and container runs to background
+  // processes (docs/plans/local-turn-worker.md). False stops them at quit.
+  continueTurnsAfterQuit: z.boolean(),
   // P5: the former top-level `postTurnReviewEnabled` boolean is retired —
   // the `copse.post-turn-review` first-party plugin toggle in Settings > Plugins
   // is the atomic master switch consulted by the trigger site in
@@ -388,6 +391,18 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
   // (see default-branch-fetch.ts). Default on. Off skips background fetches,
   // including the contained fallback, on every platform.
   backgroundDefaultBranchFetch: z.boolean(),
+  // Settings → Permissions → Sandbox read access: read-only groups outside the
+  // project that sandboxed commands may read without asking, and the
+  // workspace-only lockdown that turns them all off. None of them widens
+  // writes or network (see src/shared/sandbox-read-access.ts).
+  sandboxReadToolchains: z.boolean(),
+  sandboxReadCaches: z.boolean(),
+  sandboxReadApprovedFolders: z.boolean(),
+  sandboxReadWorkspaceOnly: z.boolean(),
+  // Guarded YOLO only, opt-in and off by default: an external command the harm
+  // gate allows runs inside the project sandbox first, and leaving the sandbox
+  // always asks (`guardedYoloContainsFirst` in command-routing-config.ts).
+  guardedYoloContainFirst: z.boolean(),
   // Experimental features, opt-in and off by default. See the experimental
   // section in Settings.
   //
@@ -411,11 +426,27 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
   // Defer eligible new threads across projects until their first write. Off by default.
   deferredWorktreesEnabled: z.boolean(),
   containerRunsEnabled: z.boolean(),
+  copseMachinesEnabled: z.boolean(),
+  // Run each turn in the resident turn host, outside the app's main process, so
+  // a crash of the app does not interrupt it (docs/plans/local-turn-worker.md,
+  // "Every turn in a turn host"). Off by default until host turns can use the
+  // browser tools, canvas and native steering.
+  turnsRunInHost: z.boolean(),
+  // Send an SSH project's turns to a worker on its host (harness-worker-roadmap.md,
+  // R3). Off unless turned on; needs turnsRunInHost.
+  sshTurnsRunOnHost: z.boolean(),
+  // Experimental code mode: the agent's run_code tool runs TypeScript cells in
+  // a container kept per thread. Off by default; needs Docker or Apple
+  // container. See src/main/services/code-mode/.
+  codeModeEnabled: z.boolean(),
   // Experimental living-plan workflow: the composer's "Start planning" button
   // and dialog. Off by default — container, ACP, remote, and plugin-hosted
   // executors still fail closed while a plan is active, and completion is
   // agent-reported, not host-verified. See docs/plans/plan-mode-and-rewind.md.
   planModeEnabled: z.boolean(),
+  githubCredentialBrokerEnabled: z.boolean(),
+  // Experimental, off by default: isolated review window for ordinary desktop Send.
+  protectedConfirmationsEnabled: z.boolean(),
   advisorModel: z.string().max(256),
   // Experimental orchestration strategy: the chat model orchestrates and a
   // cheaper worker model implements delegated steps. See orchestration-strategy.ts.
@@ -475,6 +506,11 @@ export const RENDERER_WRITABLE_SETTING_SCHEMAS = {
         user: z.string().max(256).optional(),
         identityFile: z.string().max(4096).optional(),
         forwardAgent: z.boolean().optional(),
+        knownHostsFile: z.string().max(4096).optional(),
+        copseMachineId: z
+          .string()
+          .regex(/^[a-z0-9]{8,32}$/)
+          .optional(),
       }),
     )
     .max(64),

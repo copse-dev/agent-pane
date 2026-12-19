@@ -28,6 +28,8 @@ export type AgentInitiatedTurnClaim =
       release: () => Promise<void>
     }
   | { status: 'budget-exhausted' }
+  /** No turn of its own now: the user quit the app that the host serves. */
+  | { status: 'refused' }
 
 export interface AgentInitiatedTurnAuthority {
   claimAgentInitiatedTurn: (
@@ -59,6 +61,11 @@ export interface AgentInitiatedTurnLeaseDeps<TContext> {
   /** Mark the worktree as having a live writer; returns the release. */
   beginWriter: () => () => void
   getAuthority?: () => AgentInitiatedTurnAuthority | null
+  /**
+   * Stop the agent's own turn: called when it may not have one (a quit). A
+   * held bridge call is only part of it: the agent's own tools go on.
+   */
+  cancel?: () => void
   idleMs?: number
 }
 
@@ -110,6 +117,10 @@ export function createAgentInitiatedTurnLease<TContext>(
       claim = await owner.claimAgentInitiatedTurn(deps.projectId, deps.threadId, {
         override: true,
       })
+    }
+    if (claim.status === 'refused') {
+      if (!isEnded(turn)) deps.cancel?.()
+      return null
     }
     if (claim.status !== 'granted') return null
     if (isEnded(turn)) {

@@ -1,11 +1,13 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { $, $$, browser, expect } from '@wdio/globals'
-import { resetUserData, seedHookCardsFixture } from './helpers/seed-config.ts'
+import { resetUserData, seedE2eViewport, seedHookCardsFixture } from './helpers/seed-config.ts'
 
 import {
   prepareE2eScreenshot,
   saveElementScreenshot,
+  savePreparedAppScreenshot,
+  withCaptureFrame,
   waitForSettledLayout,
 } from './helpers/screenshot.ts'
 
@@ -42,6 +44,7 @@ describe('hook cards in the transcript', function () {
   it('renders the right-aligned blue hook-card family + origin marker', async function () {
     resetUserData()
     seedHookCardsFixture(process.cwd())
+    seedE2eViewport({ width: 1280, height: 1600 }, { developerMode: true })
     await browser.reloadSession()
 
     await $('.prompt-input').waitForExist({ timeout: 30_000 })
@@ -101,7 +104,52 @@ describe('hook cards in the transcript', function () {
     await expect($('.msg-hook-origin .msg-hook-origin-marker')).toBeExisting()
 
     mkdirSync(SCREENSHOT_DIR, { recursive: true })
-    await browser.saveScreenshot(join(SCREENSHOT_DIR, 'hook-cards.png'))
+    await withCaptureFrame(async () => {
+      await prepareE2eScreenshot({ width: 1280, height: 1400 })
+      // Keep the overview at its start when it fits. In a shorter viewport,
+      // bring the hook-started follow-up into view and let the complete
+      // target and hit-test assertions verify the result.
+      await browser.execute(() => {
+        const list = document.querySelector('.messages-list')
+        const origin = document.querySelector('.msg-hook-origin[data-hook-id="todo-closeout"]')
+        if (!list || !origin) return
+        list.scrollTo({ top: 0, behavior: 'instant' })
+        const overflow =
+          origin.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom + 16
+        if (overflow > 0) list.scrollTo({ top: overflow, behavior: 'instant' })
+      })
+      await waitForSettledLayout('#app')
+      const assertHookOverviewFits = async (): Promise<void> => {
+        const fits = await browser.execute(() => {
+          const viewport = document.querySelector('.messages-list')?.getBoundingClientRect()
+          if (!viewport) return []
+          return [
+            '[data-hook-cards-for="msg-user-hook-open"]',
+            '[data-hook-cards-for="msg-assistant-hook"]',
+            '.msg-hook-origin[data-hook-id="todo-closeout"]',
+          ].map((selector) => {
+            const subject = document.querySelector(selector)
+            if (!subject) return false
+            const rect = subject.getBoundingClientRect()
+            return (
+              rect.top >= viewport.top &&
+              rect.bottom <= viewport.bottom &&
+              rect.left >= viewport.left &&
+              rect.right <= viewport.right &&
+              [rect.top + 8, rect.bottom - 8].every((y) =>
+                [rect.left + 8, rect.right - 8].every((x) =>
+                  subject.contains(document.elementFromPoint(x, y)),
+                ),
+              )
+            )
+          })
+        })
+        expect(fits).toEqual([true, true, true])
+      }
+      await assertHookOverviewFits()
+      await savePreparedAppScreenshot('hook-cards.png')
+      await assertHookOverviewFits()
+    })
 
     // The inspector reads the recorded bodies back through `hooks:run-detail` —
     // the real main-process path over the seeded thread's blobs, not a stub. A

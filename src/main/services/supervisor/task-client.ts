@@ -3,7 +3,7 @@ import type { SupervisedTaskSummary } from '@shared/types/supervised-task.ts'
 import type { ThreadExecutionOwner } from '../thread-execution-context.ts'
 import type { TaskSupervisor } from './task-supervisor.ts'
 
-function summary(task: SupervisedTaskMeta): SupervisedTaskSummary {
+export function taskSummary(task: SupervisedTaskMeta): SupervisedTaskSummary {
   return {
     taskId: task.taskId,
     projectId: task.projectId,
@@ -50,22 +50,22 @@ export function createSupervisedTaskClient(
         tasks: supervisor
           .list(projectId)
           .filter((task) => task.threadId === threadId)
-          .map(summary),
+          .map(taskSummary),
       }
     },
     async get(taskId: string): Promise<{ task: SupervisedTaskSummary | null }> {
       const task = await owned(taskId)
-      return { task: task ? summary(task) : null }
+      return { task: task ? taskSummary(task) : null }
     },
     async cancel(taskId: string): Promise<{ task: SupervisedTaskSummary | null }> {
       if (!(await owned(taskId))) return { task: null }
       const task = await supervisor.cancel(projectId, taskId)
-      return { task: task ? summary(task) : null }
+      return { task: task ? taskSummary(task) : null }
     },
     async resume(taskId: string): Promise<{ task: SupervisedTaskSummary | null }> {
       if (!(await owned(taskId))) return { task: null }
       const task = await supervisor.retry(projectId, taskId)
-      return { task: task ? summary(task) : null }
+      return { task: task ? taskSummary(task) : null }
     },
   }
 }

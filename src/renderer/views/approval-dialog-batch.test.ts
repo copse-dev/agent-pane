@@ -31,6 +31,7 @@ interface EmitReq {
   rememberSubject?: string
   collapseDetails?: boolean
   approveOnceLabel?: string
+  protectedGrantReview?: boolean
   approveLabel?: string
   allowTurnTreeLease?: boolean
   turnTreeLeaseLabel?: string
@@ -49,10 +50,12 @@ function makeApi(): {
   emit: (req: EmitReq) => void
   cancel: (id: string) => void
   responses: Responded[]
+  deferNext: () => void
 } {
   let handler: (req: Record<string, unknown>) => void = () => {}
   let cancelHandler: (req: { id: string }) => void = () => {}
   const responses: Responded[] = []
+  let defer = false
   const overrides = {
     'agent.onApprovalRequest': (h: (req: Record<string, unknown>) => void): (() => void) => {
       handler = h
@@ -76,6 +79,12 @@ function makeApi(): {
       })
       return Promise.resolve()
     },
+    'approval.openProtected': (id: string): Promise<undefined | 'deferred'> => {
+      responses.push({ id, approved: true, remember: false })
+      const result = defer ? 'deferred' : undefined
+      defer = false
+      return Promise.resolve(result)
+    },
   }
   return {
     api: createPendingApi(overrides),
@@ -96,6 +105,7 @@ function makeApi(): {
         rememberSubject: req.rememberSubject,
         collapseDetails: req.collapseDetails,
         approveOnceLabel: req.approveOnceLabel,
+        protectedGrantReview: req.protectedGrantReview,
         approveLabel: req.approveLabel,
         allowTurnTreeLease: req.allowTurnTreeLease,
         turnTreeLeaseLabel:
@@ -113,6 +123,9 @@ function makeApi(): {
       cancelHandler({ id })
     },
     responses,
+    deferNext: (): void => {
+      defer = true
+    },
   }
 }
 
@@ -164,6 +177,7 @@ describe('approval dialog coalescing', () => {
   let emit: (req: EmitReq) => void
   let cancel: (id: string) => void
   let responses: Responded[]
+  let deferNext: () => void
   // Scheduled timers, tagged by their delay so a test can fire the coalesce
   // (opening) window and the settle (Approve re-enable) window independently.
   let timers: { fn: () => void; ms: number }[]
@@ -187,6 +201,7 @@ describe('approval dialog coalescing', () => {
     emit = made.emit
     cancel = made.cancel
     responses = made.responses
+    deferNext = made.deferNext
     const store = createStore({ activeThreadId: 'focused' })
     mountSettingsDialog(store, made.api)
     mountApprovalDialog(made.api, store, {
@@ -933,5 +948,86 @@ describe('approval dialog coalescing', () => {
     emit({ id: 'b' })
     // The delay counts from the first request, so the burst shares one timer.
     assert.equal(timers.length, 1)
+  })
+
+  it('opens the protected chooser directly and never displays the renderer grant preview', (t) => {
+    t.mock.method(document, 'hasFocus', () => true)
+    emit({
+      id: 'protected-shell',
+      protectedGrantReview: true,
+      approveOnceLabel: 'Approve only this command',
+      allowRemember: true,
+      rememberLabel: 'Remember choice',
+      rememberDefault: true,
+      allowTurnTreeLease: true,
+      turnTreeLeaseDefault: true,
+    })
+    fireWindow()
+    assert.equal(spy.showCalls, 0)
+    assert.deepEqual(responses, [{ id: 'protected-shell', approved: true, remember: false }])
+
+    emit({ id: 'other-shell', protectedGrantReview: true })
+    fireWindow()
+    assert.equal(responses.length, 1, 'another request must wait for the active chooser')
+    cancel('protected-shell')
+    assert.equal(spy.showCalls, 0)
+    assert.deepEqual(
+      responses.map(({ id }) => id),
+      ['protected-shell', 'other-shell'],
+    )
+  })
+
+  it('does not open a chooser from an unfocused window or a different thread', (t) => {
+    let focused = false
+    t.mock.method(document, 'hasFocus', () => focused)
+    emit({ id: 'foreground', protectedGrantReview: true, threadId: 'focused' })
+    emit({ id: 'background', protectedGrantReview: true, threadId: 'other' })
+    fireWindow()
+    assert.equal(responses.length, 0)
+    assert.equal(spy.showCalls, 0)
+    focused = true
+    window.dispatchEvent(new window.Event('focus'))
+    assert.deepEqual(
+      responses.map(({ id }) => id),
+      ['foreground'],
+    )
+    cancel('foreground')
+    assert.deepEqual(
+      responses.map(({ id }) => id),
+      ['foreground'],
+    )
+    assert.equal(spy.showCalls, 0)
+  })
+
+  it('retries a deferred chooser on the next focus without displaying a preview', async (t) => {
+    t.mock.method(document, 'hasFocus', () => true)
+    deferNext()
+    emit({ id: 'deferred-shell', protectedGrantReview: true, threadId: 'focused' })
+    fireWindow()
+    await Promise.resolve()
+    assert.equal(responses.length, 1, 'do not retry immediately after deferral')
+    window.dispatchEvent(new window.Event('focus'))
+    assert.deepEqual(
+      responses.map(({ id }) => id),
+      ['deferred-shell', 'deferred-shell'],
+    )
+    assert.equal(spy.showCalls, 0)
+    cancel('deferred-shell')
+  })
+
+  it('does not mix protected shell requests into an ordinary batch', (t) => {
+    t.mock.method(document, 'hasFocus', () => true)
+    emit({ id: 'ordinary', type: 'mcp' })
+    emit({ id: 'shell', protectedGrantReview: true })
+    fireWindow()
+    assert.equal(spy.showCalls, 1)
+    assert.deepEqual(bodies(), ['body-ordinary'])
+    assert.deepEqual(responses, [])
+    approve().click()
+    assert.deepEqual(
+      responses.map(({ id }) => id),
+      ['ordinary', 'shell'],
+    )
+    assert.equal(spy.showCalls, 1)
   })
 })

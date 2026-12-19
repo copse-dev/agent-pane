@@ -65,6 +65,18 @@ export class UnattendedRunRegistry {
     endDeferralMode(threadId)
   }
 
+  /**
+   * Someone is answering the run's questions, or has stopped (R5): its prompts
+   * go to them instead of the review queue while they do. Only deferral moves;
+   * the run stays armed, so the contained-effect rules still settle what they
+   * settle. Does nothing for a thread with no run.
+   */
+  setAttended(threadId: string, attended: boolean): void {
+    if (!this.entries.has(threadId)) return
+    if (attended) endDeferralMode(threadId)
+    else beginDeferralMode(threadId)
+  }
+
   isArmedOrActive(threadId: string): boolean {
     return this.entries.has(threadId)
   }
@@ -113,6 +125,10 @@ export function activateUnattendedRunForRun(threadId: string): boolean {
 
 export function disarmUnattendedRun(threadId: string): void {
   unattendedRunRegistry.disarm(threadId)
+}
+
+export function setUnattendedRunAttended(threadId: string, attended: boolean): void {
+  unattendedRunRegistry.setAttended(threadId, attended)
 }
 
 export function getUnattendedRunState(threadId: string): UnattendedRunState {

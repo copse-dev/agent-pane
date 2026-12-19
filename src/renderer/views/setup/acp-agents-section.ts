@@ -1,4 +1,5 @@
 import { ACP_RETENTION_NOTICE } from '@shared/acp-retention.ts'
+import { isConfirmationDeclined } from '../../confirmation-declined.ts'
 import type { ApiClient } from '../../../preload/api.d.ts'
 import type { AcpAgentConfig, AcpModeChoice, AcpModelChoice } from '@shared/types/acp.ts'
 import { acpModelChoiceLabel, launchesAcpCatalogEntry, parseAcpAgentConfigs } from '@shared/acp.ts'
@@ -311,8 +312,17 @@ export function createAcpAgentsSection(
       )
 
   async function persist(next: AcpAgentConfig[]): Promise<void> {
+    // Adopt the list only once it is saved: a declined confirmation would
+    // otherwise leave an unsaved agent here, and "Add agent" would then
+    // refuse to add it again as a duplicate.
+    try {
+      await api.settings.set('registeredAcpAgents', next)
+    } catch (err) {
+      // Cancelled in Copse's confirmation: nothing changed, nothing to report.
+      if (isConfirmationDeclined(err)) return
+      throw err
+    }
     agents = next
-    await api.settings.set('registeredAcpAgents', agents)
     render()
   }
 

@@ -11,6 +11,7 @@ import {
 } from './helpers/seed-config.ts'
 import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import { waitForAgentIdle } from './helpers.ts'
+import { expectCleanSidebarCheckout } from './helpers/sidebar-readiness.ts'
 import { E2E_SCREENSHOT_DIR, parkPointer, saveAppScreenshot } from './helpers/screenshot.ts'
 
 const COMPLETION_SIGNAL = join(E2E_WORKSPACE_ROOT, '.e2e-background-task-complete')
@@ -104,7 +105,10 @@ describe('session-scoped background task lifecycle', function () {
     mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
     rmSync(COMPLETION_SIGNAL, { force: true })
     resetUserData()
-    seedEmptyProject(seedStableWorkspace(), 'e2e-background-task-lifecycle', {
+    // The completion signal is test coordination, not uncommitted project work.
+    // Keep Git's cached and fresh answers identical across the renderer reload.
+    const root = seedStableWorkspace({ files: { '.gitignore': '.e2e-background-task-complete\n' } })
+    seedEmptyProject(root, 'e2e-background-task-lifecycle', {
       subagentsEnabled: false,
     })
     await browser.reloadSession()
@@ -152,7 +156,9 @@ describe('session-scoped background task lifecycle', function () {
     await waitForAgentIdle(30_000)
     assert.equal((await $$('.msg-assistant').getElements()).length, assistantCount + 1)
     await parkPointer()
-    await saveAppScreenshot('background-task-completion-wake.png')
+    await saveAppScreenshot('background-task-completion-wake.png', undefined, async () => {
+      await expectCleanSidebarCheckout('e2e-background-task-lifecycle')
+    })
     // Still exactly one continuation once the capture's settle has passed.
     assert.equal((await $$('.msg-assistant').getElements()).length, assistantCount + 1)
   })

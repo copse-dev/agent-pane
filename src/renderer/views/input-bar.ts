@@ -1,3 +1,9 @@
+import {
+  onThreadPlacementsChange,
+  placementLabels,
+  refreshThreadPlacements,
+  threadPlacementOf,
+} from './thread-machine-placement.ts'
 import { mountClientActionOffers, type OfferedClientAction } from './client-action-offers.ts'
 import { lastExchange } from './last-exchange.ts'
 import { mountThreadPlanControl } from './thread-plan-dialog.ts'
@@ -470,13 +476,45 @@ export function mountInputBar(
   checkoutMenu.append(sharedCheckoutBtn, isolatedCheckoutBtn)
   checkoutHost.append(checkoutBtn, checkoutMenu)
   const branchHost = el('div', { class: 'footer-branch-host' })
+  // Where a placed thread's turns run (R10): on its Copse machine, not here.
+  const placementChip = el('span', {
+    class: 'footer-placement ui-badge',
+    'data-testid': 'footer-placement',
+    role: 'note',
+    hidden: '',
+  })
+  const updatePlacementChip = (): void => {
+    const { activeProjectId, activeThreadId } = store.getState()
+    const placement =
+      activeProjectId === null || activeThreadId === null
+        ? null
+        : threadPlacementOf(activeProjectId, activeThreadId)
+    placementChip.hidden = placement === null
+    if (placement === null) return
+    const labels = placementLabels(placement)
+    placementChip.textContent = labels.chip
+    placementChip.classList.toggle('is-coming-back', placement.comingBack)
+    // The explanation is read out and shown on hover and focus, not in a title alone.
+    placementChip.setAttribute('aria-label', `${labels.chip}. ${labels.explanation}`)
+    placementChip.setAttribute('data-tooltip', labels.explanation)
+    placementChip.setAttribute('data-tooltip-placement', 'top')
+    placementChip.tabIndex = 0
+  }
+  updatePlacementChip()
   const usageGroup = el('div', { class: 'footer-usage-group' })
   const queueIndicator = el('span', { class: 'footer-queue', hidden: '', 'aria-live': 'polite' })
   const contextWheel = createContextWheel()
   // Appends its chip first, so it sits left of the wheel/queue/usage widgets.
   const indexStatusChip = mountFooterIndexStatus(usageGroup, api)
   usageGroup.append(contextWheel.root, queueIndicator)
-  footer.append(modelHost, executionMode.element, checkoutHost, branchHost, planControl.button)
+  footer.append(
+    modelHost,
+    executionMode.element,
+    checkoutHost,
+    branchHost,
+    placementChip,
+    planControl.button,
+  )
   footerOverflow = mountFooterOverflow(footer, [
     {
       label: executionMode.menuLabel,
@@ -504,7 +542,10 @@ export function mountInputBar(
         !store.getState().developerMode || !threadHasExportableContent(getActiveThread(store)),
       onClick: (): void => {
         const thread = getActiveThread(store)
-        if (threadHasExportableContent(thread)) downloadThreadJsonl(thread)
+        if (!threadHasExportableContent(thread)) return
+        void downloadThreadJsonl(api, thread).catch((error: unknown) => {
+          showErrorToast('Export conversation failed', error)
+        })
       },
     },
     {
@@ -765,7 +806,9 @@ export function mountInputBar(
   function shareTrace(): void {
     const thread = getActiveThread(store)
     if (!threadHasExportableContent(thread)) return
-    downloadThreadJsonl(thread)
+    void downloadThreadJsonl(api, thread).catch((error: unknown) => {
+      showErrorToast('Export conversation failed', error)
+    })
     void api.shell.openExternal(buildShareTraceIssueUrl(thread)).catch((error: unknown) => {
       showErrorToast('Share trace failed', error)
     })
@@ -1527,14 +1570,13 @@ export function mountInputBar(
     const target = containerRun.followUpTarget()
     targetSelect.hidden = !target.available
     if (!target.available) return
-    targetContainer.disabled = target.live
-    targetContainer.textContent = target.live ? 'To container (busy)' : 'To container'
+    // A live run takes a follow-up for its next turn (R5 step 3).
+    targetContainer.textContent = target.live ? 'To the running container' : 'To container'
     const key = `${getActiveThreadId() ?? ''}\u0000${target.runtimeId ?? ''}\u0000${target.live ? 'live' : 'settled'}`
     if (key !== targetDefaultKey) {
       targetDefaultKey = key
       targetSelect.value = target.defaultToContainer ? 'container' : 'thread'
     }
-    if (target.live && targetSelect.value === 'container') targetSelect.value = 'thread'
   }
 
   function updateState(): void {
@@ -2273,8 +2315,9 @@ export function mountInputBar(
     if (!projectId || !thread) return false
     const choice = checkoutChoice(id)
     const model = thread.model ?? store.getState().settings?.model
-    // A follow-up to the container (A14): a continuation run, not a turn of
-    // the thread's own agent. Prose only — the guest gets no attachments.
+    // A follow-up to the container (A14): the running guest's next turn, or a
+    // continuation run once it has ended, not a turn of the thread's own
+    // agent. Prose only — the guest gets no attachments.
     if (!targetSelect.hidden && targetSelect.value === 'container') {
       if (!rawText) return false
       const started = await containerRun.followUp(rawText)
@@ -2480,6 +2523,11 @@ export function mountInputBar(
           // The footer picker only names a branch; this is where that selection
           // becomes the worktree's base, or the shared checkout's branch.
           baseBranch,
+          // With no selection to send (no listed default, or a detached
+          // checkout), the picker is showing the project checkout's branch,
+          // so start there — unlike machine-started threads, which main cuts
+          // from the fetched default branch.
+          'project-branch',
         )
         if (!getThreadById(store, id)) return false
         preparedPromptState = prepared.promptState
@@ -2538,9 +2586,16 @@ export function mountInputBar(
     const attachments: TranscriptAttachment[] = [
       ...inlineChips.flatMap((chip): TranscriptAttachment[] => {
         if (chip.kind === 'paste') {
-          return [{ kind: 'paste', label: chip.block.label, content: chip.block.content }]
+          return [
+            {
+              kind: 'paste',
+              label: chip.block.label,
+              content: chip.block.content,
+              placement: 'inline',
+            },
+          ]
         }
-        return [{ kind: 'thread', label: chip.thread.label }]
+        return [{ kind: 'thread', label: chip.thread.label, placement: 'inline' }]
       }),
       ...attachedFiles.map((file) => ({
         kind: 'file' as const,
@@ -3211,7 +3266,10 @@ export function mountInputBar(
     store.on('context_updated', (tid) => {
       if (tid === getActiveThreadId()) updateFooter()
     }),
+    store.select(activeProjectThreadOf, updatePlacementChip),
+    onThreadPlacementsChange(updatePlacementChip),
     store.on('settings_changed', () => {
+      void refreshThreadPlacements(api)
       void refreshContainerRunsSetting()
       void refreshPlanModeSetting()
       modelPicker.refresh()

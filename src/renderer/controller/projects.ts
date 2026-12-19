@@ -35,6 +35,7 @@ import {
   type ProjectViewStateRegistry,
 } from './project-view-state.ts'
 import { showErrorToast } from '../views/toast.ts'
+import { isConfirmationDeclined } from '../confirmation-declined.ts'
 import { compactSidebarThread, type SidebarThread } from './sidebar-thread.ts'
 import {
   adoptBackgroundThreads,
@@ -404,6 +405,32 @@ export function attachProjectThreadCache(store: AppStore): () => void {
       cacheThreads(activeProjectId, threads)
     }
   })
+}
+
+/**
+ * Main rewrote a thread's history on disk (a bring-back from a Copse machine
+ * copied its turns back): drop the transcript held here, so the open thread
+ * reads it again and any other project reloads its list when next shown.
+ */
+export function reloadThreadFromDisk(
+  store: AppStore,
+  api: ApiClient,
+  projectId: string,
+  threadId: string,
+): void {
+  invalidateProjectThreadLoads(api, projectId)
+  residentThreads.delete(projectId)
+  const { activeProjectId, threads } = store.getState()
+  if (activeProjectId !== projectId) return
+  const thread = threads.find((item) => item.id === threadId)
+  // A turn streaming into it holds what disk has and more.
+  if (!thread || thread.messagesLoaded === false || thread.status === 'running') return
+  store.setState({
+    threads: threads.map((item) =>
+      item.id === threadId ? { ...item, messages: [], messagesLoaded: false } : item,
+    ),
+  })
+  store.emit('threads_changed')
 }
 
 /** Refresh main-owned checkout state after cleanup without replacing local edits. */
@@ -1118,9 +1145,7 @@ export async function addProjectFromPath(
     id = existing.id
   } else {
     id = uuid()
-    store.setState({
-      projects: [...store.getState().projects, { id, path, name: basename(path) }],
-    })
+    store.setState({ projects: [...store.getState().projects, { id, path, name: basename(path) }] })
   }
   return activateAndWait(store, api, id, path)
 }
@@ -1322,7 +1347,27 @@ export async function createNewProject(store: AppStore, api: ApiClient): Promise
   const state = store.getState()
   const threadId = state.activeThreadId ?? createThread(store)
   setThreadDraftPrompt(store, threadId, NEW_PROJECT_STARTER_PROMPT)
+  void offerProjectTrust(api, root)
   return true
+}
+
+/**
+ * Offer, once, to trust a local project the user just added themselves (Open
+ * folder or New project). Trust stays off by default and is never granted without
+ * this explicit yes: it is the gate for repo-shipped MCP servers, hooks and
+ * instructions and for the shell auto-approval tiers, so an untrusted project
+ * asks before every command. Declining leaves the project untrusted, and it is
+ * not asked again on later opens. Settings → Sources can still trust it.
+ */
+async function offerProjectTrust(api: ApiClient, root: string): Promise<void> {
+  try {
+    if ((await api.workspace.get()) !== root || (await api.workspace.isTrusted())) return
+    // Main owns the single confirmation and checks the expected root before
+    // asking and again before granting trust.
+    await api.workspace.setTrusted(true, root)
+  } catch (err: unknown) {
+    if (!isConfirmationDeclined(err)) showErrorToast('Could not trust project', err)
+  }
 }
 
 /** Parent directory of the most recently created/opened local project, else home. */
@@ -1339,7 +1384,9 @@ function lastProjectDirectory(store: AppStore): string {
 export async function addProject(store: AppStore, api: ApiClient): Promise<boolean> {
   const path = await api.workspace.open()
   if (!path) return false
+  const isNew = !findProjectByKey(store.getState().projects, undefined, path)
   await addProjectFromPath(store, api, path)
+  if (isNew) void offerProjectTrust(api, path)
   return true
 }
 

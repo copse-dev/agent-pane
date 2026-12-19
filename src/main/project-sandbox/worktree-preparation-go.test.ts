@@ -21,6 +21,7 @@ import { baseSandboxConfig } from './config.ts'
 import { setProjectSandboxEnabled } from './enabled.ts'
 import { runWorktreePreparationProcess } from './worktree-preparation.ts'
 import { inspectWorktreePreparation, prepareWorktree } from '../services/worktree-preparation.ts'
+import { skipUnlessToolInstalled } from './tool-fixture-gate.test-support.ts'
 
 function write(path: string, text: string): void {
   mkdirSync(join(path, '..'), { recursive: true })
@@ -110,7 +111,10 @@ it(
       spawnSync('go', ['version']).status !== 0 ||
       spawnSync('python3', ['--version']).status !== 0
     ) {
-      t.skip('real Go fixture requires installed Go and Python; no global tool installation')
+      skipUnlessToolInstalled(
+        t,
+        'real Go fixture requires installed Go and Python; no global tool installation',
+      )
       return
     }
     const parent = realpathSync(mkdtempSync(join(tmpdir(), 'go-preparation-test-')))

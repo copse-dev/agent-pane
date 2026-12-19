@@ -260,6 +260,24 @@ export class EgressBroker {
     })
   }
 
+  /**
+   * The run's control channel on the same link (`run-control.ts`). Messages
+   * sent before the guest attached are dropped: the caller starts talking
+   * once {@link attach} has run.
+   */
+  /** Whether a guest's link is attached. */
+  attached(): boolean {
+    return this.link !== null
+  }
+
+  control(payload: string): void {
+    this.link?.control(payload)
+  }
+
+  listenControl(listener: (payload: string) => void): void {
+    this.link?.listenControl(listener)
+  }
+
   /** Decide, then either bridge or refuse. */
   private open(id: number, target: string): void {
     const link = this.link

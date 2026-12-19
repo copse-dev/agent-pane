@@ -101,7 +101,19 @@
       "smoke": null
     },
     {
+      "prefix": "src/main/services/code-mode/",
+      "smoke": null
+    },
+    {
       "prefix": "src/main/services/container-runtime/",
+      "smoke": null
+    },
+    {
+      "prefix": "src/main/services/copse-machines/",
+      "smoke": null
+    },
+    {
+      "prefix": "src/main/services/credential-broker/",
       "smoke": null
     },
     {
@@ -197,6 +209,10 @@
       "smoke": null
     },
     {
+      "prefix": "src/main/services/ssh-worker/",
+      "smoke": null
+    },
+    {
       "prefix": "src/main/services/ssh-workspace/",
       "smoke": null
     },
@@ -213,6 +229,10 @@
     },
     {
       "prefix": "src/main/services/terminal/",
+      "smoke": null
+    },
+    {
+      "prefix": "src/main/services/turn-host/",
       "smoke": null
     },
     {
@@ -236,8 +256,17 @@
       "smoke": null
     },
     {
+      "prefix": "src/main/services/worker-protocol/",
+      "smoke": null
+    },
+    {
       "prefix": "src/main/services/workspace-fs/",
       "smoke": null
+    },
+    {
+      "prefix": "src/renderer/drawing/",
+      "smoke": null,
+      "affectedSmoke": ["tests/e2e/acp-inline-visualization.e2e.ts"]
     },
     {
       "prefix": "src/renderer/main.ts",
@@ -272,6 +301,7 @@
     {
       "prefix": "src/renderer/views/browser-pane.ts",
       "smoke": ["tests/e2e/browser-display.e2e.ts"],
+      "affectedSmoke": ["tests/e2e/acp-inline-visualization.e2e.ts"],
       "evidence": {
         "tests/e2e/browser-display.e2e.ts": "selector cls:browser-url-input, cls:browser-tabs-list-header, cls:browser-tabs-tab, cls:browser-tabs-tab-label, cls:browser-toolbar, cls:browser-nav-btn, txt:Back, cls:browser-tab-panel, cls:browser-webview-host, cls:browser-tabs-new-btn in src/renderer/views/browser-pane.ts"
       }

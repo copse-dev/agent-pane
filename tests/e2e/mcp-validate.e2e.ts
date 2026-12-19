@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { $, browser, expect } from '@wdio/globals'
-import { setComposerValue } from './helpers/composer.ts'
+import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
 import {
@@ -163,7 +163,7 @@ describe('MCP validation', () => {
     })
 
     await setComposerValue('Look up the note hello from MCP in the documentation service.')
-    await $('.submit-btn').click()
+    await submitComposer()
 
     const dialog = await $('#approval-dialog').getElement()
     await dialog.waitForDisplayed({ timeout: 30_000 })
@@ -220,13 +220,14 @@ describe('MCP validation', () => {
           },
         },
       })
-      await browser.waitUntil(
-        async () =>
-          (await browser.execute(() => window.api.mcp.list())).some(
-            (server) => server.name === 'native_fixture' && server.state === 'connected',
-          ),
-        { timeout: 30_000 },
-      )
+      // A workspace reload can clear the live registry while mcp.list still
+      // reports its earlier connected status. Await the serialized lifecycle
+      // before the model snapshots the tools for this request.
+      const servers = await browser.execute(() => window.api.mcp.reload())
+      const native = servers.find((server) => server.name === 'native_fixture')
+      assert.ok(native, 'the native fixture is discovered after reload')
+      assert.equal(native.state, 'connected')
+      assert.ok(native.tools.includes('session_set_defaults'), 'native defaults tool is registered')
       const scenario = await installMockScenario({
         title: 'Recover a native defaults error',
         turns: [
@@ -249,7 +250,7 @@ describe('MCP validation', () => {
         ],
       })
       await setComposerValue('Apply these native session defaults.')
-      await $('.submit-btn').click()
+      await submitComposer()
       const dialog = $('#approval-dialog')
       await dialog.waitForDisplayed({ timeout: 30_000 })
       await dialog.$('.approval-approve').click()
@@ -302,7 +303,7 @@ describe('MCP validation', () => {
     })
 
     await setComposerValue('Ask the documentation service to echo needs approval.')
-    await $('.submit-btn').click()
+    await submitComposer()
 
     const dialog = await $('#approval-dialog').getElement()
     await dialog.waitForDisplayed({ timeout: 30_000 })

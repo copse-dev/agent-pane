@@ -6,6 +6,7 @@ import type { RemoteArtifactDownloadRequest } from '@shared/remote-artifact-down
 import type { ApiClient, FilePathBridge } from './api.d.ts'
 import type { ClassifierProfile } from '@copse/llm/classifiers/types.ts'
 import type { GitLineSelection, PrComposerCreateRequest } from '@shared/types/git.ts'
+import type { ThreadBaseFallback } from '@shared/types/worktree.ts'
 import type { AppleSuggestionAnswer } from '@shared/types/apple-development.ts'
 import { exposePerfBridge, installPreloadPerfTracing } from './perf-bridge.ts'
 import { createWorkspaceNavigation } from './workspace-navigation.ts'
@@ -74,6 +75,8 @@ const api: ApiClient = {
     },
   },
   threadPrompts: {
+    activateGrant: (id, messageId) =>
+      ipcRenderer.invoke('thread-prompts:activate-grant', id, messageId),
     canDispatch: (projectId, parentId, childId) =>
       ipcRenderer.invoke('thread-prompts:can-dispatch', projectId, parentId, childId),
     canSubmit: (id) => ipcRenderer.invoke('thread-prompts:can-submit', id),
@@ -158,12 +161,18 @@ const api: ApiClient = {
     get: () => ipcRenderer.invoke('workspace:get'),
     set: (root: string, sshHost?: string) => ipcRenderer.invoke('workspace:set', root, sshHost),
     isTrusted: () => ipcRenderer.invoke('workspace:is-trusted'),
-    setTrusted: (trusted: boolean) => ipcRenderer.invoke('workspace:set-trusted', trusted),
+    setTrusted: (trusted: boolean, expectedRoot?: string) =>
+      ipcRenderer.invoke('workspace:set-trusted', trusted, expectedRoot),
+    trustFromApproval: (approvalId: string) =>
+      ipcRenderer.invoke('workspace:trust-from-approval', approvalId),
+    trustOfferDetails: (approvalId: string) =>
+      ipcRenderer.invoke('workspace:trust-offer-details', approvalId),
     createNewProject: (name: string, parentDir: string) =>
       ipcRenderer.invoke('workspace:create-project', name, parentDir),
     pickParentDirectory: () => ipcRenderer.invoke('workspace:pick-parent-directory'),
     getHomeDirectory: () => ipcRenderer.invoke('workspace:get-home-directory'),
-    unsandboxedProjectHooks: () => ipcRenderer.invoke('hooks:unsandboxed-project-hooks'),
+    unsandboxedProjectHooks: (root?: string) =>
+      ipcRenderer.invoke('hooks:unsandboxed-project-hooks', root),
     onOpened: (handler: (root: string) => void) => {
       const listener = (_e: Electron.IpcRendererEvent, root: string): void => {
         handler(root)
@@ -349,6 +358,10 @@ const api: ApiClient = {
       ipcRenderer.invoke('container:run-thread', request),
     getRun: (threadId: string) => ipcRenderer.invoke('container:get-run', threadId),
     stopRun: (threadId: string) => ipcRenderer.invoke('container:stop-run', threadId),
+    attendRun: (threadId: string, on: boolean) =>
+      ipcRenderer.invoke('container:attend-run', threadId, on),
+    followUpRun: (threadId: string, text: string) =>
+      ipcRenderer.invoke('container:follow-up-run', threadId, text),
     adoptRun: (projectId: string, threadId: string, runtimeId: string) =>
       ipcRenderer.invoke('container:adopt-run', projectId, threadId, runtimeId),
     modelAvailability: (models: string[]) =>
@@ -408,8 +421,16 @@ const api: ApiClient = {
     },
   },
   agent: {
-    run: (projectId, threadId, prompt, delegation) =>
-      ipcRenderer.invoke('agent:run', projectId, threadId, prompt, delegation),
+    run: (projectId, threadId, prompt, delegation, display, mobilePromptGrantId) =>
+      ipcRenderer.invoke(
+        'agent:run',
+        projectId,
+        threadId,
+        prompt,
+        delegation,
+        display,
+        mobilePromptGrantId,
+      ),
     runMachine: (request) => ipcRenderer.invoke('agent:run-machine', request),
     describeImages: (
       projectId: string,
@@ -426,6 +447,7 @@ const api: ApiClient = {
       choice: 'automatic' | 'shared' | 'worktree',
       model?: string,
       baseBranch?: string,
+      baseFallback?: ThreadBaseFallback,
     ) =>
       ipcRenderer.invoke(
         'agent:prepare-checkout',
@@ -435,6 +457,7 @@ const api: ApiClient = {
         choice,
         model,
         baseBranch,
+        baseFallback,
       ),
     renameCheckoutBranch: (projectId: string, threadId: string, title: string) =>
       ipcRenderer.invoke('agent:rename-checkout-branch', projectId, threadId, title),
@@ -448,25 +471,26 @@ const api: ApiClient = {
       ipcRenderer.invoke('agent:estimate-context', projectId, threadId, payload),
     abort: (threadId: string, reason?: 'send_now') =>
       ipcRenderer.invoke('agent:abort', threadId, reason),
+    steer: (projectId: string, threadId: string, messageId: string, runId: string) =>
+      ipcRenderer.invoke('agent:steer', projectId, threadId, messageId, runId),
     runningThreadIds: () => ipcRenderer.invoke('agent:running-thread-ids'),
     retryReview: (projectId: string, threadId: string, payload: string) =>
       ipcRenderer.invoke('agent:retry-review', projectId, threadId, payload),
-    clearHistory: (projectId: string, threadId: string) =>
-      ipcRenderer.invoke('agent:clear-history', projectId, threadId),
     refreshModelContext: () => ipcRenderer.invoke('agent:refresh-model-context'),
-    suggestTitle: (text: string) => ipcRenderer.invoke('agent:suggest-title', text),
-    suggestTerminalTitle: (text: string) =>
-      ipcRenderer.invoke('agent:suggest-terminal-title', text),
-    suggestCommandSummary: (commands: string[]) =>
-      ipcRenderer.invoke('agent:suggest-command-summary', commands),
-    suggestToolTurnSummary: (actions: string[]) =>
-      ipcRenderer.invoke('agent:suggest-tool-turn-summary', actions),
+    suggestTitle: (text, projectId, threadId) =>
+      ipcRenderer.invoke('agent:suggest-title', text, projectId, threadId),
+    suggestTerminalTitle: (text, projectId, threadId) =>
+      ipcRenderer.invoke('agent:suggest-terminal-title', text, projectId, threadId),
+    suggestCommandSummary: (commands, projectId, threadId) =>
+      ipcRenderer.invoke('agent:suggest-command-summary', commands, projectId, threadId),
+    suggestToolTurnSummary: (actions, projectId, threadId) =>
+      ipcRenderer.invoke('agent:suggest-tool-turn-summary', actions, projectId, threadId),
     suggestFollowUps: (projectId: string, threadId: string, contextJson: string) =>
       ipcRenderer.invoke('agent:suggest-follow-ups', projectId, threadId, contextJson),
     suggestPrBody: (projectId: string, threadId: string, contextJson: string) =>
       ipcRenderer.invoke('agent:suggest-pr-body', projectId, threadId, contextJson),
-    suggestNextStep: (contextJson: string) =>
-      ipcRenderer.invoke('agent:suggest-next-step', contextJson),
+    suggestNextStep: (contextJson, projectId, threadId) =>
+      ipcRenderer.invoke('agent:suggest-next-step', contextJson, projectId, threadId),
     replayPendingDecisions: () => ipcRenderer.invoke('agent:replay-pending-decisions'),
     attachTranscripts: (projectId, threadIds) =>
       ipcRenderer.invoke('agent:attach-transcripts', projectId, threadIds),
@@ -519,6 +543,7 @@ const api: ApiClient = {
         approveLabel?: string
         collapseDetails?: boolean
         approveOnceLabel?: string
+        protectedGrantReview?: boolean
         showWhileSettingsOpen?: boolean
         /** Interrupt ordinary batches and require a separate decision. */
         standalone?: boolean
@@ -545,6 +570,7 @@ const api: ApiClient = {
           approveLabel?: string
           collapseDetails?: boolean
           approveOnceLabel?: string
+          protectedGrantReview?: boolean
           showWhileSettingsOpen?: boolean
           standalone?: boolean
           allowTurnTreeLease?: boolean
@@ -720,6 +746,7 @@ const api: ApiClient = {
       remember?: boolean,
       grantScope?: 'once' | 'turn-tree',
     ) => ipcRenderer.invoke('approval:respond', id, approved, remember, grantScope),
+    openProtected: (id: string) => ipcRenderer.invoke('approval:open-protected', id),
   },
   review: {
     run: (projectId: string, threadId: string, payload: string) =>
@@ -847,10 +874,22 @@ const api: ApiClient = {
   closeConfirm: {
     respond: (id: string, confirmed: boolean) =>
       ipcRenderer.invoke('close-confirm:respond', id, confirmed),
-    onRequest: (handler: (req: { id: string; continuesAfterQuit?: boolean }) => void) => {
+    onRequest: (
+      handler: (req: {
+        id: string
+        continuesAfterQuit?: boolean
+        containerRunThreads?: string[]
+        stoppingThreads?: string[]
+      }) => void,
+    ) => {
       const listener = (
         _e: Electron.IpcRendererEvent,
-        req: { id: string; continuesAfterQuit?: boolean },
+        req: {
+          id: string
+          continuesAfterQuit?: boolean
+          containerRunThreads?: string[]
+          stoppingThreads?: string[]
+        },
       ): void => {
         handler(req)
       }
@@ -867,6 +906,16 @@ const api: ApiClient = {
     listCredentialHostIds: () => ipcRenderer.invoke('ssh-workspace:list-credential-host-ids'),
     forgetCredentials: (hostId: string) =>
       ipcRenderer.invoke('ssh-workspace:forget-credentials', hostId),
+    listHostKeyProviders: (hostId: string) =>
+      ipcRenderer.invoke('ssh-workspace:list-host-key-providers', hostId),
+    setHostKey: (hostId: string, provider: string, key: string) =>
+      ipcRenderer.invoke('ssh-workspace:set-host-key', hostId, provider, key),
+    hostUsesOwnKeys: (hostId: string) =>
+      ipcRenderer.invoke('ssh-workspace:host-uses-own-keys', hostId),
+    setHostUsesOwnKeys: (hostId: string, on: boolean) =>
+      ipcRenderer.invoke('ssh-workspace:set-host-uses-own-keys', hostId, on),
+    forgetHostKeys: (hostId: string) =>
+      ipcRenderer.invoke('ssh-workspace:forget-host-keys', hostId),
     connect: (hostId: string) => ipcRenderer.invoke('ssh-workspace:connect', hostId),
     disconnect: (hostId: string) => ipcRenderer.invoke('ssh-workspace:disconnect', hostId),
     reconnect: (hostId: string) => ipcRenderer.invoke('ssh-workspace:reconnect', hostId),
@@ -1022,6 +1071,7 @@ const api: ApiClient = {
     cancelRequestSearch: () => ipcRenderer.invoke('threads:cancel-request-search'),
     loadMessages: (projectId: string, threadId: string) =>
       ipcRenderer.invoke('threads:load-messages', projectId, threadId),
+    storedToolImage: (url: string) => ipcRenderer.invoke('threads:stored-tool-image', url),
     onPrRefs: (
       handler: (
         projectId: string,
@@ -1073,6 +1123,8 @@ const api: ApiClient = {
       threadId: string,
       message: import('@shared/types').Message,
     ) => ipcRenderer.invoke('threads:append-message', projectId, threadId, message),
+    deleteQueuedMessage: (projectId: string, threadId: string, messageId: string) =>
+      ipcRenderer.invoke('threads:delete-queued-message', projectId, threadId, messageId),
     annotateMessage: (
       projectId: string,
       threadId: string,
@@ -1098,16 +1150,10 @@ const api: ApiClient = {
     fork: (
       projectId: string,
       sourceThreadId: string,
-      targetThreadId: string,
+      targetThread: import('@shared/types').Thread,
       throughMessageId?: string,
     ) =>
-      ipcRenderer.invoke(
-        'threads:fork',
-        projectId,
-        sourceThreadId,
-        targetThreadId,
-        throughMessageId,
-      ),
+      ipcRenderer.invoke('threads:fork', projectId, sourceThreadId, targetThread, throughMessageId),
     backlinks: (projectId: string, kind: 'url' | 'thread', target: string) =>
       ipcRenderer.invoke('threads:backlinks', projectId, kind, target),
     pendingApprovals: (projectId: string, threadId: string) =>
@@ -1332,6 +1378,39 @@ const api: ApiClient = {
     invitation: () => ipcRenderer.invoke('machines:invitation'),
     revoke: (id: string) => ipcRenderer.invoke('machines:revoke', id),
   },
+  copseMachines: {
+    view: () => ipcRenderer.invoke('copse-machines:view'),
+    start: (provider?: 'docker' | 'scaleway') =>
+      ipcRenderer.invoke('copse-machines:start', provider),
+    setScaleway: (
+      settings: import('@shared/copse-machines.ts').CopseScalewaySettings,
+      secretKey?: string,
+    ) => ipcRenderer.invoke('copse-machines:set-scaleway', settings, secretKey),
+    stop: (id: string) => ipcRenderer.invoke('copse-machines:stop', id),
+    resume: (id: string) => ipcRenderer.invoke('copse-machines:resume', id),
+    teardown: (id: string) => ipcRenderer.invoke('copse-machines:teardown', id),
+    forget: (id: string) => ipcRenderer.invoke('copse-machines:forget', id),
+    refusals: (id: string) => ipcRenderer.invoke('copse-machines:refusals', id),
+    allow: (id: string, rule: string) => ipcRenderer.invoke('copse-machines:allow', id, rule),
+    disallow: (id: string, rule: string) => ipcRenderer.invoke('copse-machines:disallow', id, rule),
+    threadPlacements: () => ipcRenderer.invoke('copse-machines:thread-placements'),
+    moveThread: (projectId: string, threadId: string, hostId: string) =>
+      ipcRenderer.invoke('copse-machines:move-thread', projectId, threadId, hostId),
+    bringThreadBack: (projectId: string, threadId: string) =>
+      ipcRenderer.invoke('copse-machines:bring-thread-back', projectId, threadId),
+    takeThreadNotices: () => ipcRenderer.invoke('copse-machines:take-thread-notices'),
+    onThreadsChanged: (callback: () => void) => {
+      const listener = (): void => {
+        callback()
+      }
+      ipcRenderer.on('copse-machines:threads-changed', listener)
+      return () => {
+        ipcRenderer.removeListener('copse-machines:threads-changed', listener)
+      }
+    },
+    letThreadGo: (projectId: string, threadId: string) =>
+      ipcRenderer.invoke('copse-machines:let-thread-go', projectId, threadId),
+  },
   classifiers: {
     list: () => ipcRenderer.invoke('classifiers:list'),
     save: (profile: ClassifierProfile) => ipcRenderer.invoke('classifiers:save', profile),
@@ -1381,6 +1460,12 @@ const api: ApiClient = {
       // bundles that don't render the picker don't reset the user's choice.
       shellAutoApprovalLevel?: AutoApprovalLevel
     }) => ipcRenderer.invoke('settings:set-security', prefs),
+    setSchedulesRunWhileClosed: (on: boolean) =>
+      ipcRenderer.invoke('settings:set-schedules-run-while-closed', on),
+    setMobileConnectedWhileClosed: (on: boolean) =>
+      ipcRenderer.invoke('settings:set-mobile-connected-while-closed', on),
+    revokeSandboxReadFolder: (projectRoot: string, folder: string) =>
+      ipcRenderer.invoke('settings:revoke-sandbox-read-folder', projectRoot, folder),
     getKey: (provider: string) => ipcRenderer.invoke('settings:get-key', provider),
     getKeyEncrypted: (provider: string) =>
       ipcRenderer.invoke('settings:get-key-encrypted', provider),
@@ -2046,6 +2131,12 @@ if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') {
     requestCloseConfirm() {
       return ipcRenderer.invoke('test:requestCloseConfirm')
     },
+    setCloseConfirmContainerRuns(threadIds: string[]) {
+      return ipcRenderer.invoke('test:setCloseConfirmContainerRuns', threadIds)
+    },
+    emitContainerRun(progress: unknown) {
+      return ipcRenderer.invoke('test:emitContainerRun', progress)
+    },
     createMainWindow() {
       return ipcRenderer.invoke('test:createMainWindow')
     },
@@ -2060,6 +2151,9 @@ if (__COPSE_TEST_SCENARIOS__ && process.env['COPSE_E2E'] === '1') {
     },
     requestRemoteWatcherInstallApproval() {
       return ipcRenderer.invoke('test:requestRemoteWatcherInstallApproval')
+    },
+    startSshWorker(hostId: string) {
+      return ipcRenderer.invoke('test:startSshWorker', hostId)
     },
     emitAgentChunks(threadId: string, chunks: unknown[]) {
       return ipcRenderer.invoke('test:emitAgentChunks', threadId, chunks)

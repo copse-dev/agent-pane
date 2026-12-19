@@ -453,6 +453,29 @@ async function resolveRemoteAgentPath(
 ): Promise<string | null> {
   const conn = getSshConnectionManager().getConnection(hostId)
   if (!conn) return null // connect() was called just above; if it's gone, let the spawn surface it.
+  return await resolveAgentPathOn(
+    conn,
+    command,
+    remoteHostLabel(hostId),
+    loginShell,
+    allowInstall,
+    signal,
+  )
+}
+
+/**
+ * {@link resolveRemoteAgentPath} on any machine `conn` runs commands on: the
+ * SSH host from the app, or the host itself from Copse's worker there
+ * (`acp-host-agent-path.ts`).
+ */
+export async function resolveAgentPathOn(
+  conn: Pick<SshConnection, 'execArgv'>,
+  command: string,
+  hostLabel: string,
+  loginShell: string,
+  allowInstall = true,
+  signal?: AbortSignal,
+): Promise<string | null> {
   const script = remoteAgentProbeScript(command)
   const attempts: string[][] = [
     [loginShell, '-lc', script],
@@ -500,9 +523,8 @@ async function resolveRemoteAgentPath(
   // npm on a server — which is exactly the step auto-setup performs for them on
   // a local agent — offer to install it here, then re-detect once.
   if (allowInstall) {
-    const hostLabel = remoteHostLabel(hostId)
     if (await installRemoteAcpAgent(conn, command, hostLabel, loginShell, signal)) {
-      return await resolveRemoteAgentPath(command, hostId, loginShell, false, signal)
+      return await resolveAgentPathOn(conn, command, hostLabel, loginShell, false, signal)
     }
   }
 

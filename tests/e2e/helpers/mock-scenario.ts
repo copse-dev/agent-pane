@@ -21,11 +21,14 @@ export interface ScenarioBridge {
   getErrorToasts(): string[]
   requestSshPrompt(prompt: string, kind: 'confirm' | 'secret'): Promise<unknown>
   requestCloseConfirm(): Promise<boolean>
+  setCloseConfirmContainerRuns(threadIds: string[]): Promise<void>
+  emitContainerRun(progress: unknown): Promise<void>
   createMainWindow(): Promise<void>
   markQuit(): Promise<void>
   openWorkspace(root: string): Promise<unknown>
   requestAcpPackageInstallApproval(scenario?: 'install' | 'upgrade' | 'mixed'): Promise<unknown>
   requestRemoteWatcherInstallApproval(): Promise<unknown>
+  startSshWorker(hostId: string): Promise<unknown>
   emitAgentChunks(threadId: string, chunks: unknown[]): Promise<void>
   emitApprovalRequests(requests: unknown): Promise<void>
   cancelApprovalRequest(id: string): Promise<void>
@@ -43,6 +46,12 @@ export interface ScenarioHandle {
   /** Wait until the first `count` scripted user turns have finished. */
   waitForTurns(count: number, timeoutMs?: number): Promise<void>
   assertComplete(): Promise<void>
+  /**
+   * The app that held this scenario was killed before it finished: its
+   * registration went with it, so nothing is left to check. The test asserts
+   * what it served some other way.
+   */
+  lostWithApp(): void
 }
 
 const installed: string[] = []
@@ -156,6 +165,9 @@ export async function installMockScenario(
         if (!bridge) throw new Error('The test scenario bridge is unavailable')
         await bridge.assertMockScenarioComplete(scenarioId)
       }, id)
+      verified.add(id)
+    },
+    lostWithApp(): void {
       verified.add(id)
     },
   }

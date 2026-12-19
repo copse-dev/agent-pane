@@ -1,3 +1,5 @@
+import { expectSeededMainBranch } from './helpers/branch-readiness.ts'
+import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { $, browser, expect } from '@wdio/globals'
 import { resetUserData, seedEmptyProject, seedStableWorkspace } from './helpers/seed-config.ts'
 import { setComposerValue, submitComposer } from './helpers/composer.ts'
@@ -8,6 +10,7 @@ import { waitForAgentIdle } from './helpers.ts'
 describe('package install approval', () => {
   before(async () => {
     resetUserData()
+    writeE2eEnv({ COPSE_PANEL_MOCK_BRANCH: '' })
     seedEmptyProject(seedStableWorkspace(), 'e2e-install-approval-project', {
       subagentsEnabled: false,
       model: 'claude-sonnet-4-6',
@@ -96,6 +99,7 @@ describe('package install approval', () => {
     expect(primaryAppearance?.color).toBe('rgb(68, 68, 68)')
     expect(primaryAppearance?.contrast ?? 0).toBeGreaterThanOrEqual(4.5)
 
+    await expectSeededMainBranch('e2e-install-approval-project')
     await saveAppScreenshot('install-approval-dialog.png')
 
     await dialog.$('.approval-reject').click()

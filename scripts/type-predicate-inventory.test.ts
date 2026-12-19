@@ -92,7 +92,6 @@ const ASSERTED_PREDICATES: Readonly<Record<string, readonly string[]>> = {
   'src/main/services/worktree-manager.ts': ['assertWorktreeMetadata'],
   'src/renderer/popout/pane-popout-seed.ts': ['isPopoutSeedEnvelope'],
   'src/renderer/ui/actions.ts': ['isUiActionsOptions'],
-  'src/renderer/views/approval-dialog.ts': ['(anonymous)'],
   'src/renderer/views/ask-user-dialog.ts': ['(anonymous)'],
   'src/renderer/views/browser-pane.ts': ['isBrowserPopoutSeed'],
   'src/renderer/views/conversation.ts': ['(anonymous)'],

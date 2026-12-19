@@ -67,6 +67,9 @@ function setup(options: {
       }
     },
     getAuthority: () => (options.authority === false ? null : authority),
+    cancel: () => {
+      events.push('cancel')
+    },
     idleMs: 1_000,
   }
   return {
@@ -126,6 +129,18 @@ describe('agent-initiated turn lease', () => {
     assert.ok(!t.events.includes('bind'))
     t.lease.end()
     assert.ok(!t.events.includes('unbind'), 'it must not clear a context it never set')
+  })
+
+  it('stops a turn the host refuses after a quit, and an over-budget one it never cancels', async () => {
+    const t = setup({ claims: [{ status: 'refused' }] })
+    t.lease.begin()
+    assert.equal(await t.pending(), null)
+    assert.ok(t.events.includes('cancel'))
+    assert.ok(!t.events.includes('bind'))
+    const declined = setup({ claims: [{ status: 'budget-exhausted' }], confirm: false })
+    declined.lease.begin()
+    assert.equal(await declined.pending(), null)
+    assert.ok(!declined.events.includes('cancel'))
   })
 
   it('fails closed when no authority is installed', async () => {

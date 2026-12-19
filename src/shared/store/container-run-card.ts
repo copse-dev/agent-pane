@@ -35,6 +35,8 @@ export const CONTAINER_RUN_TOOL = 'container_run'
  * does the work, so the card needs neither the API nor the store.
  */
 export const CONTAINER_RUN_ADOPT_EVENT = 'container-run-adopt'
+/** Asks the run control to stop the live run a card shows (R5 step 3). */
+export const CONTAINER_RUN_STOP_EVENT = 'container-run-stop'
 
 /** What the card carries as the call's arguments: the ask, and the run it became. */
 export interface ContainerRunToolArgs {
@@ -153,6 +155,7 @@ export function containerRunSummary(progress: ContainerRunProgress): string | nu
   if (isLive(progress)) return null
   const result = progress.record?.result ?? null
   const ref = progress.record?.carryOut.ref ?? null
+  if (progress.phase === 'failed' && progress.stoppedByUser === true) return 'Stopped by you'
   if (progress.phase === 'failed') return `Failed: ${progress.error ?? 'the run did not complete'}`
   if (!result) return 'Finished without a result'
   const commits =
@@ -225,6 +228,25 @@ function logMessage(progress: ContainerRunProgress): SubagentMessage | null {
   }
 }
 
+/** A watched turn whose run is over: a call it never saw finish did not. */
+function settleWatched(messages: readonly SubagentMessage[]): SubagentMessage[] {
+  return messages.map((message) => ({
+    ...message,
+    toolCalls: message.toolCalls.map((call) =>
+      call.status === 'running'
+        ? { ...call, status: 'error', result: 'no result: the run ended before this tool finished' }
+        : call,
+    ),
+  }))
+}
+
+/** A transcript whose roles the guest wrote: none of it is the user's. */
+function asTheAgent(messages: readonly SubagentMessage[]): SubagentMessage[] {
+  return messages.map((message) =>
+    message.role === 'user' ? { ...message, role: 'assistant' } : message,
+  )
+}
+
 /** The tool call the card is, rebuilt whole from one progress snapshot. */
 export function containerRunToolCall(progress: ContainerRunProgress): ToolCall {
   const id = containerRunToolCallId(progress)
@@ -239,8 +261,22 @@ export function containerRunToolCall(progress: ContainerRunProgress): ToolCall {
     continuedFrom: progress.continuedFrom,
     report: progress.record?.result?.finalText ?? null,
   }
-  const transcript = progress.record?.transcript ?? []
-  const log = logMessage(progress)
+  // The record's transcript once the run ends; until then what the turn has
+  // come to so far (R5), which takes the log's place while the turn moves. A
+  // run that ended without a transcript of its own keeps what was watched,
+  // with nothing still running, and shows its log again for why it ended.
+  const ended = progress.phase === 'finished' || progress.phase === 'failed'
+  const watched = progress.transcript ?? []
+  // A run stopped by force writes no transcript of its own: what was watched
+  // is the only account of the turn, so it stays.
+  // A record from a build before the host attributed roles keeps the guest's.
+  const recorded =
+    progress.record?.userAttributed === true
+      ? progress.record.transcript
+      : asTheAgent(progress.record?.transcript ?? [])
+  const transcript = recorded.length > 0 ? recorded : ended ? settleWatched(watched) : watched
+  const watching = !ended && transcript.length > 0
+  const log = watching ? null : logMessage(progress)
   const session: SubagentSession = {
     id: progress.runtimeId ?? id,
     kind: 'container',
@@ -249,6 +285,7 @@ export function containerRunToolCall(progress: ContainerRunProgress): ToolCall {
     summary: containerRunSummary(progress),
     messages: log ? [...transcript, log] : transcript,
     model: progress.model,
+    userAttributed: true,
   }
   if (progress.record?.result) {
     session.usage = {

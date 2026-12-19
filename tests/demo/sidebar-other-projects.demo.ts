@@ -1,5 +1,6 @@
 import { $, $$, browser, expect } from '@wdio/globals'
 import { saveAppScreenshot } from '../e2e/helpers/screenshot.ts'
+import { pinDemoClock } from './helpers/fixed-clock.ts'
 
 // Threads of projects that were never opened this session still show their titles:
 // they are read in the background after startup, so the Status grouping lists them
@@ -12,6 +13,9 @@ async function titles(): Promise<string[]> {
 
 describe('sidebar listing projects not opened yet', () => {
   before(async () => {
+    // The scenario's threads are dated FIXED_TIME; without a pinned clock their
+    // row ages ("129d") grow every day and the references drift nightly.
+    await pinDemoClock()
     await browser.url('about:blank')
     await browser.url('/?scenario=sidebar-other-projects')
     await $('.chats-list .chat-title').waitForExist({ timeout: 30_000 })

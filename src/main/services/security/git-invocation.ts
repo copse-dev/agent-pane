@@ -69,12 +69,15 @@ const INTERNAL_GIT_COMMANDS = new Set([
  * Do not replace them with a preflight scan: config can change after inspection.
  * In particular, hooksPath does NOT disable core.fsmonitor (GitSpawn).
  */
-const INTERNAL_GIT_CONFIG = [
+export const INTERNAL_GIT_CONFIG = [
   'core.fsmonitor=false',
   'core.hooksPath=/dev/null',
   // fetch and push run this program to list an alternate object store's refs
-  // when the checkout has `objects/info/alternates`. Empty means unset: Git
-  // lists those refs itself, which only feeds negotiation.
+  // when the checkout has `objects/info/alternates`. Empty does not restore
+  // Git's built-in listing: Git tries to run an empty command, fails, and
+  // offers none of the alternate's refs to the negotiation. A caller that
+  // borrows objects through alternates must seed its own refs (see
+  // default-branch-fetch.ts), or the fetch downloads the full history (#4407).
   'core.alternateRefsCommand=',
   'core.pager=cat',
   'color.ui=false',
@@ -90,6 +93,26 @@ const INTERNAL_GIT_CONFIG = [
 
 export type GitConfigPolicy = 'internal' | 'internal-network' | 'user-command'
 
+/** A filter driver name `filterOffArgs` can write as a `-c` override. */
+const FILTER_NAME = /^[^\s=]{1,200}$/
+const FILTER_OFF = /^filter\.[^\s=]{1,200}\.(?:(?:smudge|clean|process)=|required=false)$/
+
+/**
+ * `-c` overrides that turn off every named content filter for one internal
+ * command: no smudge, clean or process program runs, and a missing one is no
+ * error. Git LFS is a filter like any other. Throws for a name that cannot be
+ * written as an override, so a caller never runs with a filter left on.
+ */
+export function filterOffArgs(names: readonly string[]): string[] {
+  return names.flatMap((name) => {
+    if (!FILTER_NAME.test(name)) throw new Error('A content filter’s name cannot be turned off.')
+    return ['smudge=', 'clean=', 'process=', 'required=false'].flatMap((setting) => [
+      '-c',
+      `filter.${name}.${setting}`,
+    ])
+  })
+}
+
 /** Host-created signer bridge, never model-supplied configuration. */
 export interface GitSigningBridge {
   program: string
@@ -104,8 +127,13 @@ export function withGitInvocationArgs(
   const identity: string[] = []
   let remaining = args
   // The shared snapshot builder supplies identity with -c. These two data
-  // values cannot select an executable; no other global override is accepted.
-  while (remaining[0] === '-c' && /^user\.(name|email)=/.test(remaining[1] ?? '')) {
+  // values cannot select an executable. A content filter turned off for one
+  // command (`filterOffArgs`) is the only other override accepted: an empty
+  // program or `required=false` selects nothing to run.
+  while (
+    remaining[0] === '-c' &&
+    (/^user\.(name|email)=/.test(remaining[1] ?? '') || FILTER_OFF.test(remaining[1] ?? ''))
+  ) {
     identity.push(...remaining.slice(0, 2))
     remaining = remaining.slice(2)
   }

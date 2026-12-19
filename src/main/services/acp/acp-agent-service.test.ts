@@ -1,5 +1,6 @@
 import { describe, it, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
+import { setSshHostWorker } from './acp-host-worker.ts'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -949,6 +950,16 @@ describe('remote ACP agents are never treated as sandboxed', () => {
       }),
       { sandboxed: false, contained: false, remote: true },
     )
+  })
+
+  it("resolves an agent in Copse's worker on an SSH host as remote too", () => {
+    setSshHostWorker('dev box')
+    try {
+      assert.deepEqual(local(), { sandboxed: false, contained: false, remote: true })
+    } finally {
+      setSshHostWorker(null)
+    }
+    assert.deepEqual(local(), { sandboxed: true, contained: false, remote: false })
   })
 
   it('keeps the turn on one placement when ACP-over-SSH is toggled mid-turn', async () => {

@@ -203,4 +203,82 @@ describe('SSH settings section', function () {
     await expect($('.context-menu-item*=Open remote project')).toBeDisplayed()
     await saveAppScreenshot('ssh-projects-pane-after-enable.png')
   })
+
+  it("lays out a host's own keys under it, and saves one only where it can be encrypted", async () => {
+    await browser.keys('Escape')
+    await $('[aria-label="Settings"]').click()
+    await $('.settings-nav-btn[data-section="ssh"]').click()
+    const sshSection = settingsSection('ssh')
+    const row = sshSection.$('.ssh-host-row')
+    // Folded until opened, so the host list stays one line a host.
+    await expect(row.$('.ssh-host-keys-summary')).toHaveText(
+      'Runs while this computer is closed: off',
+    )
+    await expect(row.$('.ssh-host-keys .field-hint')).not.toBeDisplayed()
+    await row.$('.ssh-host-keys-summary').click()
+    await expect(row.$('.ssh-host-keys')).toBeDisplayed()
+    await expect(row.$('.ssh-host-keys .field-hint')).toHaveText(
+      expect.stringContaining('keep using them until you revoke them at the provider'),
+    )
+    // The key box takes a line of its own under the host, not a third column.
+    const layout = await browser.execute(() => {
+      const hostRow = document.querySelector('.settings-section[data-section="ssh"] .ssh-host-row')
+      const summary = hostRow?.querySelector('.ssh-host-summary')?.getBoundingClientRect()
+      const keys = hostRow?.querySelector('.ssh-host-keys')?.getBoundingClientRect()
+      const rowBox = hostRow?.getBoundingClientRect()
+      if (!summary || !keys || !rowBox) return null
+      return {
+        summaryBottom: summary.bottom,
+        keysTop: keys.top,
+        keysWidth: keys.width,
+        rowWidth: rowBox.width,
+      }
+    })
+    assert.ok(layout, 'the host row and its keys must render')
+    assert.ok(layout.keysTop >= layout.summaryBottom, 'the keys sit below the host summary')
+    assert.ok(layout.keysWidth >= layout.rowWidth - 1, "the keys take the row's full width")
+    await assertKitButtonChrome('.ssh-host-key-save', 'secondary')
+
+    await row.$('.ssh-host-key-provider').selectByAttribute('value', 'anthropic')
+    await row.$('.ssh-host-key-input').setValue('sk-e2e-host-key')
+    await browser.execute(() => {
+      document.querySelector<HTMLButtonElement>('.ssh-host-key-save')?.click()
+    })
+    const saved = await browser.waitUntil(
+      async () => {
+        if (await sshSection.$('.ssh-host-key').isExisting()) return 'saved'
+        const status = await sshSection.$('.ssh-host-status').getText()
+        return status.includes('not saved') ? 'refused' : false
+      },
+      { timeout: 10_000, timeoutMsg: 'the key was neither saved nor refused' },
+    )
+    // The key itself never comes back to the window.
+    assert.ok(!(await sshSection.getHTML()).includes('sk-e2e-host-key'))
+    if (saved === 'saved') {
+      await expect(sshSection.$('.ssh-host-key')).toHaveText(
+        expect.stringContaining('Anthropic key saved'),
+      )
+      await expect(sshSection.$('.ssh-host-keys-summary')).toHaveText(
+        'Runs while this computer is closed: on, with keys just for this host (Anthropic)',
+      )
+      await assertKitButtonChrome('.ssh-host-key-remove', 'secondary')
+      await saveElementScreenshot(
+        '.settings-section[data-section="ssh"] .ssh-host-row',
+        'settings-ssh-host-key.png',
+      )
+      await browser.execute(() => {
+        document.querySelector<HTMLButtonElement>('.ssh-host-key-remove')?.click()
+      })
+      await expect(sshSection.$('.ssh-host-key')).not.toBeExisting()
+    } else {
+      // A runner with no keyring stores nothing rather than plain text.
+      await expect(sshSection.$('.ssh-host-status')).toHaveText(
+        expect.stringContaining('no keychain to encrypt it'),
+      )
+      await saveElementScreenshot(
+        '.settings-section[data-section="ssh"] .ssh-host-row',
+        'settings-ssh-host-key-refused.png',
+      )
+    }
+  })
 })

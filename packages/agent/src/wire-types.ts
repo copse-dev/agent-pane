@@ -329,6 +329,12 @@ export interface SubagentSession {
   agentName?: string
   /** `color` from the definition's frontmatter, for the card's accent. */
   agentColor?: string
+  /**
+   * `kind: 'container'` only: set when the app decided which messages are the
+   * user's, so a `user` message is drawn as the user's. A container card saved
+   * without it has guest-written roles, and all of it is drawn as the agent's.
+   */
+  userAttributed?: true
 }
 
 /** Which part of the assembled prompt a breakdown segment represents. */

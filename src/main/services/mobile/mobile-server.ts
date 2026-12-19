@@ -32,12 +32,15 @@ import { createRelayIngress } from './relay-ingress.ts'
 import { MobileDevices } from './mobile-devices.ts'
 import { loadPageAssets } from './page-assets.ts'
 import { loadRemoteAssets } from './remote-assets.ts'
-import { remoteInterface } from './remote-interface.ts'
+import { remoteInterface, type RemoteInterface } from './remote-interface.ts'
 import { remoteHttp } from './remote-http.ts'
 import { isVirtualInterface } from './default-route.ts'
 import { ClientPairings } from '../clients/client-pairings.ts'
 import type { PublicIdentity } from '../remote-names/names-service.ts'
 import { clientLabelSchema, type ClientAccess } from '../../../shared/client-auth.ts'
+import { MOBILE_PORT } from '../../../shared/mobile-server.ts'
+
+export { MOBILE_PORT }
 
 /** The complete data surface available to a paired phone. */
 export const MOBILE_READ_DISPATCH = Object.freeze({
@@ -46,8 +49,6 @@ export const MOBILE_READ_DISPATCH = Object.freeze({
   threadImage: mobileThreadImage,
 })
 
-/** A stable origin preserves the phone's paired token across Copse restarts. */
-export const MOBILE_PORT = 42773
 const pairSchema = z.strictObject({ label: clientLabelSchema })
 const idPattern = /^[\w-]{1,128}$/
 
@@ -219,6 +220,8 @@ export async function startMobileServer(options: {
    */
   shellFraming?: () => boolean
   assetsDir?: string
+  /** Where the shared chat's state comes from: the app's renderer, or the turn host's stores. */
+  remote?: RemoteInterface
   onDevicesChanged?: () => void
   onStop?: () => void
 }): Promise<MobileServer> {
@@ -429,7 +432,7 @@ export async function startMobileServer(options: {
         send(res, 400, { error: 'Invalid remote request.' })
         return
       }
-      const result = await remoteHttp(remoteInterface, authorized, body, scope)
+      const result = await remoteHttp(options.remote ?? remoteInterface, authorized, body, scope)
       const state = req.method === 'GET' && result.status === 200 ? result.body : null
       let spec: ResponseSpec
       if (typeof state === 'object' && state !== null) {

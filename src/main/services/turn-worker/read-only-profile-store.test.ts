@@ -64,4 +64,39 @@ describe('readOnlyProfileStoreFactory', () => {
     assert.deepEqual(factory({ name: 'broken' }).listKeys(), [])
     assert.deepEqual(factory({ name: 'absent' }).listKeys(), [])
   })
+
+  it('reports every change with its value, and reloads open stores in place', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ro-profile-change-'))
+    dirs.push(dir)
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ theme: 'dark', model: 'a' }))
+    const changes: unknown[] = []
+    const factory = readOnlyProfileStoreFactory(
+      await readProfileStores(dir),
+      undefined,
+      (store, change) => changes.push([store, change]),
+    )
+    const settings = factory({ name: 'settings' })
+    settings.set('model', 'b')
+    settings.setMany?.({ a: 1, b: 2 })
+    settings.delete('theme')
+    settings.deleteKeys(['a'])
+    // Each says what the key held before, for a kept write to be checked.
+    assert.deepEqual(changes, [
+      ['settings', [{ key: 'model', value: 'b', prior: { value: 'a' } }]],
+      [
+        'settings',
+        [
+          { key: 'a', value: 1, prior: {} },
+          { key: 'b', value: 2, prior: {} },
+        ],
+      ],
+      ['settings', [{ key: 'theme', deleted: true, prior: { value: 'dark' } }]],
+      ['settings', [{ key: 'a', deleted: true, prior: { value: 1 } }]],
+    ])
+
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ theme: 'light' }))
+    factory.reload(await readProfileStores(dir))
+    assert.deepEqual(settings.listKeys(), ['theme'])
+    assert.equal(settings.get('theme'), 'light')
+  })
 })

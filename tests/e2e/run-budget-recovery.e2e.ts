@@ -17,7 +17,7 @@ import {
   writeSettings,
 } from './helpers/seed-config.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
-import { setComposerValue, submitComposer } from './helpers/composer.ts'
+import { acceptProtectedPrompt, setComposerValue, submitComposer } from './helpers/composer.ts'
 import { parkPointer, saveAppScreenshot } from './helpers/screenshot.ts'
 import { frameInTranscript } from './helpers/sticky-prompt.ts'
 import { removeE2eTree } from './helpers/remove-tree.ts'
@@ -52,6 +52,29 @@ function respond(
   response.end(
     `data: ${JSON.stringify({ id: 'budget-fixture', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: call ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`,
   )
+}
+
+// Review only the prompt dispatched by this explicit human action.
+async function reviewHumanPrompt(action: () => Promise<void>, expectedText: string): Promise<void> {
+  const mainHandle = await browser.getWindowHandle()
+  const handlesBefore = await browser.getWindowHandles()
+  const threadId = await $('.chat-row.selected').getAttribute('data-thread-id')
+  if (!threadId) throw new Error('The human prompt must target the selected thread')
+  const threadTitle = await $('.chat-row.selected .chat-title').getText()
+  await action()
+  await browser.waitUntil(
+    async () =>
+      (await browser.getWindowHandles()).some((handle) => !handlesBefore.includes(handle)),
+    { timeout: 15_000, timeoutMsg: 'Expected this human action to open protected review' },
+  )
+  const reviewHandle = (await browser.getWindowHandles()).find(
+    (handle) => !handlesBefore.includes(handle),
+  )
+  if (!reviewHandle) throw new Error('The human prompt review window is missing')
+  await browser.switchToWindow(reviewHandle)
+  await expect($('#protected-prompt-text')).toHaveValue(expectedText)
+  await expect($('#protected-prompt-thread')).toHaveText(`${threadTitle} — ${threadId}`)
+  await acceptProtectedPrompt(mainHandle, handlesBefore)
 }
 
 describe('productive run budget and explicit checkpoint continuation', function () {
@@ -145,6 +168,7 @@ describe('productive run budget and explicit checkpoint continuation', function 
     resetUserData()
     seedEmptyProject(root, PROJECT)
     writeSettings({
+      windowBounds: { width: 1280, height: 900 },
       model: MODEL,
       smallTasksModel: 'budget-fixture:titles',
       nextStepSuggestionEnabled: false,
@@ -196,7 +220,9 @@ describe('productive run budget and explicit checkpoint continuation', function 
     await parkPointer()
     await saveAppScreenshot('run-budget-checkpoint-paused.png')
     continuing = true
-    await card.$('.turn-recovery-button').click()
+    await reviewHumanPrompt(async () => {
+      await card.$('.turn-recovery-button').click()
+    }, INTERRUPTED_TURN_CONTINUATION)
     await waitForAgentIdle(30_000)
     assert.equal(continuationCalls, 1)
     assert.equal(statSync(join(root, 'phase-1.txt')).mtimeMs, checkpointTime)
@@ -341,56 +367,66 @@ describe('productive run budget and explicit checkpoint continuation', function 
     )
     await parkPointer()
     await saveAppScreenshot('run-budget-exhausted-plan-summary.png')
-    await saveAppScreenshot('run-budget-exhausted-plan-recovery.png', undefined, async () => {
-      const frame = await frameInTranscript(['[data-turn-recovery-card]'])
-      assert.ok(frame.fits, `the recovery card must fit the transcript: ${JSON.stringify(frame)}`)
-      const bounds = await browser.execute(() => {
-        const recovery = document.querySelector('[data-turn-recovery-card]')
-        const list = document.querySelector('.messages-list')
-        const app = document.getElementById('app')
-        const composer = document.getElementById('input-bar')
-        const button = recovery?.querySelector('button')
-        if (!recovery || !list || !app || !composer || !button)
-          throw new Error('The recovery view is missing')
-        const cardRect = recovery.getBoundingClientRect()
-        const listRect = list.getBoundingClientRect()
-        const appRect = app.getBoundingClientRect()
-        const composerRect = composer.getBoundingClientRect()
-        const buttonRect = button.getBoundingClientRect()
-        return {
-          top: cardRect.top,
-          bottom: cardRect.bottom,
-          cardHeight: cardRect.height,
-          cardClientHeight: recovery.clientHeight,
-          cardScrollHeight: recovery.scrollHeight,
-          visibleTop: Math.max(listRect.top, appRect.top),
-          visibleBottom: Math.min(listRect.bottom, appRect.bottom, composerRect.top),
-          listTop: listRect.top,
-          listBottom: listRect.bottom,
-          listClientHeight: list.clientHeight,
-          listScrollHeight: list.scrollHeight,
-          listScrollTop: list.scrollTop,
-          listOverflow: getComputedStyle(list).overflowY,
-          appTop: appRect.top,
-          appBottom: appRect.bottom,
-          appWidth: appRect.width,
-          appHeight: appRect.height,
-          composerTop: composerRect.top,
-          buttonTop: buttonRect.top,
-          buttonBottom: buttonRect.bottom,
-          windowWidth: window.innerWidth,
-          windowHeight: window.innerHeight,
-        }
-      })
-      // Match frameInTranscript's one-pixel allowance for fractional scroll rounding.
-      assert.ok(
-        bounds.top >= bounds.visibleTop - 1 && bounds.bottom <= bounds.visibleBottom + 1,
-        `the complete recovery card must fit the captured scrollport after resize: ${JSON.stringify(bounds)}`,
-      )
-      assert.ok(
-        bounds.buttonTop >= bounds.visibleTop && bounds.buttonBottom <= bounds.visibleBottom,
-        `Continue task must be fully visible: ${JSON.stringify(bounds)}`,
-      )
-    })
+    await saveAppScreenshot(
+      'run-budget-exhausted-plan-recovery.png',
+      { width: 1280, height: 900 },
+      async () => {
+        const frame = await frameInTranscript([
+          '.msg-assistant .message-text',
+          '[data-turn-recovery-card]',
+        ])
+        assert.ok(
+          frame.fits,
+          `the full limit explanation and recovery card must fit the transcript: ${JSON.stringify(frame)}`,
+        )
+        const bounds = await browser.execute(() => {
+          const recovery = document.querySelector('[data-turn-recovery-card]')
+          const list = document.querySelector('.messages-list')
+          const app = document.getElementById('app')
+          const composer = document.getElementById('input-bar')
+          const button = recovery?.querySelector('button')
+          if (!recovery || !list || !app || !composer || !button)
+            throw new Error('The recovery view is missing')
+          const cardRect = recovery.getBoundingClientRect()
+          const listRect = list.getBoundingClientRect()
+          const appRect = app.getBoundingClientRect()
+          const composerRect = composer.getBoundingClientRect()
+          const buttonRect = button.getBoundingClientRect()
+          return {
+            top: cardRect.top,
+            bottom: cardRect.bottom,
+            cardHeight: cardRect.height,
+            cardClientHeight: recovery.clientHeight,
+            cardScrollHeight: recovery.scrollHeight,
+            visibleTop: Math.max(listRect.top, appRect.top),
+            visibleBottom: Math.min(listRect.bottom, appRect.bottom, composerRect.top),
+            listTop: listRect.top,
+            listBottom: listRect.bottom,
+            listClientHeight: list.clientHeight,
+            listScrollHeight: list.scrollHeight,
+            listScrollTop: list.scrollTop,
+            listOverflow: getComputedStyle(list).overflowY,
+            appTop: appRect.top,
+            appBottom: appRect.bottom,
+            appWidth: appRect.width,
+            appHeight: appRect.height,
+            composerTop: composerRect.top,
+            buttonTop: buttonRect.top,
+            buttonBottom: buttonRect.bottom,
+            windowWidth: window.innerWidth,
+            windowHeight: window.innerHeight,
+          }
+        })
+        // Match frameInTranscript's one-pixel allowance for fractional scroll rounding.
+        assert.ok(
+          bounds.top >= bounds.visibleTop - 1 && bounds.bottom <= bounds.visibleBottom + 1,
+          `the complete recovery card must fit the captured scrollport after resize: ${JSON.stringify(bounds)}`,
+        )
+        assert.ok(
+          bounds.buttonTop >= bounds.visibleTop && bounds.buttonBottom <= bounds.visibleBottom,
+          `Continue task must be fully visible: ${JSON.stringify(bounds)}`,
+        )
+      },
+    )
   })
 })

@@ -8,7 +8,7 @@ import {
   type SupervisedTaskAuditEvent,
   type SupervisedTaskMeta,
 } from '@shared/supervisor/task-schema.ts'
-import { FileSupervisedTaskStore } from './task-store.ts'
+import { FileSupervisedTaskStore, TURN_HOST_TASK_STORE } from './task-store.ts'
 
 function queuedTask(projectId: string, taskId: string): SupervisedTaskMeta {
   return {
@@ -75,6 +75,34 @@ describe('FileSupervisedTaskStore', () => {
       )
       const files = await readdir(join(root, 'project-1', 'tasks', 'task-1'))
       assert.ok(!files.some((file) => file.endsWith('.tmp')))
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it("keeps the turn host's tasks apart from the app's, in the same project store", async () => {
+    const root = await mkdtemp(join(tmpdir(), 'copse-supervisor-store-'))
+    const env = { COPSE_WORKSPACE_DIR: root }
+    const app = new FileSupervisedTaskStore(env)
+    const host = new FileSupervisedTaskStore(env, TURN_HOST_TASK_STORE)
+    const mine = queuedTask('project-1', 'app-task')
+    const theirs = queuedTask('project-1', 'host-task')
+    try {
+      await app.saveTransition(mine, event(mine, 'event-1'))
+      await host.saveTransition(theirs, event(theirs, 'event-2'))
+      assert.deepEqual(
+        (await app.loadAll()).tasks.map((task) => task.taskId),
+        ['app-task'],
+      )
+      assert.deepEqual(
+        (await host.loadAll()).tasks.map((task) => task.taskId),
+        ['host-task'],
+      )
+      assert.equal(await app.get('project-1', 'host-task'), null)
+      await readFile(join(root, 'project-1', 'host-tasks', 'host-task', 'meta.json'), 'utf8')
+      // Each compacts only its own.
+      assert.equal(await host.compactTerminalTasks(Number.MAX_SAFE_INTEGER), 0)
+      assert.equal((await app.loadAll()).tasks.length, 1)
     } finally {
       await rm(root, { recursive: true, force: true })
     }

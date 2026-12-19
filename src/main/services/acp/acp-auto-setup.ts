@@ -3,6 +3,11 @@ import { KNOWN_ACP_AGENTS, type KnownAcpAgent } from '@shared/acp-known-agents.t
 import type { AcpAgentConfig, AcpAgentProbe, AcpAutoSetupResult } from '@shared/types/acp.ts'
 import { probeAcpAgentIsolated } from './acp-probe-host.ts'
 import { listAcpAgents, upsertAcpAgent } from './acp-agent-registry.ts'
+import {
+  isAcpCatalogAgent,
+  isManagedAcpCatalogAgent,
+  rememberAcpCatalog,
+} from './acp-model-catalog.ts'
 import { probeAcpAgentForSettings } from './acp-agent-service.ts'
 import { resolveOnPath } from './acp-detect.ts'
 import {
@@ -459,43 +464,74 @@ export function acpModelsCacheStale(
   return now - (agent.modelsProbedAt ?? 0) >= ttl
 }
 
-/** Ids currently being revalidated, so overlapping triggers don't double-spawn. */
+const ACP_MODELS_RETRY_MS = 5 * 60 * 1000
 const revalidating = new Set<string>()
+const lastAttempt = new Map<string, number>()
+
+interface AcpRevalidationProbes {
+  managed: typeof probeAcpAgentIsolated
+  other: typeof probeAcpAgentForSettings
+}
 
 /**
- * Non-blocking, best-effort refresh of stale cached ACP model lists (issue: new
- * models like a fresh Opus release never appeared until the user re-detected).
- * For each enabled agent whose cache has aged past the TTL, re-probe it in the
- * background and REPLACE its cached `availableModels`/`availablePermissionModes`
- * wholesale — so models the agent added *or removed* since the last probe are
- * reflected on the picker's next open (the picker reads settings live). Kicked
- * off fire-and-forget from `workspace:set`; never awaited, never throws. A probe
- * that fails or surfaces no selector leaves the existing cache untouched, so a
- * transient auth/spawn hiccup can't wipe a good list.
+ * Only workspace changes start disposable agent sessions. Settings and picker
+ * opens read this cache immediately and ordinary Claude/Codex turns update it in
+ * place. Keep the pre-existing workspace refresh for all other ACP adapters.
  */
-export function revalidateStaleAcpModels(now: number = Date.now()): void {
-  if (isActiveSshWorkspace()) return // ACP agents are not spawned on SSH remotes
+export function revalidateStaleAcpModels(
+  now: number = Date.now(),
+  probes: AcpRevalidationProbes = {
+    managed: probeAcpAgentIsolated,
+    other: probeAcpAgentForSettings,
+  },
+): void {
+  if (isActiveSshWorkspace()) return
+  const cwd = getActiveProjectRoot() ?? getWorkspaceRoot()
+  if (!cwd) return
   for (const agent of listAcpAgents()) {
-    if (!acpModelsCacheStale(agent, now)) continue
-    if (revalidating.has(agent.id)) continue
+    if (!acpModelsCacheStale(agent, now) || revalidating.has(agent.id)) continue
+    const targetCatalog = isAcpCatalogAgent(agent)
+    if (targetCatalog) {
+      if (
+        !isManagedAcpCatalogAgent(agent) ||
+        now - (lastAttempt.get(agent.id) ?? -Infinity) < ACP_MODELS_RETRY_MS
+      )
+        continue
+      lastAttempt.set(agent.id, now)
+    }
     revalidating.add(agent.id)
-    void revalidateAcpAgentModels(agent.id).finally(() => {
-      revalidating.delete(agent.id)
-    })
+    void refreshAcpWorkspaceCatalog(agent, cwd, now, targetCatalog, probes)
+      .catch(() => undefined)
+      .finally(() => {
+        revalidating.delete(agent.id)
+      })
   }
 }
 
-/** Probe one agent and replace its cached selectors; keep the cache on failure. */
-async function revalidateAcpAgentModels(agentId: string): Promise<void> {
-  let probe: AcpAgentProbe
-  try {
-    probe = await probeAcpAgentForSettings(agentId)
-  } catch {
-    return // no open folder, SSH, or a spawn/auth failure — keep the existing cache
+async function refreshAcpWorkspaceCatalog(
+  agent: AcpAgentConfig,
+  cwd: string,
+  observedAt: number,
+  targetCatalog: boolean,
+  probes: AcpRevalidationProbes,
+): Promise<void> {
+  if (targetCatalog) {
+    const known = KNOWN_ACP_AGENTS.find((preset) => preset.id === agent.id)
+    if (!known) return
+    const probe = await probes.managed({
+      command: known.command,
+      cwd,
+      ...(known.args.length ? { args: known.args } : {}),
+      ...(known.sandbox ? { sandbox: known.sandbox } : {}),
+    })
+    await rememberAcpCatalog(agent, probe, observedAt)
+    return
   }
-  // A probe that surfaced no selector at all must not wipe a good cache.
+
+  const probe: AcpAgentProbe = await probes.other(agent.id)
+  // Preserve other adapters' established workspace-refresh semantics.
   if (!probe.models && !probe.modes) return
-  await updateCurrentAcpAgentSelectors(agentId, {
+  await updateCurrentAcpAgentSelectors(agent.id, {
     ...(probe.models ? { availableModels: probe.models.choices } : {}),
     ...(probe.modes ? { availablePermissionModes: probe.modes.choices } : {}),
     ...(probe.configOptions ? { availableConfigOptions: probe.configOptions } : {}),

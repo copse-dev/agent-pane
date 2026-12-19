@@ -271,6 +271,41 @@ function activeStagedDiffResolver(): StagedDiffResolver | null {
 }
 
 /**
+ * A reviewer for staged entries that does not hold the turn: the tool reports
+ * the change as staged, as it does for the window's own diff panel, and the
+ * reviewer settles it later with `decide` (the turn host, whose window is in
+ * another process). `decide` applies or drops the entry, unless the agent has
+ * staged the path again since, and says what became of it.
+ */
+export type StagedDiffReviewer = (
+  entry: QueueEntry,
+  decide: (approved: boolean) => Promise<string>,
+) => void
+
+const scopedStagedDiffReviewer = new AsyncLocalStorage<StagedDiffReviewer>()
+
+export function runWithStagedDiffReviewer<T>(reviewer: StagedDiffReviewer, fn: () => T): T {
+  return scopedStagedDiffReviewer.run(reviewer, fn)
+}
+
+/**
+ * Settle a just-staged entry other than through the window's own diff panel:
+ * inline through a {@link StagedDiffResolver}, or later through a
+ * {@link StagedDiffReviewer}. Null when neither is set, and the panel decides.
+ */
+function settleStagedEntry(path: string): Promise<string> | null {
+  if (activeStagedDiffResolver()) return resolveStagedEntry(path)
+  const reviewer = scopedStagedDiffReviewer.getStore()
+  if (!reviewer) return null
+  const owner = requireThreadExecutionOwner()
+  const entry = stateFor(owner).queue.find((e) => e.path === path)
+  if (!entry) return null
+  const staged = cloneEntry(entry)
+  reviewer(cloneEntry(staged), (approved) => decideStagedEntry(owner, staged, approved))
+  return null
+}
+
+/**
  * Decide a just-staged entry through {@link stagedDiffResolver} and apply or drop
  * it immediately, returning the message the calling tool should report. Used in
  * headless mode where there is no renderer to approve via IPC.
@@ -288,6 +323,43 @@ async function resolveStagedEntry(path: string): Promise<string> {
   } catch {
     approved = false
   }
+  return applyStagedDecision(state, owner, entry, approved)
+}
+
+/** A reviewer's decision on the entry it was shown, if that is still the one staged. */
+async function decideStagedEntry(
+  owner: ThreadExecutionOwner,
+  staged: QueueEntry,
+  approved: boolean,
+): Promise<string> {
+  const state = stateFor(owner)
+  const entry = state.queue.find((e) => e.path === staged.path)
+  if (
+    !entry ||
+    entry.after !== staged.after ||
+    entry.op !== staged.op ||
+    entry.renameTo !== staged.renameTo
+  )
+    return `The change to ${staged.path} was staged again since; this decision is over.`
+  // As an approval in the app's own diff panel does: the turn that staged it
+  // is woken to go on from the accepted change.
+  const turnTreeId = acceptanceEpoch(state, entry)
+  const outcome = await applyStagedDecision(state, owner, entry, approved)
+  if (approved && state.recentDecisions[0]?.status === 'approved') {
+    const accepted = new Map<string, string[]>()
+    collectAcceptance(accepted, entry, turnTreeId)
+    notifyDiffAcceptance(owner, accepted)
+  }
+  return outcome
+}
+
+async function applyStagedDecision(
+  state: DiffQueueState,
+  owner: ThreadExecutionOwner,
+  entry: QueueEntry,
+  approved: boolean,
+): Promise<string> {
+  const path = entry.path
   if (!approved) {
     recordDecision(state, owner, { path, status: 'rejected' })
     removeEntry(state, owner, path)
@@ -354,6 +426,71 @@ function recordOwnershipAfterApply(state: DiffQueueState, entry: QueueEntry): vo
   } else if (op === 'rename' && entry.renameTo) {
     recordDirectAppliedSnapshot(state, entry.path, '')
     recordDirectAppliedSnapshot(state, entry.renameTo, entry.after)
+  }
+}
+
+/**
+ * Staged edits a turn in another process made (the turn host), shown in this
+ * window's diff panel. Deciding one answers that process, which applies it
+ * itself; nothing is written from here.
+ */
+const remoteDecisions = new WeakMap<QueueEntry, (approved: boolean) => void>()
+
+/**
+ * Show another process's staged edit in the thread's diff panel. Resolves
+ * whether the user approved it; false when the signal aborts first.
+ */
+export function reviewRemoteStagedDiff(
+  owner: ThreadExecutionOwner,
+  entry: QueueEntry,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false)
+  const state = stateFor(owner)
+  const shown = cloneEntry(entry)
+  return new Promise((resolve) => {
+    const settle = (approved: boolean): void => {
+      signal.removeEventListener('abort', onAbort)
+      remoteDecisions.delete(shown)
+      const index = state.queue.indexOf(shown)
+      if (index !== -1) state.queue.splice(index, 1)
+      broadcastQueue(state, owner)
+      resolve(approved)
+    }
+    const onAbort = (): void => {
+      settle(false)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    // The other process holds one row per path; an older row it asked about is over.
+    const prior = state.queue.find((e) => e.path === shown.path)
+    if (prior) remoteDecisions.get(prior)?.(false)
+    removeEntryQuietly(state, shown.path)
+    state.queue.push(shown)
+    remoteDecisions.set(shown, settle)
+    broadcastToAppWindows(
+      'agent:show-diff',
+      owner.projectId,
+      owner.threadId,
+      shown.path,
+      shown.before,
+      shown.after,
+      shown.language,
+    )
+    broadcastQueue(state, owner)
+  })
+}
+
+/** Answer the process that staged a remote entry; false when the entry is local. */
+function decideRemote(entry: QueueEntry, approved: boolean): boolean {
+  const decide = remoteDecisions.get(entry)
+  if (!decide) return false
+  decide(approved)
+  return true
+}
+
+function removeEntryQuietly(state: DiffQueueState, path: string): void {
+  for (let i = state.queue.length - 1; i >= 0; i--) {
+    if (state.queue[i]?.path === path) state.queue.splice(i, 1)
   }
 }
 
@@ -1163,8 +1300,10 @@ export function initDiffQueue(
       assertMainFrameSender(event, win)
       const owner = parseOwner(event, projectIdArg, threadIdArg)
       const state = stateFor(owner)
-      if (state.queue.some((e) => e.path === path)) {
+      const entry = state.queue.find((e) => e.path === path)
+      if (entry) {
         recordDecision(state, owner, { path, status: 'rejected' })
+        decideRemote(entry, false)
       }
       removeEntry(state, owner, path)
     },
@@ -1212,8 +1351,9 @@ export function initDiffQueue(
     assertMainFrameSender(event, win)
     const owner = parseOwner(event, projectIdArg, threadIdArg)
     const state = stateFor(owner)
-    for (const entry of state.queue) {
+    for (const entry of [...state.queue]) {
       recordDecision(state, owner, { path: entry.path, status: 'rejected' })
+      decideRemote(entry, false)
     }
     state.queue.length = 0
     broadcastQueue(state, owner)
@@ -1230,6 +1370,11 @@ export async function approveStagedDiff(path: string, owner: ThreadExecutionOwne
   const state = stateFor(owner)
   const entry = state.queue.find((e) => e.path === path)
   if (!entry) return
+  if (remoteDecisions.has(entry)) {
+    recordDecision(state, owner, { path: entry.path, status: 'approved' })
+    decideRemote(entry, true)
+    return
+  }
   const turnTreeId = acceptanceEpoch(state, entry)
   const result = await applyDiffEntry(entry, executionRootFor(state), projectRootFor(state))
   if (result.status === 'conflict') {
@@ -1272,6 +1417,11 @@ export async function approveAllStagedDiffs(owner?: ThreadExecutionOwner): Promi
   const appliedEntries = new Set<QueueEntry>()
   const accepted = new Map<string, string[]>()
   for (const entry of toApply) {
+    if (remoteDecisions.has(entry)) {
+      recordDecision(state, resolvedOwner, { path: entry.path, status: 'approved' })
+      decideRemote(entry, true)
+      continue
+    }
     const turnTreeId = acceptanceEpoch(state, entry)
     const result = await applyDiffEntry(entry, executionRootFor(state), projectRootFor(state))
     if (result.status === 'conflict') {
@@ -1376,7 +1526,8 @@ export function stageDiff(
   broadcastQueue(state, owner)
   // Headless host (e.g. ACP): resolve the staged entry inline instead of waiting
   // for a renderer that will never answer.
-  if (activeStagedDiffResolver()) return resolveStagedEntry(path)
+  const settled = settleStagedEntry(path)
+  if (settled) return settled
   return Promise.resolve(
     `${hadPending ? 'Updated pending staged diff' : 'Diff staged'} for ${path}. The file on disk is NOT changed until the user approves it in the diff panel. Shell commands, git, and read_file still see the old on-disk content. Use staged_diffs/read_staged_diff to inspect pending proposed changes, or ask the user to approve before validating.`,
   )
@@ -1557,7 +1708,8 @@ function stageFileOp(request: FileOpRequest): Promise<string> {
     entry.language,
   )
   broadcastQueue(state, owner)
-  if (activeStagedDiffResolver()) return resolveStagedEntry(entry.path)
+  const settled = settleStagedEntry(entry.path)
+  if (settled) return settled
   return Promise.resolve(
     `${stagedFileOpVerb(entry)} staged. Approve or reject in the diff panel — nothing changes on disk until accepted.`,
   )

@@ -1072,12 +1072,10 @@ describe('runAgent AgentHost decoupling', () => {
       { role: 'user', content: 'earlier' },
       { role: 'user', content: 'why does this thread forget?' },
     ])
-    // Turn-local operator steering is stripped from every checkpoint, exactly
-    // as it is from the committed history.
+    // System messages are stripped from every checkpoint, exactly as they are
+    // from the committed history (developer steering is kept; decision 22).
     for (const snapshot of checkpoints) {
-      assert.ok(
-        !snapshot.some((message) => message.role === 'system' || message.role === 'developer'),
-      )
+      assert.ok(!snapshot.some((message) => message.role === 'system'))
     }
     assert.deepEqual(checkpoints.at(-1), result.messages.slice(0, checkpoints.at(-1)?.length))
   })
@@ -2253,7 +2251,18 @@ it('queued primary turns remain stoppable from mobile without launching a provid
     )
     assert.equal(agentService.mobileRunId(threadId), runId)
     assert.equal(agentService.stopMobileRun(threadId, 'stale-id'), false)
-    assert.equal(agentService.stopMobileRun(threadId, runId), true)
+    // A turn host ends the turn its own way (its Stop also ends a staged edit's wait).
+    const stopped: string[] = []
+    agentService.setMobileRunStopper((id) => {
+      stopped.push(id)
+      agentService.abortAgent(id)
+    })
+    try {
+      assert.equal(agentService.stopMobileRun(threadId, runId), true)
+    } finally {
+      agentService.setMobileRunStopper(null)
+    }
+    assert.deepEqual(stopped, [threadId])
     const result = await pending
     assert.deepEqual(chunks, [
       { type: 'text', text: AGENT_TURN_QUEUE_NOTICE },

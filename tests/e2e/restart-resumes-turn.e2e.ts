@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { $, $$, browser } from '@wdio/globals'
 import { z } from 'zod'
@@ -85,6 +85,15 @@ describe('a turn cut off by the last exit', function () {
       ],
     })
     writeSettings({ model: 'claude-sonnet-4-6', subagentsEnabled: false })
+    // The provider history the cut-off run committed. Without one of main's own
+    // the continuation would rest on the window-writable transcript, so it would
+    // wait for a person to review it instead of continuing by itself.
+    const threadDir = join(e2eWorkspaceDir(), PROJECT_ID, THREAD_ID)
+    mkdirSync(threadDir, { recursive: true })
+    writeFileSync(
+      join(threadDir, 'agent-history.json'),
+      `${JSON.stringify({ v: 1, messages: [{ role: 'user', content: PROMPT }] })}\n`,
+    )
     // The run that left the thread running crashed after it started, so this
     // launch continues it (`last-run.ts`); a quit the user chose would not.
     seedLastRun({ startedAt: now - 60_000 })

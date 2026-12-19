@@ -172,7 +172,7 @@ describe('automation scheduler on the real supervisor', () => {
     const { supervisor, service } = boot()
     service.start(
       () => {},
-      async () => {},
+      async () => true,
       () => 'project-a',
     )
     await service.sync()
@@ -213,7 +213,7 @@ describe('automation scheduler on the real supervisor', () => {
       const first = boot()
       first.service.start(
         () => {},
-        async () => {},
+        async () => true,
         () => 'project-a',
       )
       await first.service.sync()
@@ -228,7 +228,7 @@ describe('automation scheduler on the real supervisor', () => {
       const second = boot()
       second.service.start(
         () => {},
-        async () => {},
+        async () => true,
         () => 'project-a',
       )
       await second.service.sync()
@@ -281,7 +281,7 @@ describe('automation scheduler on the real supervisor', () => {
       const { supervisor, service } = boot()
       service.start(
         () => {},
-        async () => {},
+        async () => true,
         () => 'project-a',
       )
       await service.sync()
