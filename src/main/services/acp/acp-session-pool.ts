@@ -25,6 +25,7 @@ import { acpSessionActivity } from './acp-session-activity.ts'
 import { registerAcpSessionProcess } from './acp-process-registry.ts'
 import { errorMessage } from '@shared/errors.ts'
 import type { AcpTurnEndReason } from './turn-end.ts'
+import { acpSessionWorktree } from './acp-session-worktree.ts'
 
 /**
  * Per-thread pool of persistent ACP sessions (issue #605).
@@ -193,6 +194,7 @@ export function acpSessionFingerprint(config: AcpAgentSpawnConfig): string {
     permissionMode: config.permissionMode ?? null,
     readonlyCheckout: config.readonlyCheckout === true,
     chatReadRoots: config.chatReadRoots ?? [],
+    worktree: acpSessionWorktree(config) ?? null,
   })
 }
 
