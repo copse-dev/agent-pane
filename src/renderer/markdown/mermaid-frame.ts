@@ -1,3 +1,4 @@
+import { sharedDemoAssetUrl } from '../shared-demo-asset-url.js'
 import {
   createMermaidFrame as createIsolatedMermaidFrame,
   type DiagramFrame,
@@ -10,7 +11,7 @@ const sources = new WeakMap<HTMLIFrameElement, { source: string; layoutWidth: nu
 /** Copse owns packaged asset routing and expansion; the package owns isolation. */
 export function createMermaidFrame(source: string, layoutWidth = 300): DiagramFrame {
   const frame = createIsolatedMermaidFrame(source, {
-    url: new URL('./mermaid-frame.html', window.location.href).href,
+    url: sharedDemoAssetUrl('mermaid', 'mermaid-frame.html'),
     layoutWidth,
   })
   sources.set(frame.element, { source, layoutWidth })
