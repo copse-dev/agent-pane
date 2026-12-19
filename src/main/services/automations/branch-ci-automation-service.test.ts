@@ -640,7 +640,7 @@ describe('Studio read-only Branch CI automation entry point', () => {
     assert.equal(thread.status, 'idle')
     assert.equal(emitted.length, 1)
     assert.equal(emitted[0]?.threadId, thread.id)
-    assert.equal(emitted[0]?.headlessSettled, true)
+    assert.equal(emitted[0].headlessSettled, true)
     assert.equal(thread.draftPrompt, undefined)
     assert.equal(thread.worktree, undefined)
     assert.deepEqual(await service.canStart('project-a', thread.id), {

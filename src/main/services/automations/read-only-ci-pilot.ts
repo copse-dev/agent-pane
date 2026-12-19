@@ -1,5 +1,6 @@
 import type { BranchCiAutomation } from '@shared/types'
 import { decodeWithSchema, safeJsonParse } from '@shared/safe-json.ts'
+import { Agent, fetch as directFetch } from 'undici'
 import { z } from 'zod'
 import { runGh } from '../github/gh-service.ts'
 
@@ -7,6 +8,8 @@ export const READ_ONLY_CI_PROMPT = '@copse/read-only-ci-v1'
 const RESERVED_PREFIX = '@copse/read-only-ci'
 const LOOPBACK = 'http://127.0.0.1:18160/v1/chat/completions'
 const MODEL = 'glimmer_1_5'
+// Never inherit a global dispatcher or an HTTP proxy for the local model request.
+const DIRECT_MODEL_DISPATCHER = new Agent({ keepAliveTimeout: 1_000 })
 
 const targetsSchema = z
   .array(
@@ -158,12 +161,13 @@ function classify(log: string): Diagnosis['kind'] | null {
 
 async function modelChoice(
   candidates: readonly Diagnosis[],
-  fetcher: typeof fetch,
+  fetcher: typeof directFetch,
 ): Promise<number | null> {
   const response = await fetcher(LOOPBACK, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     redirect: 'error',
+    dispatcher: DIRECT_MODEL_DISPATCHER,
     signal: AbortSignal.timeout(35_000),
     body: JSON.stringify({
       model: MODEL,
@@ -190,8 +194,10 @@ async function modelChoice(
   let body = ''
   try {
     for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
+      const part = await reader.read()
+      if (part.done) break
+      const value: unknown = part.value
+      if (!(value instanceof Uint8Array)) throw new Error('Invalid local CI pilot model stream')
       total += value.byteLength
       if (total > 16_384) throw new Error('Local CI pilot model response too large')
       body += decoder.decode(value, { stream: true })
@@ -214,7 +220,7 @@ export async function inspectReadOnlyCiRun(
   request: Request,
   targets: ReadOnlyCiTargets,
   gh: typeof runGh = runGh,
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof directFetch = directFetch,
 ): Promise<Diagnosis | null> {
   const config = repositoryConfig(repository, targets)
   const checked = requestSchema.safeParse(request)

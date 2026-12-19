@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { Agent, type fetch as directFetch, Response } from 'undici'
 import type { runGh } from '../github/gh-service.ts'
 import {
   inspectReadOnlyCiRun,
@@ -33,7 +34,7 @@ function fixture(
   } = {},
 ): {
   gh: typeof runGh
-  fetcher: typeof fetch
+  fetcher: typeof directFetch
   calls: string[][]
   bodies: string[]
 } {
@@ -56,10 +57,11 @@ function fixture(
     }
     return Promise.resolve({ stdout, stderr: '', code: 0 })
   }
-  const fetcher: typeof fetch = (input, init) => {
+  const fetcher: typeof directFetch = (input, init) => {
     assert.equal(input, 'http://127.0.0.1:18160/v1/chat/completions')
     assert.equal(init?.method, 'POST')
     assert.equal(init.redirect, 'error')
+    assert.ok(init.dispatcher instanceof Agent)
     assert.equal(typeof init.body, 'string')
     if (typeof init.body === 'string') bodies.push(init.body)
     return Promise.resolve(
