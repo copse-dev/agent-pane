@@ -1557,6 +1557,38 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  native-dist:
+    needs: precheck
+    if: >-
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name != 'pull_request' ||
+       github.event.pull_request.draft == false ||
+       contains(github.event.pull_request.labels.*.name, 'ci-full') ||
+       needs.precheck.outputs.screenshot_refresh == 'true')
+    # Keep the E2E dist handoff independent of the browser-reference renderer.
+    # Both builds target the same checked-out candidate. Preserve the complete
+    # native and demo build outputs as a single tar, preserving nested workers,
+    # paths and modes. Demo test-only generated fixtures stay with that job.
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-24.04' || vars.SELF_HOSTED_CHECKS || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: ${{ github.event_name != 'merge_group' }}
+      - uses: ./.github/actions/setup
+      - run: npm run build
+      - name: Build demo files for the existing dist artifact
+        run: npm run build:demo
+        if: needs.precheck.outputs.mode != 'skip'
+      - run: tar -cf dist.tar dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-tar
+          path: dist.tar
+          if-no-files-found: error
+          retention-days: 1
+
   build:
     needs: precheck
     if: >-
@@ -1573,16 +1605,11 @@ jobs:
     # The draft screenshot drift refresh PR is rendered for its evidence.
     # `precheck` / `check` / `autoformat` still run on drafts, so lint, types,
     # unit tests and the autofixer keep giving fast feedback.
-    # Hosted by default; SELF_HOSTED_CHECKS=copse-checks opts this job onto the
-    # self-hosted check fleet (see the routing note above). Produces the dist artifact consumed by the e2e shards below.
+    # Keep screenshot producer identity stable for both screenshot and native
+    # evidence validators. Browser coverage runs alongside native E2E, and the
+    # screenshot collector and final gate still require this job.
     runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-24.04' || vars.SELF_HOSTED_CHECKS || 'ubuntu-24.04' }}
     timeout-minutes: 30
-    # Build dist once and hand it to every e2e shard. Previously each shard ran
-    # its own `npm run build`; an earlier attempt to share dist via upload/
-    # download dropped some Monaco worker files, breaking specs that open the
-    # diff editor. Packing dist into a single tar before upload preserves the
-    # full tree (worker files, nested dirs, exec bits) verbatim, so the shards
-    # get a byte-identical dist without each rebuilding it.
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1648,16 +1675,9 @@ jobs:
           path: e2e-failure-artifacts/
           if-no-files-found: ignore
           retention-days: 3
-      - run: tar -cf dist.tar dist
-      - uses: actions/upload-artifact@v7
-        with:
-          name: dist-tar
-          path: dist.tar
-          if-no-files-found: error
-          retention-days: 1
 
   e2e:
-    needs: [build, precheck]
+    needs: [native-dist, precheck]
     # The oracle decides the cost, not whether uncertain changes receive a gate:
     # `subset` runs only the specs it can map confidently; `full` means the map is
     # broad or LOW-confidence, so every shard runs. Treating `full` as a reason to
@@ -2501,7 +2521,7 @@ jobs:
   # making it a required check is a branch-protection decision.
   e2e-burn-in:
     name: e2e burn-in (${{ matrix.spec }})
-    needs: [precheck, build]
+    needs: [precheck, native-dist]
     if: >-
       !cancelled() &&
       github.event_name == 'pull_request' &&
@@ -2510,7 +2530,7 @@ jobs:
       ((needs.precheck.outputs.burn_in_status == 'over-cap' &&
         (github.event.pull_request.draft == false ||
          contains(github.event.pull_request.labels.*.name, 'ci-full'))) ||
-       (needs.precheck.outputs.burn_in_status == 'run' && needs.build.result == 'success'))
+       (needs.precheck.outputs.burn_in_status == 'run' && needs.native-dist.result == 'success'))
     runs-on: ubuntu-24.04
     # Ten full runs plus one run per `it` of a long spec, plus setup.
     timeout-minutes: 90
@@ -2608,7 +2628,7 @@ jobs:
   # `CI Passed`; requiring it is a branch-protection decision.
   e2e-burn-in-result:
     name: e2e burn-in
-    needs: [precheck, build, e2e-burn-in]
+    needs: [precheck, native-dist, e2e-burn-in]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -2932,6 +2952,7 @@ jobs:
         review-cell,
         bench,
         build,
+        native-dist,
         e2e,
         screenshot-artifacts,
       ]
@@ -2967,6 +2988,7 @@ jobs:
           REVIEW_CELL_REQUIRED: ${{ needs.precheck.outputs.review_cell_required }}
           REVIEW_CELL_RESULT: ${{ needs.review-cell.result }}
           BUILD_RESULT: ${{ needs.build.result }}
+          DIST_BUILD_RESULT: ${{ needs.native-dist.result }}
           E2E_REQUIRED: ${{ github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ci-full') || needs.precheck.outputs.screenshot_refresh == 'true')) }}
           E2E_SHARD_TOTAL: ${{ needs.precheck.outputs.e2e_shard_total }}
           E2E_RESULT: ${{ needs.e2e.result }}
@@ -3007,6 +3029,12 @@ jobs:
             full|subset|skip) ;;
             *) echo "Missing or invalid CI plan: $MODE"; exit 1 ;;
           esac
+          # Both sibling producers have the same admission predicate. Fail
+          # closed if either one unexpectedly skips, including reuse/skip plans.
+          if [ "$BUILD_RESULT" != "$DIST_BUILD_RESULT" ]; then
+            echo "Native dist and browser reference jobs did not both complete."
+            exit 1
+          fi
           # A queue group is a new combined candidate, even when the oracle
           # finds no visual change. It always needs a completed native build.
           if [ "$MERGE_GROUP" = "true" ]; then
@@ -3150,7 +3178,7 @@ jobs:
     if: >-
       always() && github.event_name == 'push' &&
       (github.ref == 'refs/heads/release' || startsWith(github.ref, 'refs/tags/v'))
-    needs: [precheck, screenshot-baselines, check, bench, build, e2e, ci-passed]
+    needs: [precheck, screenshot-baselines, check, bench, build, native-dist, e2e, ci-passed]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
@@ -3170,4 +3198,4 @@ jobs:
           test "$MODE" = full
           test "$UNIT_MODE" = full
           test "$SHARDS" = 9
-          jq -e 'length == 7 and all(.[]; .result == "success")' <<< "$RESULTS"
+          jq -e 'length == 8 and all(.[]; .result == "success")' <<< "$RESULTS"
