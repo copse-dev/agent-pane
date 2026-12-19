@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -165,4 +165,175 @@ describe('demo preview reconciliation', () => {
     assert.match(workflow, /git push origin HEAD:demo-previews/)
     assert.match(workflow, /if: needs\.reconcile\.outputs\.changed == 'true'/)
   })
+})
+describe('demo preview push eligibility', () => {
+  const workflow = readFileSync('.github/workflows/demo-preview.yml', 'utf8')
+  const publishScript = workflow.match(
+    /^ {6}- id: commit\n[\s\S]*?^ {8}run: \|\n((?:(?:^ {10}[^\n]*|^)\n)+)/m,
+  )?.[1]
+  const head = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  const claim = {
+    state: 'open',
+    head: { repo: { full_name: 'copse-dev/agent-pane' }, ref: 'copse/preview', sha: head },
+    labels: [{ name: 'demo-preview' }],
+  }
+  const cases = [
+    ['healthy', claim],
+    ['closed', { ...claim, state: 'closed' }],
+    ['unlabeled', { ...claim, labels: [] }],
+    ['superseded', { ...claim, head: { ...claim.head, sha: 'b'.repeat(40) } }],
+    ['unavailable', null],
+  ] as const
+
+  for (const [change, current] of cases) {
+    const outcome =
+      change === 'healthy'
+        ? 'pushes after a valid restack'
+        : `stops a ${change} preview after restack`
+    it(outcome, () => {
+      assert.ok(publishScript, 'expected the inline publish shell')
+      const root = mkdtempSync(join(tmpdir(), 'copse-demo-preview-push-'))
+      const remote = join(root, 'remote.git')
+      const seed = join(root, 'seed')
+      const bin = join(root, 'bin')
+      const output = join(root, 'output')
+      const calls = join(root, 'calls')
+      const git = (cwd: string, ...args: string[]): string =>
+        execFileSync(
+          'git',
+          [
+            '-c',
+            'user.name=Preview test',
+            '-c',
+            'user.email=preview-test@example.invalid',
+            '-c',
+            'commit.gpgsign=false',
+            ...args,
+          ],
+          { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        )
+      try {
+        mkdirSync(bin)
+        git(root, 'init', '--bare', remote)
+        git(root, 'init', seed)
+        for (const dir of ['pr-42', 'pr-42-preview', 'vendor/monaco/1']) {
+          mkdirSync(join(seed, dir), { recursive: true })
+          writeFileSync(join(seed, dir, 'index.html'), 'existing preview')
+        }
+        git(seed, 'add', '.')
+        git(seed, 'commit', '-m', 'seed existing preview')
+        git(seed, 'push', remote, 'HEAD:demo-previews')
+        if (change === 'closed') git(seed, 'rm', '-r', '--', 'pr-42', 'pr-42-preview')
+        writeFileSync(join(seed, 'race.txt'), 'another publisher')
+        git(seed, 'add', '.')
+        git(seed, 'commit', '-m', 'racing publisher')
+        const rival = git(seed, 'rev-parse', 'HEAD').trim()
+
+        mkdirSync(join(root, 'dist/demo'), { recursive: true })
+        mkdirSync(join(root, 'site'))
+        mkdirSync(join(root, 'scripts'))
+        writeFileSync(join(root, 'dist/demo/index.html'), 'new demo')
+        writeFileSync(join(root, 'site/index.html'), '<a href="demo/main/">demo</a>')
+        writeFileSync(join(root, 'scripts/mark-noindex.mts'), '')
+        writeFileSync(output, '')
+        writeFileSync(calls, '')
+        writeFileSync(join(root, 'first.json'), JSON.stringify(claim))
+        if (current) writeFileSync(join(root, 'next.json'), JSON.stringify(current))
+
+        // The first actual push loses to a real concurrent bare-origin
+        // update. It is important this isn't just a mocked push exit code.
+        writeFileSync(
+          join(bin, 'git'),
+          `#!/bin/bash
+set -eu
+if [[ "$*" == "-C previews-branch push origin demo-previews" ]]; then
+  if [ ! -f "$FIXTURE_ROOT/raced" ]; then
+    "$REAL_GIT" -C "$FIXTURE_ROOT/seed" push "$FIXTURE_REMOTE" HEAD:demo-previews >&2
+    touch "$FIXTURE_ROOT/raced"
+  fi
+  echo push >> "$FIXTURE_ROOT/calls"
+fi
+exec "$REAL_GIT" "$@"
+`,
+          { mode: 0o755 },
+        )
+        writeFileSync(
+          join(bin, 'gh'),
+          `#!/bin/bash
+set -eu
+[ "$*" = 'api repos/copse-dev/agent-pane/pulls/42' ]
+echo read >> "$FIXTURE_ROOT/calls"
+if [ -f "$FIXTURE_ROOT/raced" ]; then
+  [ -f "$FIXTURE_ROOT/next.json" ] || exit 7
+  cat "$FIXTURE_ROOT/next.json"
+else
+  cat "$FIXTURE_ROOT/first.json"
+fi
+`,
+          { mode: 0o755 },
+        )
+        if (process.platform === 'darwin') {
+          writeFileSync(
+            join(bin, 'sed'),
+            `#!/bin/bash
+if [ "$1" = -i ]; then
+  shift
+  exec /usr/bin/sed -i '' "$@"
+fi
+exec /usr/bin/sed "$@"
+`,
+            { mode: 0o755 },
+          )
+        }
+
+        const result = spawnSync('bash', ['-c', `sleep() { :; }\n${publishScript}`], {
+          cwd: root,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${bin}:${process.env['PATH'] ?? ''}`,
+            GITHUB_OUTPUT: output,
+            TARGET: 'pr-42',
+            LABEL: 'PR #42',
+            REPO: 'copse-dev/agent-pane',
+            SHA: head,
+            HEAD_REF: 'copse/preview',
+            MONACO_VERSION: '1',
+            DEMO_PREVIEW_LABEL: 'demo-preview',
+            GH_TOKEN: 'fixture',
+            REAL_GIT: execFileSync('which', ['git'], { encoding: 'utf8' }).trim(),
+            FIXTURE_ROOT: root,
+            FIXTURE_REMOTE: remote,
+            GIT_CONFIG_COUNT: '2',
+            GIT_CONFIG_KEY_0: `url.file://${remote}.insteadOf`,
+            GIT_CONFIG_VALUE_0:
+              'https://x-access-token:fixture@github.com/copse-dev/agent-pane.git',
+            GIT_CONFIG_KEY_1: 'commit.gpgsign',
+            GIT_CONFIG_VALUE_1: 'false',
+          },
+        })
+        assert.equal(result.status, change === 'unavailable' ? 7 : 0, result.stderr)
+        const history = readFileSync(calls, 'utf8').trim().split('\n')
+        const tip = git(root, '--git-dir', remote, 'rev-parse', 'demo-previews').trim()
+        if (change === 'healthy') {
+          assert.deepEqual(history, ['read', 'push', 'read', 'push'])
+          assert.equal(git(root, '--git-dir', remote, 'rev-parse', `${tip}^`).trim(), rival)
+          assert.equal(
+            git(root, '--git-dir', remote, 'show', `${tip}:pr-42/index.html`),
+            'new demo',
+          )
+          assert.equal(readFileSync(output, 'utf8').trim(), 'published=true')
+        } else {
+          assert.deepEqual(history, ['read', 'push', 'read'])
+          assert.equal(tip, rival)
+          assert.equal(
+            readFileSync(output, 'utf8').trim(),
+            change === 'unavailable' ? '' : 'published=false',
+          )
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    })
+  }
 })

@@ -11,6 +11,15 @@ own copy — see "One demo per target" below. This keeps everything on GitHub ra
 than adding an external preview host. The deploy is deliberately gated behind sign-off
 before it serves untrusted PR builds from the live domain.
 
+## Requesting a PR preview
+
+For an open PR from a branch in this repository, add the `demo-preview` label and push
+a commit, or run **Demo preview** manually on that branch. The label does not start a
+workflow by itself. Fork PRs cannot publish previews. Removing the label stops future
+updates but leaves existing links working until the PR closes and normal cleanup runs.
+The persistent main and release demos are automatic, as before. A feature branch
+needs the current workflow definition for this rule to take effect.
+
 ## Implementation
 
 - **`scripts/build.mts`** — the `--demo` build now emits `dist/demo/scenarios.json`
@@ -18,14 +27,14 @@ before it serves untrusted PR builds from the live domain.
   hard-coded list.
 - **`.github/workflows/demo-preview.yml`** — triggered **on push** (not `workflow_run`),
   so the workflow runs from the pushed branch's own definition and the whole flow is
-  testable on the PR that introduces it, before merge. It resolves the branch's open PR,
+  testable on the PR that introduces it, before merge. It resolves the branch's opted-in open PR,
   builds the demo, commits the flat demo under `pr-<n>/` and the branch's marketing-site
   bundle (linking that demo) under `pr-<n>-preview/` on the machine-managed `demo-previews`
   branch, dispatches `pages.yml` to redeploy, and posts/updates the sticky
   `<!-- copse-demo-preview -->` comment — in parallel with that deploy, not behind it.
   Dispatched rather than called, so a deploy superseded on the shared queue cancels a
   run of its own instead of the PR's — see "Deploy serialization" below.
-  Branches without an open PR build nothing, and a build whose bytes match what is
+  Branches without an open, labeled PR build nothing, and a build whose bytes match what is
   already published commits nothing — see "Publish only on change" below.
 - **`.github/workflows/pages.yml`** — the deploy job is the single assembler: it lays
   down the production `site/` **from `main`** and overlays every machine-managed target
@@ -94,7 +103,7 @@ previews** that a single deploy re-assembles from.
 3. **Per-PR publish (push-triggered, same-repo by construction).** `demo-preview.yml`
    fires **on push** to any non-`main` branch, so it runs from the pushed branch's own
    workflow definition — which is what makes the flow testable pre-merge. It resolves the
-   branch's open PR, builds the demo, commits `dist/demo` to
+   branch's opted-in open PR, builds the demo, commits `dist/demo` to
    `demo-previews:pr-<n>/`, commits the site (linking that demo) to
    `demo-previews:pr-<n>-preview/`, and invokes the assemble-and-deploy job. Safety
    comes from the trigger itself: only
