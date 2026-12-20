@@ -3,6 +3,7 @@ import type { ApiClient } from '../../../preload/api.d.ts'
 import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
 import { el, clear } from '../../dom/helpers.ts'
 import { setInlineStatus } from '../../dom/inline-status.ts'
+import { isConfirmationDeclined } from '../../confirmation-declined.ts'
 import {
   importSshConfigHosts,
   parseSshWorkspaceHosts,
@@ -431,17 +432,23 @@ export function createSshWorkspaceSection(
       const raw = await api.settings.get('sshWorkspaceHosts')
       const existing = parseSshWorkspaceHosts(raw)
       const imported = importSshConfigHosts(existing, aliases)
-      await persistHosts(imported.hosts)
       if (imported.importedHostIds.length === 0) {
         setInlineStatus(status, 'ok', 'All SSH config aliases are already imported.')
         return
       }
+      await persistHosts(imported.hosts)
       setInlineStatus(
         status,
         'ok',
         `Imported ${String(imported.importedHostIds.length)} alias(es) from SSH config.`,
       )
-    })()
+    })().catch((error: unknown) => {
+      if (isConfirmationDeclined(error)) {
+        setInlineStatus(status, 'ok', 'SSH import cancelled.')
+        return
+      }
+      setInlineStatus(status, 'error', 'Could not complete the SSH import. Try again.')
+    })
   })
 
   const root = el(

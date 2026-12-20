@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { settingsConsentDetail } from './settings-consent.ts'
+import { confirmationPageDialog } from '../../native-dialog-options.ts'
+import { nativeConfirmationPages } from '../native-confirmation-pages.ts'
+import { confirmSettingsWrite, settingsConsentDetail } from './settings-consent.ts'
 
 const claude = {
   id: 'claude-acp',
@@ -217,6 +219,173 @@ describe('settings consent boundary', () => {
     assert.equal(
       detail,
       'Allow these Copse setting changes?\n\nregisteredAcpAgents["agent"].args: ["one","two"] → ["two","one","three"]',
+    )
+  })
+})
+
+describe('SSH machine settings review', () => {
+  const title = 'Change Copse setting?'
+  const host = { id: 'internal-01', label: 'Builder', host: 'build.example.test' }
+  const second = { id: 'internal-02', label: 'test.example', host: 'test.example' }
+  const third = { id: 'internal-03', label: 'Staging', host: 'stage.example.test' }
+
+  it('shows each alias and destination in a single compact save decision, and denial stays denied', async () => {
+    let asked = 0
+    assert.equal(
+      await confirmSettingsWrite(
+        { sshWorkspaceHosts: [host, second, third] },
+        () => [],
+        title,
+        async (prompt) => {
+          asked += 1
+          assert.equal(prompt.title, 'Save 3 SSH machines?')
+          assert.equal(prompt.approveLabel, 'Save')
+          const pages = nativeConfirmationPages(prompt.detail)
+          assert.equal(pages.length, 1)
+          const sheet = confirmationPageDialog({
+            ...prompt,
+            page: pages[0] ?? '',
+            index: 0,
+            pages: pages.length,
+          })
+          assert.equal(sheet.message, prompt.title)
+          assert.deepEqual(sheet.buttons, ['Deny', 'Save'])
+          assert.equal(sheet.defaultId, 0)
+          assert.equal(sheet.cancelId, 0)
+          assert.match(prompt.detail, /saves the entries in Copse on this computer/)
+          assert.match(prompt.detail, /won’t connect to them now/)
+          assert.match(prompt.detail, /• "Builder" \("build\.example\.test"\)/)
+          assert.ok(prompt.detail.includes('• "test.example"\n'))
+          assert.match(prompt.detail, /• "Staging" \("stage\.example\.test"\)/)
+          assert.doesNotMatch(prompt.detail, /internal-|unset|sshWorkspaceHosts/)
+          return false
+        },
+      ),
+      false,
+    )
+    assert.equal(asked, 1)
+  })
+
+  it('shows only meaningful changed fields for a simple edit after a stable ID', async () => {
+    const result = await confirmSettingsWrite(
+      { sshWorkspaceHosts: [{ ...host, host: 'new.example.test' }, second] },
+      () => [host, second],
+      title,
+      async (prompt) => {
+        assert.equal(prompt.title, 'Save 1 SSH machine?')
+        assert.match(prompt.detail, /Destination: "build\.example\.test" → "new\.example\.test"/)
+        assert.doesNotMatch(prompt.detail, /Name:|internal-|test\.example"/)
+        return true
+      },
+    )
+    assert.equal(result, true)
+  })
+
+  it('preserves full review for trust, forwarding, identity, unknown fields, removals and order', async () => {
+    for (const [before, changes, expected] of [
+      [
+        [],
+        {
+          sshWorkspaceHosts: [
+            {
+              ...host,
+              knownHostsFile: '/example/known_hosts',
+              forwardAgent: true,
+              identityFile: '/example/id',
+            },
+          ],
+        },
+        /forwardAgent.*true[\s\S]*identityFile.*\/example\/id[\s\S]*knownHostsFile.*\/example\/known_hosts/,
+      ],
+      [[], { sshWorkspaceHosts: [{ ...host, futureAuthority: true }] }, /futureAuthority.*true/],
+      [
+        [],
+        { sshWorkspaceHosts: [host], trustedSshHosts: ['build.example.test'] },
+        /trustedSshHosts: added "build\.example\.test"/,
+      ],
+      [[host, second], { sshWorkspaceHosts: [second, host] }, /reordered/],
+      [[host], { sshWorkspaceHosts: [] }, /removed/],
+      [
+        [host],
+        { sshWorkspaceHosts: [{ ...host, copseMachineId: 'machine-01' }] },
+        /copseMachineId.*machine-01/,
+      ],
+    ] as const) {
+      assert.equal(
+        await confirmSettingsWrite(
+          changes,
+          () => before,
+          title,
+          async (prompt) => {
+            assert.equal(prompt.title, title)
+            assert.match(prompt.detail, expected)
+            return false
+          },
+        ),
+        false,
+      )
+    }
+  })
+
+  it('does not reuse approval after a stored-state change expands the proposal', async () => {
+    const retained = {
+      id: 'retained',
+      label: 'Retained',
+      host: 'retained.example.test',
+      user: 'one',
+    }
+    let current = [retained]
+    let opened = 0
+    const result = await confirmSettingsWrite(
+      { sshWorkspaceHosts: [retained, host] },
+      () => current,
+      title,
+      async (prompt) => {
+        opened += 1
+        if (opened === 1) {
+          assert.equal(prompt.title, 'Save 1 SSH machine?')
+          current = [{ ...retained, user: 'two' }]
+          return true
+        }
+        // The proposed write would now also replace the current user; the
+        // nuanced change falls back to the full main-owned review.
+        assert.equal(prompt.title, title)
+        assert.match(prompt.detail, /user: "two" → "one"/)
+        return false
+      },
+    )
+    assert.equal(result, false)
+    assert.equal(opened, 2)
+  })
+
+  it('rechecks an identical-looking preview if the exact stored snapshot changed', async () => {
+    let current: unknown = undefined
+    const examples: string[] = []
+    const result = await confirmSettingsWrite(
+      { sshWorkspaceHosts: [host] },
+      () => current,
+      title,
+      async (prompt) => {
+        examples.push(prompt.detail)
+        current = []
+        return examples.length === 1
+      },
+    )
+    assert.equal(result, false)
+    assert.equal(examples.length, 2)
+    assert.equal(examples[0], examples[1])
+  })
+
+  it('renders invisible characters inert in human names and destinations', async () => {
+    await confirmSettingsWrite(
+      { sshWorkspaceHosts: [{ ...host, label: 'Fake\nTitle', host: 'safe\u202e.example.test' }] },
+      () => [],
+      title,
+      async (prompt) => {
+        assert.match(prompt.detail, /"Fake\\nTitle"/)
+        assert.match(prompt.detail, /safe\\u202e\.example\.test/)
+        return false
+      },
     )
   })
 })

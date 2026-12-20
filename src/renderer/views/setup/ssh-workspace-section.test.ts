@@ -441,4 +441,35 @@ describe('createSshWorkspaceSection', () => {
       'Imported 2 alias(es) from SSH config.',
     )
   })
+  it('reports a declined import and retains saved machines without any follow-up write', async () => {
+    const saved = [{ id: 'saved', label: 'Saved', host: 'saved.example.test' }]
+    const { api, sets } = mockApi({
+      hosts: saved,
+      configAliases: [{ id: 'new', label: 'New', host: 'new.example.test' }],
+    })
+    const originalSet = api.settings.set
+    api.settings.set = async (key, value): Promise<void> => {
+      if (key === 'sshWorkspaceHosts')
+        throw new Error(
+          "Error invoking remote method 'settings:set': IpcValidationError: Setting change was not confirmed",
+        )
+      await originalSet(key, value)
+    }
+    let changed = 0
+    const section = createSshWorkspaceSection(api, {
+      onChanged: () => {
+        changed += 1
+      },
+    })
+    document.body.append(section.root)
+    await section.refresh()
+    const status = (): string => section.root.querySelector('.ssh-host-status')?.textContent ?? ''
+    section.root.querySelector<HTMLButtonElement>('.ssh-import-config')?.click()
+    await drained(() => status().includes('cancelled'))
+    assert.equal(status(), 'SSH import cancelled.')
+    assert.equal(changed, 0)
+    assert.deepEqual(sets, [])
+    assert.deepEqual(await api.settings.get('sshWorkspaceHosts'), saved)
+    assert.equal(section.root.querySelectorAll('.ssh-host-row').length, 1)
+  })
 })
