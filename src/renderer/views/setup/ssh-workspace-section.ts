@@ -314,7 +314,9 @@ export function createSshWorkspaceSection(
         el(
           'p',
           { class: 'field-hint ssh-host-empty' },
-          'No SSH machines yet. Add one below, or open a remote project.',
+          opts.hostList
+            ? 'No SSH hosts saved.'
+            : 'No SSH machines yet. Add one below, or open a remote project.',
         ),
       )
       return
@@ -323,28 +325,27 @@ export function createSshWorkspaceSection(
       const row = el('div', { class: 'ssh-host-row' })
       const target = host.user ? `${host.user}@${host.host}` : host.host
       const hasSavedAuthentication = credentialHosts.has(host.id)
+      const machine = describeSshMachine(host, context)
+      const auth = el(
+        'div',
+        { class: hasSavedAuthentication ? 'ssh-host-auth ssh-host-auth-saved' : 'ssh-host-auth' },
+        hasSavedAuthentication
+          ? 'Authentication encrypted by OS keychain'
+          : 'Authentication will be requested when you connect',
+      )
+      // Keep the overview quiet until a failed or lost connection makes
+      // authentication relevant. The host form still explains keychain storage.
+      const showAuth = !opts.hostList || (machine.tone === 'warn' && !hasSavedAuthentication)
       const summary = el(
         'div',
         { class: 'ssh-host-summary' },
-        el(
-          'div',
-          {},
-          el('strong', {}, host.label),
-          `: ${target}`,
-          ...(host.copseMachineId
-            ? [el('span', { class: 'ssh-host-machine-badge' }, ' · Copse machine')]
-            : []),
-        ),
-        machineSummaryElement(describeSshMachine(host, context)),
-        el(
-          'div',
-          {
-            class: hasSavedAuthentication ? 'ssh-host-auth ssh-host-auth-saved' : 'ssh-host-auth',
-          },
-          hasSavedAuthentication
-            ? 'Authentication encrypted by OS keychain'
-            : 'Authentication will be requested when you connect',
-        ),
+        machineSummaryElement(machine, {
+          name: host.label,
+          address: target,
+          kind: host.copseMachineId ? 'Copse machine (SSH)' : 'SSH',
+          ...(host.copseMachineId ? { kindClass: 'ssh-host-machine-badge' } : {}),
+        }),
+        ...(showAuth ? [auth] : []),
       )
       const actions = el(
         'div',

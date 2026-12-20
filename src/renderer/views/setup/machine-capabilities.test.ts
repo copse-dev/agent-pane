@@ -27,16 +27,14 @@ describe('describeSshMachine', () => {
         desktop: true,
         trustedHosts: ['STUDIO.internal'],
       }).capabilities,
-      ['Files and shell', 'Agents', 'Desktop', 'Trusted for ssh in Guarded YOLO'],
+      ['Files and shell', 'Agents', 'Desktop'],
     )
   })
 
   it('marks a host trusted the way the shell gate matches it', () => {
     const trusted = (host: string): boolean =>
-      describeSshMachine(
-        { ...HOST, host },
-        { ...NONE, trustedHosts: ['studio.internal'] },
-      ).capabilities.includes('Trusted for ssh in Guarded YOLO')
+      describeSshMachine({ ...HOST, host }, { ...NONE, trustedHosts: ['studio.internal'] })
+        .trustedSsh === true
     assert.equal(trusted('dev@studio.internal'), true, 'a user@ prefix is dropped')
     assert.equal(trusted(' Studio.Internal. '), true, 'case, spaces and a final dot are ignored')
     assert.equal(trusted('studio.internal.example'), false)
@@ -115,12 +113,20 @@ describe('describePairedMachine', () => {
 
 describe('machineSummaryElement', () => {
   it('renders the status and one list item per capability', () => {
-    const node = machineSummaryElement({
-      status: 'Connected',
-      tone: 'ok',
-      capabilities: ['Files and shell', 'Desktop'],
-    })
+    const node = machineSummaryElement(
+      {
+        status: 'Connected',
+        tone: 'ok',
+        capabilities: ['Files and shell', 'Desktop'],
+        trustedSsh: true,
+      },
+      { name: 'Studio', address: 'studio.internal', kind: 'SSH' },
+    )
     assert.equal(node.querySelector('.machine-summary-ok')?.textContent, 'Connected')
+    assert.equal(node.querySelector('.machine-summary-title strong')?.textContent, 'Studio')
+    assert.equal(node.querySelector('.machine-summary-address')?.textContent, 'studio.internal')
+    assert.equal(node.querySelector('.machine-summary-kind')?.textContent, 'SSH')
+    assert.match(node.querySelector('.machine-summary-trust')?.textContent ?? '', /Guarded YOLO/)
     assert.deepEqual(
       [...node.querySelectorAll('.machine-use')].map((item) => item.textContent),
       ['Files and shell', 'Desktop'],

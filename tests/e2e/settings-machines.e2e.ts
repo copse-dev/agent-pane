@@ -200,7 +200,11 @@ describe('Machines settings', function () {
     await $('[name="machineInvitation"]').setValue(invitation)
     await click('.machine-pair')
     await expect($('.machines-overview .machine-row h4')).toHaveText('Model computer')
-    await expect($('.machine-connection-status')).toHaveText(expect.stringContaining('Connected'))
+    await expect($('.machine-summary-status')).toHaveText('Connected')
+    await expect($('.machine-connection-status')).not.toBeExisting()
+    await expect($('[aria-label="Model on Model computer"] option:checked')).toHaveText(
+      'Local Kev (kev-fixture)',
+    )
     assert.equal(calls, 0, 'pairing and discovery never invoke inference')
     await browser.execute(() => {
       const content = document.querySelector('#settings-dialog .settings-content')
@@ -290,7 +294,7 @@ describe('Machines settings', function () {
     await host.restore()
     await browser.reloadSession()
     await openMachines()
-    await expect($('.machine-connection-status')).toHaveText(expect.stringContaining('Connected'))
+    await expect($('.machine-summary-status')).toHaveText('Connected')
     assert.equal(calls, 2)
     await $('#settings-dialog button[data-section="classifiers"]').click()
     await click('.classifier-test')
