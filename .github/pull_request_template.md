@@ -8,7 +8,10 @@
 
 ## Validation
 
-<!-- Record the final source SHA and exact commands/results or immutable CI links. For visible changes, link the focused visual evidence and its review result. Distinguish completed checks from planned or blocked validation. Before handoff, replace stale draft/intermediate status with the final-head result. If the full local check was deferred under the low-risk fast path, say so explicitly and name the required CI gate that will run it. -->
+<!-- Before marking ready, put the evidence in this PR, not only in a chat or local file. Identify the tested commit and link the completed check or record the exact command/result. Replace stale evidence after source changes. Say what was not run. -->
+
+- **Behavior:** <!-- A targeted regression test, CI run, or reproducible check with the expected and actual result. For docs-only changes, name the rendered preview or links checked and why runtime tests do not apply. -->
+- **Visual:** <!-- For visible changes, link the Screenshot evidence comment or attach before/after images (a recording works better for motion). State the scenario and screenshot review outcome. Otherwise explain why there is no visible change. A passing CI badge is not visual evidence. -->
 
 ## Remaining work
 
