@@ -11,7 +11,10 @@
 <!-- Before marking ready, put the evidence in this PR, not only in a chat or local file. Identify the tested commit and link the completed check or record the exact command/result. Replace stale evidence after source changes. Say what was not run. -->
 
 - **Behavior:** <!-- A targeted regression test, CI run, or reproducible check with the expected and actual result. For docs-only changes, name the rendered preview or links checked and why runtime tests do not apply. -->
-- **Visual:** <!-- For visible changes, link the Screenshot evidence comment or attach before/after images (a recording works better for motion). State the scenario and screenshot review outcome. Otherwise explain why there is no visible change. A passing CI badge is not visual evidence. -->
+
+### Visual evidence
+
+<!-- For a user-visible UI change, show one representative screenshot (or a compact before/after pair) inline here. If the bot's Screenshot evidence comment already shows that image inline, link directly to that comment instead. An artifact download or approval link alone does not count. Label the scenario, link or collapse additional states, and add a recording for motion if needed. Note the screenshot review outcome. For nonvisual changes, say why screenshots do not apply; keep the behavior check above. -->
 
 ## Remaining work
 
