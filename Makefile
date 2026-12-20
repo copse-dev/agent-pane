@@ -54,12 +54,14 @@ NODE_MIN_MINOR := 0
 # nvm ships as a shell function loaded from nvm.sh, not a binary, so a recipe
 # can't just call `nvm`. Source it (honouring $NVM_DIR, default ~/.nvm) and run
 # `nvm use` to select the version pinned in .nvmrc before any node/npm command.
+# nvm can replace its existing PATH entry in place, leaving an app-bundled Node
+# first. Put the successfully selected Node first for Corepack and child scripts.
 # Each recipe line is its own subshell, so this prefixes every node-touching
 # recipe rather than running once. Sourced under `set +u` because nvm.sh trips
 # the Makefile's `-u` flag; a no-op when nvm isn't installed, so PATH's node is
 # used as a fallback (check-node then reports if that's too old).
 NVM_DIR ?= $(HOME)/.nvm
-USE_NVM := if [ -s "$(NVM_DIR)/nvm.sh" ]; then set +u; . "$(NVM_DIR)/nvm.sh"; nvm use >/dev/null || true; set -u; fi
+USE_NVM := if [ -s "$(NVM_DIR)/nvm.sh" ]; then set +u; . "$(NVM_DIR)/nvm.sh"; if nvm use >/dev/null && [ -n "$${NVM_BIN:-}" ]; then export PATH="$$NVM_BIN:$$PATH"; fi; set -u; fi
 
 # A prepared portable launcher supplies its own Node and package manager.
 # Keep the same opt-in as Electron startup and tool-availability probes.
