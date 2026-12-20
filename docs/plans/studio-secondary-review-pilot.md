@@ -41,7 +41,8 @@ script and no user-specific filesystem path is part of this recipe.
 
 ```sh
 python3 scripts/studio-secondary-review.py --state "$PRIVATE_REVIEW_STATE" \
-  candidate "$PR_NUMBER" --model glimmer_1_5 --port "$TEMP_LOOPBACK_PORT"
+  candidate "$PR_NUMBER" --model glimmer_1_5 --port "$TEMP_LOOPBACK_PORT" \
+  --expect-head "$PR_HEAD"
 ```
 
 GitHub metadata is read at `pulls/<number>` and `pulls/<number>/files`,
@@ -95,8 +96,40 @@ marker blocks a repeat; inspect GitHub directly to reconcile it.
 
 Use the default `~/.copse/studio-secondary` consistently; a nonblocking lock
 prevents concurrent reviews and the state directory keeps attempt markers.
+The state directory must be a real directory owned by the operator with mode
+`0700`, under a trusted parent. An existing directory with broader permissions
+is refused, not silently repaired. If previously accessible to others, inspect
+its contents for tampering before restricting its mode; preserve and reconcile
+all post-attempt markers. A killed candidate writer's leftover `.tmp` is
+discarded under the lock on the next write; the completed JSON and publication
+markers are not discarded. Candidate JSON does not report publication status.
 For an immediate operator stop, leave the post flag unset and remove any read
 schedule. Nothing installs a service, registers a webhook, or modifies settings.
+
+## Pilot validation (no new required check)
+
+1. Run the focused fixture suite from the reviewed helper revision. Existing
+   CI `check` runs it independently of Node test selection; no Studio access,
+   inference service, or GitHub write credential is needed in CI.
+2. On Studio, verify the helper revision from a trusted checkout, use Python
+   3.9+, and use the private state directory above. Select one small public,
+   same-repository PR to main and record its current full head SHA in `PR_HEAD`.
+   Leave `COPSE_STUDIO_ADVISORY_POST` unset and use a read-only GitHub credential
+   for this stage (never pass it to the model server).
+3. Run the one-shot loopback candidate command with `--expect-head`. Record
+   the exit code, elapsed time, head, base, fingerprint, candidate count, and
+   server cleanup. A refusal or zero candidates is not a reason to expand the
+   diff budget or fall back to a hosted model. Repeat with the same inputs to
+   confirm cache reuse. Confirm no new GitHub review or status appeared.
+4. If a non-draft PR has a useful finding, independently corroborate it and
+   run the preview command without `--post`, using the same state directory.
+   Confirm the exact commit and `COMMENT` event. An actual advisory write is
+   a separate, optional operator decision using both explicit opt-ins and an
+   appropriate credential; do not automate it or repeat an uncertain attempt.
+
+Record the outcome before expanding to any other PRs. No live pilot result is
+required by CI, and there is no change to the existing primary reviewer or merge
+gate. Stop by reaping the server, leaving posting disabled, and retaining state.
 
 Focused test entry point (fake GitHub, actual localhost HTTP, no live PR):
 

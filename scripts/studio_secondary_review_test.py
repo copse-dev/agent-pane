@@ -129,6 +129,7 @@ class Cases(unittest.TestCase):
     def test_exact_advisory_comment_and_local_idempotency(self):
         with patch.dict(os.environ, {"COPSE_STUDIO_ADVISORY_POST": "1"}):
             result = self.publish(post=True)
+            self.assertTrue(result["posted"])
             self.assertEqual(91, result["review_id"])
             with self.assertRaisesRegex(s.Refused, "already attempted"):
                 self.publish(post=True)
@@ -182,6 +183,46 @@ class Cases(unittest.TestCase):
                 with s.operator_lock(self.state):
                     self.fail("second competitor acquired lock")
 
+    def test_stale_candidate_temporary_recovers_without_clearing_attempt(self):
+        source, _, _ = s.saved_candidates(self.state, self.scope)
+        temporary = source.with_suffix(".tmp")
+        temporary.write_text("partial record from killed process")
+        attempt = self.state / f"post-42-{HEAD}"
+        attempt.write_text("attempted\n")
+        with s.operator_lock(self.state):
+            result = s.record_candidates(self.state, self.scope, MODEL, [CANDIDATE])
+        self.assertEqual(result, json.loads(source.read_text()))
+        self.assertNotIn("posted", result)
+        self.assertEqual(0o600, source.stat().st_mode & 0o777)
+        self.assertFalse(temporary.exists())
+        self.assertEqual("attempted\n", attempt.read_text())
+        with patch.dict(os.environ, {"COPSE_STUDIO_ADVISORY_POST": "1"}):
+            with self.assertRaisesRegex(s.Refused, "already attempted"):
+                self.publish(post=True)
+        self.assertEqual([], self.github.posts)
+
+    def test_state_directory_created_private_and_unsafe_state_refused(self):
+        state = self.state / "new"
+        with s.operator_lock(state):
+            self.assertEqual(0o700, state.stat().st_mode & 0o777)
+        for mode in (0o750, 0o707, 0o755):
+            with self.subTest(mode=mode):
+                state.chmod(mode)
+                with self.assertRaisesRegex(s.Refused, "mode 0700"):
+                    with s.operator_lock(state):
+                        self.fail("unsafe state acquired lock")
+                self.assertEqual(mode, state.stat().st_mode & 0o777)
+        state.chmod(0o700)
+        alias = self.state / "alias"
+        alias.symlink_to(state, target_is_directory=True)
+        with self.assertRaisesRegex(s.Refused, "real directory"):
+            with s.operator_lock(alias):
+                self.fail("symlink acquired lock")
+        with patch.object(s.os, "geteuid", return_value=os.geteuid() + 1):
+            with self.assertRaisesRegex(s.Refused, "owned by the operator"):
+                with s.operator_lock(state):
+                    self.fail("foreign state acquired lock")
+
     def test_cli_to_real_loopback_without_model_tools_or_github_writes(self):
         trap = self.state / "gh"
         canned = json.dumps(META)
@@ -213,7 +254,11 @@ print({files!r} if '/files?' in sys.argv[-1] else {canned!r})
             run = subprocess.run(cmd, text=True, capture_output=True, check=True, timeout=15,
                                  env={**os.environ, "PATH": str(self.state) + os.pathsep + os.environ["PATH"]})
             worker.join(timeout=5)
-        self.assertFalse(json.loads(run.stdout)["posted"])
+        # The server is gone; exact repeat must use the saved candidate, not inference.
+        cached = subprocess.run(cmd, text=True, capture_output=True, check=True, timeout=15,
+                                env={**os.environ, "PATH": str(self.state) + os.pathsep + os.environ["PATH"]})
+        self.assertEqual(json.loads(run.stdout), json.loads(cached.stdout))
+        self.assertNotIn("posted", json.loads(run.stdout))
         self.assertEqual([CANDIDATE], json.loads(run.stdout)["candidates"])
         path, auth, body = logged[0]
         self.assertEqual("/v1/chat/completions", path)
