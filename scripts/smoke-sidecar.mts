@@ -47,9 +47,28 @@ function capture(stream: NodeJS.ReadableStream, label: string): void {
 capture(sidecar.stdout, 'sidecar')
 capture(sidecar.stderr, 'sidecar-err')
 
+/**
+ * The sidecar is a client of the profile's turn host and starts one at launch
+ * (`docs/plans/desktop-shell-client.md`, step 1). The host is detached so it
+ * outlives its client: stop the one this smoke's profile started, by the pids
+ * it logged, so a run leaves nothing behind.
+ */
+function stopTurnHosts(): void {
+  const log = join(scratch, 'user-data', 'logs', 'turn-host.log')
+  if (!existsSync(log)) return
+  for (const match of readFileSync(log, 'utf8').matchAll(/\(version .+, pid (\d+)\)/g)) {
+    try {
+      process.kill(Number(match[1]), 'SIGTERM')
+    } catch {
+      // Already gone.
+    }
+  }
+}
+
 function fail(message: string): never {
   console.error(`SMOKE FAIL: ${message}`)
   sidecar.kill('SIGKILL')
+  stopTurnHosts()
   process.exit(1)
 }
 
@@ -341,6 +360,7 @@ socket.close()
 sidecar.kill('SIGTERM')
 setTimeout(() => {
   sidecar.kill('SIGKILL')
+  stopTurnHosts()
   rmSync(scratch, { recursive: true, force: true })
   process.exit(0)
 }, 2000)

@@ -3,6 +3,7 @@ import { describe, it, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import type { MachinesState } from '@shared/machines.ts'
 import { createFakeApi } from '../../fake-api.test-support.ts'
+import { createMachinesOverview } from './machines-overview.ts'
 import { createMachinesSection } from './machines-section.ts'
 
 function pairedState(): MachinesState {
@@ -63,5 +64,23 @@ describe('createMachinesSection in the shared Machines list', () => {
     const row = shared.querySelector('.machine-row')
     assert.ok(row)
     assert.equal(row.querySelector('h4')?.textContent, 'Model computer')
+  })
+  it('does not join an SSH record to a paired model by display name', async () => {
+    const fake = createFakeApi()
+    const api = {
+      classifiers: fake.classifiers,
+      machines: { ...fake.machines, state: async (): Promise<MachinesState> => pairedState() },
+    }
+    const overview = createMachinesOverview({ onAddSshMachine: () => {} })
+    const ssh = document.createElement('div')
+    ssh.textContent = 'Model computer'
+    overview.sshRows.append(ssh)
+    const section = createMachinesSection(api, { list: overview.pairedRows })
+    document.body.append(overview.root, section.root)
+    await section.refresh()
+
+    assert.equal(overview.sshRows.firstElementChild === ssh, true)
+    assert.equal(overview.pairedRows.querySelector('h4')?.textContent, ssh.textContent)
+    assert.equal(overview.sshRows.querySelector('.machine-row'), null)
   })
 })

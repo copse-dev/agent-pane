@@ -80,21 +80,6 @@ export const experimentalMarkup = `
               </p>
             </fieldset>
 
-            <fieldset data-testid="turns-run-in-host-settings">
-              <legend>Background turn host</legend>
-              <label class="checkbox-label">
-                <input type="checkbox" name="turnsRunInHost" />
-                Run each turn in a background process, so a crash of Copse does not stop it
-              </label>
-              <p class="field-hint">
-                Turns run in a separate Copse process that keeps going if this window or the app
-                quits or crashes, and Copse follows them when it opens again. Its approvals, staged
-                edits and SSH questions come to this window as usual. ChatGPT plan models, external
-                coding agents and automations still run in the app. Takes effect when Copse next
-                starts.
-              </p>
-            </fieldset>
-
             <fieldset>
               <legend>Brokered GitHub credentials</legend>
               <label class="checkbox-label">
@@ -125,6 +110,36 @@ export const experimentalMarkup = `
             </fieldset>
 
             <fieldset>
+              <legend>SSH projects' turns</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="sshTurnsRunOnHost" />
+                Run an SSH project's turns on its host, so they keep going while this computer
+                sleeps
+              </label>
+              <p class="field-hint">
+                Copse installs a small helper on each SSH host and runs those projects' turns
+                there. Background commands started by those turns do not run yet. Needs "Run each
+                turn in a background process" in Settings → Agent. Takes effect when Copse next
+                starts.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>Copse machines</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="copseMachinesEnabled" />
+                Let Copse start machines for threads to run on
+              </label>
+              <p class="field-hint">
+                Adds "Copse machines" to Settings → Machines. A Copse machine is a container that
+                Copse starts on this computer's Docker and adds to your SSH hosts, so threads can
+                run there like on any SSH host. It reaches the internet only through Copse's
+                gateway, which admits GitHub, destinations you allow for the machine, and the
+                model providers of keys you let its turns take.
+              </p>
+            </fieldset>
+
+            <fieldset>
               <legend>Unattended container runs</legend>
               <label class="checkbox-label">
                 <input type="checkbox" name="containerRunsEnabled" />
@@ -138,6 +153,21 @@ export const experimentalMarkup = `
                 the npm registry, GitHub and Electron's download hosts. Needs Apple container or
                 Docker; the first run builds the worker image. External coding agents use their
                 selected API key, or your Codex or Gemini sign-in copied in if you opt in per run.
+              </p>
+            </fieldset>
+
+            <fieldset>
+              <legend>Code mode</legend>
+              <label class="checkbox-label">
+                <input type="checkbox" name="codeModeEnabled" />
+                Let the agent run TypeScript in a container
+              </label>
+              <p class="field-hint">
+                Gives the agent a run_code tool. Each thread gets its own container with no network
+                and none of your files; code there reads the thread's files only through Copse's
+                read-only tools, which still ask wherever they normally would. Cells run without
+                asking. One spare container stays running while this is on. Needs Apple container
+                or Docker; turning it on builds a small image the first time.
               </p>
             </fieldset>
 
@@ -226,7 +256,9 @@ export const experimentalFields: readonly SettingField[] = [
   { name: 'modelClassifierEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'deferredWorktreesEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'containerRunsEnabled', kind: 'checkbox', default: false, save: true },
-  { name: 'turnsRunInHost', kind: 'checkbox', default: false, save: true },
+  { name: 'copseMachinesEnabled', kind: 'checkbox', default: false, save: true },
+  { name: 'sshTurnsRunOnHost', kind: 'checkbox', default: false, save: true },
+  { name: 'codeModeEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'planModeEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'githubCredentialBrokerEnabled', kind: 'checkbox', default: false, save: true },
   { name: 'protectedConfirmationsEnabled', kind: 'checkbox', default: false, save: false },

@@ -10,12 +10,16 @@
  * (ws-server), and OS-integration APIs degrade per the plan in
  * docs/plans/tauri-servo-migration.md.
  *
+ * The sidecar is a client of the profile's turn host only (`./client-only.ts`,
+ * before main): it never runs a turn itself.
+ *
  * Import order matters: the WS server must be reachable before any
  * `loadFile` runs (the shim awaits `wsEndpointReady()` there), and the shim's
  * shell-link listener starts at shim module init — both happen during this
  * module's import graph, before `../main/index.ts` evaluates.
  */
 import { wsEndpointReady } from './ws-server.ts'
+import './client-only.ts'
 import '../main/index.ts'
 
 // Start listening immediately (imports above have all evaluated by now, and

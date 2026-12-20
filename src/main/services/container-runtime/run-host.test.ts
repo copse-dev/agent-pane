@@ -556,6 +556,7 @@ describe('container run host', () => {
                 models: { chatgptPlan: false, externalAgents: false, remoteAgents: false },
                 pluginRuntimes: false,
                 sandbox: false,
+                browserTools: false,
               },
             })
           })

@@ -25,3 +25,11 @@ declare const __COPSE_BUILD_DIRTY__: boolean | null
  */
 declare const __COPSE_WS_INVOKE_CHANNELS__: string[]
 declare const __COPSE_WS_SEND_CHANNELS__: string[]
+
+/**
+ * Sidecar-only (scripts/build-tauri.mts): the version of the build, from its
+ * package.json, so the sidecar reports what an Electron app of the same commit
+ * reports and either attaches to a turn host the other started. Undefined
+ * outside the sidecar bundle.
+ */
+declare const __COPSE_SIDECAR_VERSION__: string | undefined

@@ -17,6 +17,9 @@ uncertain delivery must reuse its request identity, and stale runs/prompts must 
 The machine-readable companion, `remote-client-capabilities.json`, accounts for **every wire
 channel** in the generated API manifest. `scripts/lib/remote-capabilities.test.ts` fails on
 unclassified additions/removals, on overlap, and if transport read/action allowlists drift.
+It grants no transport anything. The desktop shell's WebSocket allowlist is built from the
+API manifest and a reviewed list in `scripts/lib/shell-channels.mts`, and the paired
+browser's lists stay reviewed constants on the server.
 This is an inventory, not permission to expose desktop IPC. Adding support requires a narrow
 validated operation, access checks, UI availability and behavioral tests.
 

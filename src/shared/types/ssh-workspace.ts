@@ -9,6 +9,10 @@ export interface SshWorkspaceHost {
   identityFile?: string
   /** Opt-in agent forwarding for this host (default off). */
   forwardAgent?: boolean
+  /** A pinned `known_hosts` file checked strictly instead of the user's (Copse machines). */
+  knownHostsFile?: string
+  /** The Copse machine this host is, when Copse started it (R8). */
+  copseMachineId?: string
 }
 
 /** Host alias discovered in the user's ~/.ssh/config. */

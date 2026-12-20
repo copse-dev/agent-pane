@@ -41,6 +41,8 @@ const CLOSE_CONFIRM_TIMEOUT_MS = 2 * 60_000
 let requestConfirm: (() => Promise<boolean>) | null = null
 
 let containerRunThreads: () => string[] = () => []
+// The working threads a quit stops, when not all of them do; null: all of them.
+let stoppingThreads: (() => string[]) | null = null
 
 /** Where the question finds the threads with a container run going. */
 export function setCloseConfirmContainerRuns(list: () => string[]): void {
@@ -75,11 +77,34 @@ export function setQuitHandOffCheck(check: () => Promise<boolean>): void {
   quitHandsEveryTurnOff = check
 }
 
+/**
+ * Which working threads a quit stops, when it does not stop them all: a
+ * client-only app's quit stops only its SSH hosts' turns, while the turn
+ * host's go on (`desktop-shell-client.md`, decision 3).
+ */
+export function setCloseConfirmStoppingThreads(list: () => string[]): void {
+  stoppingThreads = list
+}
+
+// Whether closing now stops nothing, so there is nothing to ask. Until the app
+// wires it, closing may stop something.
+let quitStopsNothing: () => boolean = () => false
+
+/**
+ * How the question learns that closing stops nothing: a client-only app's
+ * turns run in the turn host, and its quit detaches them
+ * (`desktop-shell-client.md`, decision 3), unless an SSH host's turn or a
+ * container run would stop with it.
+ */
+export function setQuitStopsNothingCheck(check: () => boolean): void {
+  quitStopsNothing = check
+}
+
 // Before the renderer is wired up there is nobody to object, so the gate asks a
 // question that answers itself.
-const gate = createCloseGate({
-  requestConfirmation: () => requestConfirm?.() ?? Promise.resolve(true),
-})
+const ask = (): Promise<boolean> =>
+  quitStopsNothing() ? Promise.resolve(true) : (requestConfirm?.() ?? Promise.resolve(true))
+const gate = createCloseGate({ requestConfirmation: ask })
 
 /**
  * Ask the renderer whether the app may close. Resolves `true` when there is
@@ -88,7 +113,7 @@ const gate = createCloseGate({
  */
 export function requestCloseConfirmation(): Promise<boolean> {
   if (gate.isApproved()) return Promise.resolve(true)
-  return requestConfirm?.() ?? Promise.resolve(true)
+  return ask()
 }
 
 /**
@@ -234,6 +259,7 @@ export function initCloseConfirm(win: BrowserWindow): void {
             id,
             continuesAfterQuit,
             containerRunThreads: containerRunThreads(),
+            ...(stoppingThreads !== null ? { stoppingThreads: stoppingThreads() } : {}),
           })
         })
     })

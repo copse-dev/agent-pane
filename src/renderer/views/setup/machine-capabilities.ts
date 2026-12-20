@@ -6,8 +6,8 @@ import { el } from '../../dom/helpers.ts'
 /**
  * What one machine in Settings → Machines can do, and how it is connected.
  *
- * Settings shows each machine once (docs/plans/multi-machine-access.md
- * decision 2). The rows are joined from the stores that already exist (saved
+ * Settings brings machine records into one list (the multi-machine plan,
+ * slice M2). The rows are sourced from the stores that already exist (saved
  * SSH hosts, paired Copse machines, the SSH hosts trusted in Guarded YOLO) and
  * these helpers only describe them; nothing here is stored.
  */

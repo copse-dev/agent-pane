@@ -28,6 +28,107 @@ test('a settled reply gets every shared enhancement plus the host decoration', (
   assert.ok(el.querySelector('.code-block-run'))
 })
 
+test('settling a paced message preserves existing text, selection, and decorations', () => {
+  const el = document.createElement('div')
+  document.body.append(el)
+  const selection = window.getSelection()
+  assert.ok(selection)
+  try {
+    const markdown =
+      '# Stable heading\n\nA complete paragraph.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n```sh\npnpm test'
+    const decorated: HTMLElement[] = []
+    const host = {
+      decorate: (target: HTMLElement): void => {
+        decorated.push(target)
+      },
+      runCommands: true,
+    }
+    // A retained message bypasses the first-paint delay.
+    el.append(document.createComment('retained message'))
+    paintAssistantMarkdown(el, markdown, true, host)
+    const headingText = el.querySelector('h1')?.firstChild
+    assert.ok(headingText)
+    const range = document.createRange()
+    range.setStart(headingText, 0)
+    range.setEnd(headingText, 6)
+    selection.removeAllRanges()
+    selection.addRange(range)
+
+    let settled = false
+    paintAssistantMarkdown(el, markdown, false, host, () => {
+      settled = true
+    })
+
+    assert.equal(settled, true)
+    assert.deepEqual(decorated, [el])
+    assert.equal(el.querySelectorAll('.table-copy').length, 1)
+    assert.equal(el.querySelectorAll('.code-block-copy').length, 1)
+    assert.equal(el.querySelectorAll('.code-block-run').length, 1)
+    assert.equal(el.querySelector('pre code')?.textContent.trim(), 'pnpm test')
+    assert.deepEqual(
+      {
+        sameTextNode: el.querySelector('h1')?.firstChild === headingText,
+        selectionInMessage: selection.anchorNode !== null && el.contains(selection.anchorNode),
+        selectionText: selection.toString(),
+      },
+      { sameTextNode: true, selectionInMessage: true, selectionText: 'Stable' },
+    )
+  } finally {
+    selection.removeAllRanges()
+    el.remove()
+  }
+})
+
+for (const [name, body, selector] of [
+  ['paragraph', 'A stable paragraph.', 'p:nth-of-type(2)'],
+  ['table cell', '| Key | Value |\n| --- | --- |\n| stable | text |', 'td'],
+  ['shell fence', '```sh\npnpm test\n```', 'pre code'],
+] as const) {
+  test(`settle keeps a selected ${name} after a reference defined at EOF`, () => {
+    const markdown = `# Heading\n\nRead [guide][g].\n\n${body}\n\n[g]: https://example.org/guide`
+    const el = document.createElement('div')
+    const direct = document.createElement('div')
+    const host = { runCommands: true }
+    renderSettledMessageMarkdown(direct, markdown, host)
+    document.body.append(el)
+    const selection = window.getSelection()
+    assert.ok(selection)
+    try {
+      el.append(document.createComment('retained message'))
+      paintAssistantMarkdown(el, markdown, true, host)
+      assert.equal(el.querySelector('p')?.textContent, 'Read [guide][g].')
+      const text = el.querySelector(selector)?.firstChild
+      assert.ok(text && text.nodeType === Node.TEXT_NODE)
+      selection.setBaseAndExtent(text, 5, text, 1)
+      paintAssistantMarkdown(el, markdown, false, host)
+      assert.equal(el.querySelector('p a')?.textContent, 'guide')
+      assert.equal(el.innerHTML, direct.innerHTML)
+      assert.ok(text.isConnected && el.querySelector(selector)?.firstChild === text)
+      assert.ok(selection.anchorNode === text && selection.focusNode === text)
+      assert.deepEqual([selection.anchorOffset, selection.focusOffset], [5, 1])
+    } finally {
+      selection.removeAllRanges()
+      el.remove()
+    }
+  })
+}
+
+for (const [name, markdown] of [
+  ['setext underline', 'a\nb\n='],
+  ['invalid link reference definition', '[r]: /path "unfinished'],
+] as const) {
+  test(`paced settlement matches the current at-rest EOF semantics: ${name}`, () => {
+    const paced = document.createElement('div')
+    paced.append(document.createComment('retained message'))
+    paintAssistantMarkdown(paced, markdown, true)
+    paintAssistantMarkdown(paced, markdown, false)
+
+    const direct = document.createElement('div')
+    renderSettledMessageMarkdown(direct, markdown)
+    assert.equal(paced.innerHTML, direct.innerHTML)
+  })
+}
+
 test('without runCommands a shell block is copy-only', () => {
   const el = document.createElement('div')
   paintAssistantMarkdown(el, '```sh\npnpm test\n```', false)

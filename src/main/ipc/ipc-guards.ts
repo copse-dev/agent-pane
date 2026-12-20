@@ -393,6 +393,8 @@ export function assertStorageKey(key: string): void {
   }
 }
 
+export const approvalOpenProtectedSchema = z.uuid()
+
 export const approvalRespondSchema = z.tuple([
   z.uuid(),
   z.boolean(),
@@ -421,8 +423,10 @@ export const closeConfirmRespondSchema = z.tuple([z.uuid(), z.boolean()])
 export const zSshHostId = z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/)
 
 // Any provider key slug: built-in providers plus arbitrary user-added custom
-// provider slugs (URL-safe, derived from a base-URL hostname).
-export const keyProviderSchema = z.string().regex(/^[a-z0-9-]{1,64}$/)
+// provider slugs (URL-safe, derived from a base-URL hostname). Not a Copse
+// machine's cloud secret (`COPSE_MACHINES_KEY_PREFIX`), which only its own
+// confirmed channel writes, and which must never be read, leased or replaced here.
+export const keyProviderSchema = z.string().regex(/^(?!copse-machines-)[a-z0-9-]{1,64}$/)
 
 // Model ids to resolve card links for. Bounded because the renderer batches a
 // whole chart's worth, and each unknown id can cost a network probe.

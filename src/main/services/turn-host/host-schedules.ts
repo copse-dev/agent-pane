@@ -10,10 +10,9 @@
  * shared-store writes, which wait for the next app (R6 step 1).
  */
 
-import { readlinkSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { join } from 'node:path'
 import { isPidAlive } from '../exec/subprocess-kill.ts'
+import { profileLockState } from '../../profile-lock.ts'
 
 /** The setting that keeps schedules running after Copse closes; off by default. */
 export const SCHEDULES_RUN_WHILE_CLOSED_SETTING = 'schedulesRunWhileClosed'
@@ -104,24 +103,14 @@ export class HostSchedules {
 
 /**
  * Whether a Copse app runs on this profile: attached to the host, or holding
- * the profile's single-instance lock (`<profile>/SingletonLock`, a link to
- * `<hostname>-<pid>` on macOS and Linux). An app that never attached still
- * runs its own schedules, so the host must not run them too.
+ * the profile's single-instance lock (`profile-lock.ts`), which the Electron
+ * app and the desktop shell's sidecar both take. An app that never attached
+ * still runs its own schedules, so the host must not run them too.
  */
 export function copseAppOpen(userDataPath: string, attached: () => boolean): () => boolean {
-  return () => {
-    if (attached()) return true
-    let target: string
-    try {
-      target = readlinkSync(join(userDataPath, 'SingletonLock'))
-    } catch {
-      return false
-    }
-    const dash = target.lastIndexOf('-')
-    const pid = Number(target.slice(dash + 1))
-    if (dash <= 0 || !Number.isInteger(pid) || pid <= 0) return false
-    return target.slice(0, dash) === hostname() && isPidAlive(pid)
-  }
+  return () =>
+    attached() ||
+    profileLockState(userDataPath, { hostname: hostname(), isAlive: isPidAlive }).kind === 'held'
 }
 
 /** Whether this platform can keep schedules running after Copse closes (not Windows yet). */

@@ -78,6 +78,7 @@ import {
   registerSkillTools,
   syncModelClassifierTools,
   syncOrchestrationStrategyTools,
+  syncCodeModeTools,
   syncImageGenerationTools,
   syncWebSearchTools,
   syncReadTerminalTools,
@@ -85,6 +86,10 @@ import {
 import { READ_TERMINAL_ENABLED_SETTING } from '@shared/terminal/read-terminal.ts'
 import { MODEL_CLASSIFIER_ENABLED_SETTING } from '../services/providers/model-classifier.ts'
 import { ORCHESTRATION_STRATEGY_ENABLED_SETTING } from '../services/orchestration-strategy.ts'
+import {
+  CODE_MODE_ENABLED_SETTING,
+  syncCodeCellPool,
+} from '../services/code-mode/code-mode-service.ts'
 import { applyAppIcon } from '../app-icon.ts'
 import {
   createMainWindow,
@@ -109,6 +114,10 @@ import {
 } from '../services/providers/model-card-resolver.ts'
 import { invalidateCursorCloudModelsCache } from '../services/remote/cursor-cloud-models.ts'
 import { revokeProjectReadFolder } from '../services/security/project-read-grants.ts'
+import {
+  mobileConnectedWhileClosedDialog,
+  SCHEDULES_RUN_WHILE_CLOSED_DIALOG,
+} from '../native-dialog-options.ts'
 
 const SKILLS_RELOAD_KEYS = new Set([
   'skillsEnabled',
@@ -174,6 +183,14 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
     if (changedKeys.has(MODEL_CLASSIFIER_ENABLED_SETTING)) syncModelClassifierTools(registry)
     if (changedKeys.has(ORCHESTRATION_STRATEGY_ENABLED_SETTING))
       syncOrchestrationStrategyTools(registry)
+    if (changedKeys.has(CODE_MODE_ENABLED_SETTING)) {
+      syncCodeModeTools(registry)
+      // Warming a spare or removing every container is background work; the
+      // setting is saved either way.
+      void syncCodeCellPool().catch((error: unknown) => {
+        console.error('[code-mode] could not follow the setting:', error)
+      })
+    }
     if (changedKeys.has(DEVELOPER_MODE_SETTING)) {
       const win = getMainWindow()
       if (win)
@@ -245,15 +262,7 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
       return setSchedulesRunWhileClosed(on, {
         current: getSetting<unknown>(SCHEDULES_RUN_WHILE_CLOSED_SETTING, false),
         confirm: async () => {
-          const { response } = await dialog.showMessageBox(win, {
-            type: 'warning',
-            buttons: ['Keep running', 'Cancel'],
-            defaultId: 1,
-            cancelId: 1,
-            message: 'Keep running schedules after Copse closes?',
-            detail:
-              'A background process stays on after you close Copse. Your enabled automations keep firing on time, using your API keys and changing your repositories while nobody is at this computer. Anything a run would ask you waits until you open Copse.',
-          })
+          const { response } = await dialog.showMessageBox(win, SCHEDULES_RUN_WHILE_CLOSED_DIALOG)
           return response === 0
         },
         save: (value) => setSetting(SCHEDULES_RUN_WHILE_CLOSED_SETTING, value),
@@ -271,14 +280,10 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
       return setMobileConnectedWhileClosed(on, {
         current: getSetting<unknown>(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, false),
         confirm: async () => {
-          const { response } = await dialog.showMessageBox(win, {
-            type: 'warning',
-            buttons: ['Keep connected', 'Cancel'],
-            defaultId: 1,
-            cancelId: 1,
-            message: 'Keep your phones connected after Copse closes?',
-            detail: `A background process stays on after you close Copse and keeps serving the phones you have paired on your local network. From them, anyone holding one can read your threads, send messages that run turns, and approve commands on this computer while nobody is at it.${process.platform === 'linux' ? ' Closing the window then quits Copse, unless something still needs it open.' : ''}`,
-          })
+          const { response } = await dialog.showMessageBox(
+            win,
+            mobileConnectedWhileClosedDialog(process.platform),
+          )
           return response === 0
         },
         save: (value) => setSetting(MOBILE_CONNECTED_WHILE_CLOSED_SETTING, value),

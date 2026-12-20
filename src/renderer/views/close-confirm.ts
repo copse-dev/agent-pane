@@ -30,10 +30,17 @@ export function summariseWorkingThreads(titles: string[]): string {
   return `${listed.slice(0, -1).join(', ')} and ${listed[listed.length - 1] ?? ''}`
 }
 
-/** Titles of the threads main says have a container run going. */
-export function containerRunTitles(store: AppStore, threadIds: readonly string[]): string[] {
+/** Titles of the threads main names (container runs, or turns a quit stops). */
+export function threadTitles(store: AppStore, threadIds: readonly string[]): string[] {
   const threads = store.getState().threads
   return threadIds.map((id) => threadLabel(threads.find((thread) => thread.id === id)?.title ?? ''))
+}
+
+/** Working threads main did not name as stopping: their turns go on without the app. */
+function threadsKeptGoing(store: AppStore, stopping: readonly string[]): number {
+  return store
+    .getState()
+    .threads.filter((thread) => thread.status === 'running' && !stopping.includes(thread.id)).length
 }
 
 /**
@@ -53,15 +60,30 @@ function containerRunSentence(titles: string[], continuesAfterQuit: boolean): st
  * working or a container run is going. Closing tears the agent's session down
  * mid-turn with no resume, so this is the one chance the user gets to keep it
  * alive.
+ *
+ * Main names `stoppingThreads` when only some working threads stop with the
+ * app (a client-only window, whose other turns run in the background process):
+ * those are the ones asked about, and `continuesAfterQuit` then speaks for
+ * container runs alone.
  */
 export async function confirmClose(
   store: AppStore,
-  options: { continuesAfterQuit?: boolean; containerRunThreads?: readonly string[] } = {},
+  options: {
+    continuesAfterQuit?: boolean
+    containerRunThreads?: readonly string[]
+    stoppingThreads?: readonly string[]
+  } = {},
 ): Promise<boolean> {
-  const titles = workingThreadTitles(store)
-  const runs = containerRunTitles(store, options.containerRunThreads ?? [])
+  const stopping = options.stoppingThreads
+  const titles = stopping === undefined ? workingThreadTitles(store) : threadTitles(store, stopping)
+  const runs = threadTitles(store, options.containerRunThreads ?? [])
   const continues = options.continuesAfterQuit === true
   if (titles.length === 0 && runs.length === 0) return true
+  const kept = stopping === undefined ? 0 : threadsKeptGoing(store, stopping)
+  const others =
+    kept === 0
+      ? ''
+      : ` ${kept === 1 ? 'Another thread keeps' : 'Other threads keep'} going in the background.`
 
   if (titles.length === 0) {
     const one = runs.length === 1
@@ -69,7 +91,7 @@ export async function confirmClose(
       message: one
         ? 'Close Copse while a container run is going?'
         : `Close Copse while ${String(runs.length)} container runs are going?`,
-      detail: containerRunSentence(runs, continues),
+      detail: `${containerRunSentence(runs, continues)}${others}`,
       ...(continues
         ? { confirmLabel: 'Close', cancelLabel: 'Keep Copse open' }
         : { confirmLabel: 'Close anyway', cancelLabel: 'Keep Copse open', danger: true }),
@@ -81,7 +103,7 @@ export async function confirmClose(
   const containers = runs.length > 0 ? ` ${containerRunSentence(runs, continues)}` : ''
   // With the hand-off on, the turns carry on in the background and are back
   // when Copse opens again (docs/plans/local-turn-worker.md).
-  if (continues) {
+  if (continues && stopping === undefined) {
     return await showConfirmDialog({
       message: one
         ? 'Close Copse while the agent is still working?'
@@ -95,7 +117,7 @@ export async function confirmClose(
     message: one
       ? 'Close Copse while the agent is still working?'
       : `Close Copse while ${String(titles.length)} threads are still working?`,
-    detail: `${working} Closing stops the run — anything the agent has not already written to your files is lost.${containers}`,
+    detail: `${working} Closing stops the run — anything the agent has not already written to your files is lost.${containers}${others}`,
     confirmLabel: 'Close anyway',
     cancelLabel: one ? 'Keep working' : 'Keep them working',
     danger: true,
@@ -113,6 +135,7 @@ export function mountCloseConfirm(api: ApiClient, store: AppStore): () => void {
         ? { continuesAfterQuit: req.continuesAfterQuit }
         : {}),
       ...(req.containerRunThreads ? { containerRunThreads: req.containerRunThreads } : {}),
+      ...(req.stoppingThreads ? { stoppingThreads: req.stoppingThreads } : {}),
     }).then((confirmed) => api.closeConfirm.respond(req.id, confirmed))
   })
 }

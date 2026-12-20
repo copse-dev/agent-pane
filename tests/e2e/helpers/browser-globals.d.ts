@@ -10,6 +10,9 @@ declare global {
     __closeConfirmAnswers?: boolean[]
     /** What the last `startSshWorker` call answered, once it has. */
     __sshWorkerStart?: unknown
+    __machineStart?: unknown
+    /** Each toast shown since a spec began watching, for its failure message. */
+    __toastsSeen?: string[]
     __pageJumps?: number[]
     __multiWindowIpc?: { changes: string[]; statusPushes: number }
     __toolDisclosureTrace?: { transitions: string[] }

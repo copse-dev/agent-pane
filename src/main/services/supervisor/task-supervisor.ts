@@ -20,6 +20,7 @@ import { getDefaultPluginRegistry } from '@copse/agent/plugins/default-plugin-re
 import { nextCronOccurrence, validateCronExpression } from '../automations/cron.ts'
 import {
   FileSupervisedTaskStore,
+  TURN_HOST_TASK_STORE,
   type SupervisedTaskStore,
   type TaskLoadDiagnostic,
 } from './task-store.ts'
@@ -639,15 +640,19 @@ export class TaskSupervisor {
     tasks: readonly SupervisedTaskMeta[],
   ): Promise<ReadonlyMap<string, boolean>> {
     const live = new Map<string, boolean>()
-    for (const task of tasks) {
-      const isAlive = this.externalLifetimes.get(task.handler)?.isAlive
-      if (task.state !== 'running' || !task.processHandleId || !isAlive) continue
-      try {
-        if (await isAlive(task)) live.set(task.processHandleId, true)
-      } catch (error) {
-        this.onError(error)
-      }
-    }
+    // Asked together: each may wait on another process to answer.
+    await Promise.all(
+      tasks.map(async (task) => {
+        const isAlive = this.externalLifetimes.get(task.handler)?.isAlive
+        const handle = task.processHandleId
+        if (task.state !== 'running' || !handle || !isAlive) return
+        try {
+          if (await isAlive(task)) live.set(handle, true)
+        } catch (error) {
+          this.onError(error)
+        }
+      }),
+    )
     return live
   }
 
@@ -1095,10 +1100,28 @@ export class TaskSupervisor {
 
 let singleton: TaskSupervisor | null = null
 
-export function getTaskSupervisor(): TaskSupervisor {
-  singleton ??= new TaskSupervisor({
+function processSupervisor(store?: SupervisedTaskStore): TaskSupervisor {
+  return new TaskSupervisor({
+    ...(store !== undefined ? { store } : {}),
     cronEnabled: (): boolean => getDefaultPluginRegistry().isEnabled(AUTOMATIONS_PLUGIN_ID),
     concurrencyClassLimits: { native_readonly_worker: 2 },
   })
+}
+
+export function getTaskSupervisor(): TaskSupervisor {
+  singleton ??= processSupervisor()
+  return singleton
+}
+
+/**
+ * Make this process's supervisor the turn host's
+ * (`docs/plans/desktop-shell-client.md`, step 2): the tasks its turns start
+ * are recorded in the host's own part of each project store, which the app
+ * never loads, and the app reads and cancels them over the host's line.
+ */
+export function useTurnHostTaskStore(): TaskSupervisor {
+  if (singleton)
+    throw new Error('The task supervisor was made before the turn host chose its store')
+  singleton = processSupervisor(new FileSupervisedTaskStore(process.env, TURN_HOST_TASK_STORE))
   return singleton
 }

@@ -2568,6 +2568,63 @@ describe('ensureTerminalPermitted', () => {
     }
   })
 
+  it('uses a single protected local decision and preserves denial and the sandbox warning', async () => {
+    const restore = setWorkspaceRootForTest('/tmp/project')
+    let legacyCalls = 0
+    setApprovalHandler(async () => {
+      legacyCalls += 1
+      return { approved: true, remember: false }
+    })
+    try {
+      for (const answer of [false, true]) {
+        const warnings: string[] = []
+        const allowed = await ensureTerminalPermitted({
+          projectRoot: '/tmp/project',
+          sandboxEnabled: false,
+          sandboxPlatform: true,
+          sandboxFailure: 'sandbox is unavailable',
+          remoteTarget: false,
+          confirmUnconfinedLocal: async (warning) => {
+            warnings.push(warning)
+            return answer
+          },
+        })
+        assert.equal(allowed, answer)
+        assert.equal(warnings.length, 1)
+        assert.match(warnings[0] ?? '', /sandbox is unavailable/)
+        assert.match(warnings[0] ?? '', /full user account, filesystem, and network/)
+      }
+      assert.equal(legacyCalls, 0)
+    } finally {
+      setApprovalHandler(null)
+      restore()
+    }
+  })
+
+  it('does not reuse a local decision for a remote terminal', async () => {
+    const restore = setWorkspaceRootForTest('/tmp/project')
+    const prompts: string[] = []
+    setApprovalHandler(async (request) => {
+      prompts.push(request.title)
+      return { approved: false, remember: false }
+    })
+    try {
+      const allowed = await ensureTerminalPermitted({
+        projectRoot: '/tmp/project',
+        sandboxEnabled: false,
+        remoteTarget: true,
+        confirmUnconfinedLocal: async () => {
+          assert.fail('the SSH terminal must not ask for a local grant')
+        },
+      })
+      assert.equal(allowed, false)
+      assert.deepEqual(prompts, ['Open remote terminal?'])
+    } finally {
+      setApprovalHandler(null)
+      restore()
+    }
+  })
+
   it('throws when the requesting project does not resolve, whatever the window workspace', async () => {
     const restore = setWorkspaceRootForTest('/tmp/project')
     try {
@@ -3594,6 +3651,44 @@ describe('formatGithubWritePrompt', () => {
       {},
     ]) {
       assert.equal(formatGithubWritePrompt('git_push', args).body, JSON.stringify(args, null, 2))
+    }
+  })
+  it('shows the full merge guard, review thread and literal comment without a JSON envelope', () => {
+    const ref = { owner: 'acme', repo: 'widgets', number: 42 }
+    const sha = '0123456789abcdef0123456789abcdef01234567'
+    const merge = formatGithubWritePrompt('gh_pr_merge', { ...ref, expected_head_sha: sha })
+    assert.equal(merge.body, `acme/widgets#42\nExpected head commit: ${sha}`)
+    assert.equal(merge.approveLabel, 'Request merge')
+    const comment = 'Hi "there"\n\n[read](https://example.org) <!-- note -->'
+    const post = formatGithubWritePrompt('gh_pr_comment', { ...ref, body: comment })
+    assert.equal(post.body, `acme/widgets#42\nComment:\n${comment}`)
+    assert.equal(post.bodyMarkdown, undefined)
+    assert.equal(post.approveLabel, 'Post comment')
+    const resolve = formatGithubWritePrompt('gh_pr_resolve_review_thread', {
+      number: 42,
+      owner: 'other',
+      thread_id: 'PRRT_demo-7',
+    })
+    assert.equal(resolve.body, 'other/(current repository)#42\nReview thread: PRRT_demo-7')
+    assert.equal(resolve.approveLabel, 'Resolve thread')
+    const partial = formatGithubWritePrompt(
+      'gh_pr_comment',
+      { number: 42, repo: 'fork', body: comment },
+      'acme/widgets',
+    )
+    assert.equal(partial.body, `acme/fork#42\nComment:\n${comment}`)
+  })
+  it('never omits unexpected or malformed maintenance arguments', () => {
+    for (const [tool, args] of [
+      ['gh_pr_merge', { number: 42, expected_head_sha: 'abc' }],
+      ['gh_pr_comment', { number: 42, body: 'hello', extra: true }],
+      ['gh_pr_comment', { number: 42, body: 'hello\0world' }],
+      ['gh_pr_comment', { number: 42, body: 'hello\rworld' }],
+      ['gh_pr_comment', { number: 42, body: 'hello\u001bworld' }],
+      ['gh_pr_comment', { number: 42, owner: 'one\ntwo', body: 'hello' }],
+      ['gh_pr_resolve_review_thread', { number: 42, thread_id: '' }],
+    ] as const) {
+      assert.equal(formatGithubWritePrompt(tool, args).body, JSON.stringify(args, null, 2))
     }
   })
   it('names concrete effects while keeping the PR target visible', () => {

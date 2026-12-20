@@ -45,6 +45,7 @@ import { CHARS_PER_TOKEN } from '@copse/agent/token-estimate.ts'
 import {
   ACP_CANCEL_GRACE_MS,
   cancelAgentInitiatedTurn,
+  getAcpSessionModelCatalog,
   runAcpSessionPrompt,
   willSandboxAcpAgent,
   type AcpAgentProbe,
@@ -60,6 +61,12 @@ import {
 } from './acp-agent-registry.ts'
 import { resolveAcpAgentTurnEnv } from './acp-agent-config-dir.ts'
 import { probeAcpAgentIsolated } from './acp-probe-host.ts'
+import {
+  hasAcpLiveCatalogModel,
+  isAcpCatalogAgent,
+  recordAcpLiveCatalog,
+  rememberAcpCatalog,
+} from './acp-model-catalog.ts'
 import { acquireAcpSession, disposeAcpSession, type PooledAcpSession } from './acp-session-pool.ts'
 import { recordStoredSessionCheckpoint, threadAcpStoredSession } from './acp-stored-session.ts'
 import { releaseAcpSessionElsewhere } from './acp-session-owner.ts'
@@ -1135,8 +1142,38 @@ async function runAcpAgentTurn(
         model,
         options.signal,
         ACP_CANCEL_GRACE_MS,
-        { onStaleModel },
+        {
+          onStaleModel,
+          previouslyAdvertisedModel:
+            !remote && !contained && !!model && hasAcpLiveCatalogModel(agent, model),
+        },
       )
+      // A successful ordinary local turn already has the adapter's model
+      // catalog. Cache it without starting another agent or changing the
+      // selected model. Older pooled sessions must not supersede newer data.
+      if (
+        !remote &&
+        !contained &&
+        !options.signal.aborted &&
+        options.executionMode !== 'agent' &&
+        normalizeStopReason(outcome.stopReason.toLowerCase()) === 'end_turn' &&
+        isAcpCatalogAgent(agent)
+      ) {
+        const catalog = getAcpSessionModelCatalog(entry.open.session)
+        if (catalog)
+          recordAcpLiveCatalog(
+            agent,
+            catalog.models.choices.map(({ value }) => value),
+            catalog.observedAt,
+          )
+        if (catalog && (agent.modelsProbedAt ?? -1) < catalog.observedAt) {
+          void rememberAcpCatalog(
+            agent,
+            { models: catalog.models, modes: null },
+            catalog.observedAt,
+          ).catch(() => undefined)
+        }
+      }
       // Stop may cancel a model/config switch before any prompt is sent. Keep
       // the last confirmed prefix on cancellation or a transport failure so a
       // retry conservatively includes context the agent may never have seen.

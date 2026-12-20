@@ -125,6 +125,7 @@ test('controls for a live request, run or terminal session bypass a failing sele
   const selecting = assert.rejects(f.invoke('workspace:set', '/remote', 'host'), /missing folder/)
   const controls = [
     f.invoke('close-confirm:respond', 'close-request', false),
+    f.invoke('approval:open-protected', 'shell-request'),
     f.invoke('agent:abort', 'thread'),
     f.invoke('container:stop-run', 'thread'),
     f.invoke('terminal:write', 'session', '\u0003'),
@@ -134,6 +135,7 @@ test('controls for a live request, run or terminal session bypass a failing sele
   assert.deepEqual(f.calls, [
     'workspace:set:/remote',
     'close-confirm:respond:close-request',
+    'approval:open-protected:shell-request',
     'agent:abort:thread',
     'container:stop-run:thread',
     'terminal:write:session',

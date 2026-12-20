@@ -20,6 +20,7 @@ import {
   loadAgentHistory,
 } from './thread-store.ts'
 import { buildAgentReportHistory } from './agents/custom-agent-strategy.ts'
+import { threadPlacementOf } from './ssh-worker/thread-placements.ts'
 
 /**
  * Seeding a forked thread's provider-format history (`agent-history.json`).
@@ -318,7 +319,10 @@ export async function forkThreadHistory(
     throughMessageId === undefined || settledMessages(source).at(-1)?.id === throughMessageId
   let result: ForkedHistoryResult
   let history: LLMMessage[]
-  if (isWholeThread) {
+  // A thread on a Copse machine has here the history the machine wrote, as
+  // R3's mirror copied it: not main's own, so its fork rebuilds from the
+  // transcript as a partial fork does (`machine-history.ts`).
+  if (isWholeThread && threadPlacementOf(projectId, sourceThreadId) === null) {
     history = await loadAgentHistory(projectId, sourceThreadId)
     if (history.length > 0) {
       result = { source: 'copied', messageCount: history.length }

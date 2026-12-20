@@ -4,7 +4,7 @@ import { saveElementScreenshot } from '../e2e/helpers/screenshot.ts'
 
 // Mock only the IPC boundary; exercise Settings' real verification and recovery UI.
 describe('Agent connection verification', () => {
-  it('does not show Ready for credentials alone, and allows retry after rejection', async () => {
+  it('distinguishes CLI sign-in from Ready and offers recovery after a failed check', async () => {
     await browser.url('/?scenario=site-providers')
     await $('.prompt-input').waitForExist({ timeout: 30_000 })
     await browser.execute(() => {
@@ -35,13 +35,14 @@ describe('Agent connection verification', () => {
     const row = $('[data-row="agent:claude-acp"]')
     await row.waitForDisplayed({ timeout: 15_000 })
     await row.scrollIntoView({ block: 'center' })
-    await expect(row.$('.acp-row-chip')).toHaveText('Not verified')
-    await expect(row.$('button=Sign in')).toBeDisplayed()
-    await row.$('button=Verify connection').click()
+    await expect(row.$('.acp-row-chip')).toHaveText('Signed in')
+    await expect(row.$('button=Sign in again')).not.toExist()
+    await row.$('button=Check connection').click()
     await expect(row.$('[role="status"]')).toHaveText('Connection could not be verified.', {
       containing: true,
     })
-    await expect(row.$('.acp-row-chip')).toHaveText('Not verified')
+    await expect(row.$('.acp-row-chip')).toHaveText('Signed in')
+    await expect(row.$('button=Sign in again')).toBeDisplayed()
     const overflow = await browser.execute(() => {
       const row = document.querySelector('[data-row="agent:claude-acp"]')
       return row ? row.scrollWidth - row.clientWidth : -1
@@ -57,10 +58,11 @@ describe('Agent connection verification', () => {
         modes: null,
       })
     })
-    await row.$('button=Verify connection').click()
+    await row.$('button=Check connection').click()
     await expect(row.$('.acp-row-chip')).toHaveText('Ready')
     await expect(row.$('[role="status"]')).not.toExist()
-    await expect(row.$('button=Sign in')).not.toExist()
+    await expect(row.$('button=Sign in again')).not.toExist()
+    await expect(row.$('button=Recheck connection')).toBeDisplayed()
     await saveElementScreenshot(
       '[data-row="agent:claude-acp"]',
       'demo-agent-verification-ready.png',
