@@ -186,7 +186,12 @@ describe('SSH settings section', function () {
     await expect(saveHost).toBeFocused()
     await assertSettingsControlsVisible('.ssh-host-save', '.ssh-host-status .ui-inline-status')
     // Frame the marked field and its explanation together after testing visibility.
-    await sshSection.$('.ssh-host-status').scrollIntoView({ block: 'end' })
+    // Native scrolling respects the Settings scrollport's sticky footer padding.
+    await browser.execute(() => {
+      document
+        .querySelector('.ssh-host-status')
+        ?.scrollIntoView({ block: 'end', behavior: 'instant' })
+    })
     await assertSettingsControlsVisible(
       '[name="sshHostHost"]',
       '.ssh-host-save',

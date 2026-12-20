@@ -93,12 +93,24 @@ export async function assertSettingsControlsVisible(...selectors: string[]): Pro
     const bottom =
       footer.getBoundingClientRect().top +
       Number.parseFloat(getComputedStyle(footer, '::before').top)
-    return targets.filter((selector) => {
+    return targets.flatMap((selector) => {
       const element = content.querySelector(selector)
-      if (!element || !element.checkVisibility()) return true
+      if (!element || !element.checkVisibility()) return [{ selector }]
       const rect = element.getBoundingClientRect()
       const centre = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
-      return !(rect.top >= top && rect.bottom <= bottom && element.contains(centre))
+      // Fractional layout can leave the last row just past the fade at maximum scroll.
+      const hitTarget = element.contains(centre)
+      if (rect.top >= top && rect.bottom <= bottom + 1 && hitTarget) return []
+      return [
+        {
+          selector,
+          top: rect.top,
+          bottom: rect.bottom,
+          viewportTop: top,
+          fadeTop: bottom,
+          hitTarget,
+        },
+      ]
     })
   }, selectors)
   assert.deepEqual(obscured, [], 'Settings controls must be visible above the footer fade')
