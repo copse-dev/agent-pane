@@ -25098,7 +25098,10 @@ function attachAutosave(store, api) {
       if (activeProjectId) persistMessage(activeProjectId, threadId, messageId);
     })
   ];
-  const onPagehide = () => void flush();
+  const onPagehide = () => {
+    store.emit("composer_draft_flush");
+    void flush();
+  };
   window.addEventListener("pagehide", onPagehide);
   const whenIdle = () => inflightFlush.catch(() => void 0);
   const autosave = {

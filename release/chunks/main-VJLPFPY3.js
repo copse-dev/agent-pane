@@ -506,7 +506,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-2RFZLFJD.js";
+} from "./chunk-NWQ3UWJZ.js";
 import "./chunk-D6VXI7H3.js";
 import {
   init_actions,
@@ -12808,6 +12808,22 @@ var init_code_block_copy = __esm({
   }
 });
 
+// src/renderer/shared-demo-asset-url.ts
+function sharedDemoAssetUrl(kind, filename) {
+  const root = document.querySelector(
+    `meta[name="copse-demo-${kind}-assets"]`
+  )?.content;
+  const expected = new RegExp(`^\\.\\./vendor/demo-assets/${kind}/[a-f0-9]{64}/$`);
+  return new URL(
+    root !== void 0 && expected.test(root) ? root + filename : "./" + filename,
+    window.location.href
+  ).href;
+}
+var init_shared_demo_asset_url = __esm({
+  "src/renderer/shared-demo-asset-url.ts"() {
+  }
+});
+
 // node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js
 function parseDiagramSize(value) {
   if (typeof value !== "object" || value === null)
@@ -12929,7 +12945,7 @@ var init_mermaid_isolated = __esm({
 // src/renderer/markdown/mermaid-frame.ts
 function createMermaidFrame2(source, layoutWidth = 300) {
   const frame = createMermaidFrame(source, {
-    url: new URL("./mermaid-frame.html", window.location.href).href,
+    url: sharedDemoAssetUrl("mermaid", "mermaid-frame.html"),
     layoutWidth
   });
   sources.set(frame.element, { source, layoutWidth });
@@ -12942,6 +12958,7 @@ function recreateMermaidFrame(element) {
 var sources;
 var init_mermaid_frame = __esm({
   "src/renderer/markdown/mermaid-frame.ts"() {
+    init_shared_demo_asset_url();
     init_mermaid_isolated();
     sources = /* @__PURE__ */ new WeakMap();
   }
@@ -94068,7 +94085,7 @@ function createMonacoWorkerOnce(label) {
   });
 }
 function ensureMonacoStylesheet() {
-  const href = new URL("./monaco-bundle.css", window.location.href).href;
+  const href = sharedDemoAssetUrl("monaco", "monaco-bundle.css");
   if (document.querySelector(`link[rel="stylesheet"][href="${href}"]`)) return;
   const link = document.createElement("link");
   link.rel = "stylesheet";
@@ -94081,7 +94098,7 @@ function loadMonacoBundle() {
   ensureMonacoStylesheet();
   bundlePromise = new Promise((resolve, reject) => {
     const script = document.createElement("script");
-    script.src = new URL("./monaco-bundle.js", window.location.href).href;
+    script.src = sharedDemoAssetUrl("monaco", "monaco-bundle.js");
     script.onload = () => {
       const loaded = window.__copseMonaco;
       if (loaded) resolve(loaded);
@@ -94141,6 +94158,7 @@ function ensureMonacoEditorWorker() {
 var MONACO_BASE_META, WARM_WORKER_TTL_MS, monacoWorkers, EDITOR_WORKER_SERVICE_LABEL, bundlePromise, monacoPromise;
 var init_setup = __esm({
   "src/renderer/monaco/setup.ts"() {
+    init_shared_demo_asset_url();
     init_worker_handout();
     init_editor_theme();
     init_with_timeout();
