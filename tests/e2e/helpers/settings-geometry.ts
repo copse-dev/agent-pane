@@ -82,3 +82,24 @@ export async function assertLegendInsideCard(legendText: string): Promise<void> 
     )
   }
 }
+
+/** Check the actual scrollport, including the fade above the sticky action bar. */
+export async function assertSettingsControlsVisible(...selectors: string[]): Promise<void> {
+  const obscured = await browser.execute((targets) => {
+    const content = document.querySelector('#settings-dialog .settings-content')
+    const footer = content?.querySelector('.settings-buttons')
+    if (!content || !footer) throw new Error('Missing Settings viewport')
+    const top = content.getBoundingClientRect().top
+    const bottom =
+      footer.getBoundingClientRect().top +
+      Number.parseFloat(getComputedStyle(footer, '::before').top)
+    return targets.filter((selector) => {
+      const element = content.querySelector(selector)
+      if (!element || !element.checkVisibility()) return true
+      const rect = element.getBoundingClientRect()
+      const centre = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+      return !(rect.top >= top && rect.bottom <= bottom && element.contains(centre))
+    })
+  }, selectors)
+  assert.deepEqual(obscured, [], 'Settings controls must be visible above the footer fade')
+}

@@ -402,6 +402,9 @@ export function createSshWorkspaceSection(
       const parsed = hostFields.parse(existing)
       if (!parsed.ok) {
         setInlineStatus(status, 'error', parsed.error)
+        // A focused Save host can clear the sticky footer while its new error
+        // still falls inside the fade. Keep focus and reveal just the message.
+        if (status.closest('.settings-content')) status.scrollIntoView({ block: 'nearest' })
         return
       }
       await persistHosts(upsertHost(existing, parsed.host))

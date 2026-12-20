@@ -66,7 +66,7 @@ export function createMachinesSection(
   const featureHint = el(
     'p',
     { class: 'field-hint machine-feature-hint' },
-    'Remote System One models are off. Enable them in Settings → Experimental to connect Copse computers. SSH settings are available below.',
+    'Remote System One models are off. Enable them in Settings → Experimental to connect Copse computers. SSH workspaces are still available.',
   )
   const sharingControls = el(
     'div',
