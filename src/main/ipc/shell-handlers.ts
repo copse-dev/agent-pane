@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, shell } from 'electron'
+import { ipcMain } from 'electron'
 import { z } from 'zod'
 import {
   BROWSER_SESSION_PARTITION,
@@ -13,14 +13,10 @@ import { resolvePathWithinRoot, resolveSshHostForWorkspaceRoot } from '../servic
 import { assertMainFrameSender, IpcValidationError, parseIpcArgs } from './ipc-guards.ts'
 import { threadPathArgs } from './thread-path-args.ts'
 import { resolveThreadExecutionContext } from '../services/thread-execution-context.ts'
-import { confirmNativeAction } from '../services/native-human-confirmation.ts'
-import {
-  externalLinkConfirmationDetail,
-  openExternalWithConsent,
-} from '../services/external-link-consent.ts'
+import { openSystemBrowserLink } from '../windows/web-contents-lockdown.ts'
 import { authorizeBrowserPartitionPreview } from '../windows/browser-web-contents.ts'
 
-export function registerShellHandlers(win: BrowserWindow): void {
+export function registerShellHandlers(win: Parameters<typeof assertMainFrameSender>[1]): void {
   ipcMain.handle('shell:open-external', async (event, url: unknown) => {
     assertMainFrameSender(event, win)
     const href = parseIpcArgs(z.url().max(2048), [url])
@@ -30,16 +26,7 @@ export function registerShellHandlers(win: BrowserWindow): void {
     if (isStaticPreviewUrl(href)) {
       throw new IpcValidationError('Workspace previews open inside Copse')
     }
-    const opened = await openExternalWithConsent(
-      href,
-      (review) =>
-        confirmNativeAction(event.sender, {
-          title: 'Open external website?',
-          detail: externalLinkConfirmationDetail(review),
-          approveLabel: 'Open link',
-        }),
-      (reviewedHref) => shell.openExternal(reviewedHref),
-    )
+    const opened = await openSystemBrowserLink(event.sender, href)
     if (!opened) throw new IpcValidationError('External link was not confirmed')
   })
   ipcMain.handle('browser:workspace-file-url', async (event, ...rawArgs) => {

@@ -226,6 +226,31 @@ describe('what the worker on an SSH host is given', () => {
     assert.equal(readFileSync(join(remote, 'events.jsonl'), 'utf8'), '{"n":1}\n{"n":2}\n')
   })
 
+  it("gives the host the thread without this computer's worktree, and keeps it here", async () => {
+    const host = node('home-worktree')
+    const worktree = {
+      path: '/here/worktrees/p1/t9',
+      branch: 'copse/t9',
+      baseCommit: 'a'.repeat(40),
+    }
+    localThread('t9', {
+      'meta.json': meta('t9', { worktree, worktreeChoice: 'worktree', title: 'Moved' }),
+      'events.jsonl': '{"n":1}\n',
+    })
+    await seedSshWorker(localHost().connection, host, {
+      settings: {},
+      project: PROJECT,
+      threadId: 't9',
+    })
+    const there: unknown = JSON.parse(
+      readFileSync(join(remoteThreadDir(host, 'p1', 't9'), 'meta.json'), 'utf8'),
+    )
+    assert.ok(there !== null && typeof there === 'object')
+    assert.equal('worktree' in there, false)
+    assert.equal(Reflect.get(there, 'worktreeChoice'), 'shared')
+    assert.equal(Reflect.get(there, 'title'), 'Moved')
+  })
+
   it('starts a thread with no history here empty there', async () => {
     const host = node('home-new')
     await seedSshWorker(localHost().connection, host, {

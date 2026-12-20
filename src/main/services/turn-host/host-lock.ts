@@ -19,7 +19,9 @@ import { isPidAlive } from '../exec/subprocess-kill.ts'
  * A pid alone cannot tell a live host from an unrelated process that reused a
  * crashed host's pid. So the holder touches the file every few seconds for
  * its whole life, and a file left untouched for a minute is stale whatever
- * process has its pid now.
+ * process has its pid now. Where the system says when a process started
+ * (Linux), the file names that too, so a host whose machine or container
+ * restarted, and whose pid a new process took at once, is stale at once.
  */
 export interface HostLock {
   /** Whether the file still names this host: false once another took it. */
@@ -56,14 +58,42 @@ function pidIn(text: string | undefined): number | null {
   return Number.isSafeInteger(pid) && pid > 0 ? pid : null
 }
 
+/**
+ * When `pid` started, in clock ticks since boot, where the system says; null
+ * where it does not, or for a process that has exited and is not yet reaped.
+ */
+export async function processStart(pid: number): Promise<string | null> {
+  try {
+    const stat = await readFile(`/proc/${String(pid)}/stat`, 'utf8')
+    // Fields from the third on, after the command name, which may hold spaces.
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+    // A zombie has exited: it holds nothing, whatever its parent has yet to reap.
+    if (fields[0] === 'Z') return null
+    // Field 22: the start time.
+    return fields[19] ?? null
+  } catch {
+    return null
+  }
+}
+
+/** The start the file names for its pid, when it names one. */
+function startIn(text: string | undefined): string | null {
+  const start = (text ?? '').trim().split(/\s+/)[1]
+  return start !== undefined && /^\d+$/.test(start) ? start : null
+}
+
 async function holder(path: string): Promise<number | null> {
   return pidIn(await contents(path))
 }
 
 /** Create `path` naming `pid`, whole, or false when it already exists. */
-async function createNaming(path: string, pid: number): Promise<boolean> {
+async function createNaming(
+  path: string,
+  pid: number,
+  start: string | null = null,
+): Promise<boolean> {
   const aside = `${path}.${String(pid)}.${randomUUID()}.tmp`
-  await writeFile(aside, `${String(pid)}\n`, { mode: 0o600 })
+  await writeFile(aside, `${String(pid)}${start === null ? '' : ` ${start}`}\n`, { mode: 0o600 })
   try {
     await link(aside, path)
     return true
@@ -116,10 +146,11 @@ export async function claimHostLock(
   path: string,
   pid: number = process.pid,
   alive: (pid: number) => boolean = isPidAlive,
+  startOf: (pid: number) => Promise<string | null> = processStart,
 ): Promise<HostLock | null> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 })
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (await createNaming(path, pid)) {
+    if (await createNaming(path, pid, await startOf(pid))) {
       const held = async (): Promise<boolean> => (await holder(path)) === pid
       const refresh = async (): Promise<void> => {
         if (!(await held())) return
@@ -140,7 +171,15 @@ export async function claimHostLock(
     const stale = await contents(path)
     if (stale === undefined) continue
     const current = pidIn(stale)
-    if (current !== null && current !== pid && alive(current) && !(await untouched(path))) {
+    const named = startIn(stale)
+    const sameProcess = named === null || current === null || (await startOf(current)) === named
+    if (
+      current !== null &&
+      current !== pid &&
+      alive(current) &&
+      sameProcess &&
+      !(await untouched(path))
+    ) {
       return null
     }
     // Left by a host that is gone (or unreadable): take it over, once.

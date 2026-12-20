@@ -149,9 +149,12 @@ describe('agent eval maintenance interactions', function () {
     await expect($('.orphans-section')).not.toBeExisting()
     // The deterministic Changes chip is fetched after idle; the fast composer
     // path must not capture before that dirty-checkout summary has arrived.
-    await expect($('.follow-up-bubble-changes')).toBeDisplayed({ wait: 15_000 })
-    await expect($('.follow-up-bubble-changes .follow-up-stat-add')).toHaveText('+2')
-    await expect($('.follow-up-bubble-changes .follow-up-stat-del')).toHaveText('-0')
+    const changes = $('.follow-up-bubble-changes')
+    await expect(changes).toBeDisplayed({ wait: 15_000 })
+    await expect(changes.$('.follow-up-label')).toHaveText('Changes')
+    await expect(changes.$('.follow-up-stat-add')).toHaveText('+2')
+    await expect(changes.$('.follow-up-stat-del')).toHaveText('-0')
+    await expect($('.prompt-input')).toHaveAttribute('data-placeholder', 'Send follow-up')
     await saveAppScreenshot('agent-eval-existing-branch.png')
   })
 })

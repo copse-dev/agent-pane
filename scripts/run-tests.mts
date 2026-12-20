@@ -160,6 +160,7 @@ async function bundleTests(testFiles: string[], outputDir: string): Promise<void
               ...[
                 'app',
                 'BrowserWindow',
+                'WebContentsView',
                 'clipboard',
                 'contextBridge',
                 'dialog',

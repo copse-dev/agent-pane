@@ -171,7 +171,10 @@ export interface SettingsValues {
   conciseThreadsEnabled: boolean
   deferredWorktreesEnabled: boolean
   containerRunsEnabled: boolean
+  copseMachinesEnabled: boolean
   turnsRunInHost: boolean
+  sshTurnsRunOnHost: boolean
+  codeModeEnabled: boolean
   planModeEnabled: boolean
   githubCredentialBrokerEnabled: boolean
   protectedConfirmationsEnabled: boolean
@@ -197,6 +200,8 @@ export interface SettingsValues {
     user?: string | undefined
     identityFile?: string | undefined
     forwardAgent?: boolean | undefined
+    knownHostsFile?: string | undefined
+    copseMachineId?: string | undefined
   }>
   trustedSshHosts: Array<string>
   trustedPackageRegistries: Array<string>

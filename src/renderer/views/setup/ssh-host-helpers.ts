@@ -17,6 +17,9 @@ export function parseSshWorkspaceHosts(value: unknown): SshWorkspaceHost[] {
     if (typeof entry['user'] === 'string') host.user = entry['user']
     if (typeof entry['identityFile'] === 'string') host.identityFile = entry['identityFile']
     if (typeof entry['forwardAgent'] === 'boolean') host.forwardAgent = entry['forwardAgent']
+    // A Copse machine's pin and ownership survive every save of the host list.
+    if (typeof entry['knownHostsFile'] === 'string') host.knownHostsFile = entry['knownHostsFile']
+    if (typeof entry['copseMachineId'] === 'string') host.copseMachineId = entry['copseMachineId']
     return [host]
   })
 }

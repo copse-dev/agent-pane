@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { hostTaskMirror } from '../supervisor/host-task-mirror.ts'
 import { stopIsolatedDesktop } from '../isolated-desktop/desktop-service.ts'
+import { discardCodeCellContainer } from '../code-mode/code-mode-service.ts'
 import { isProjectSandboxEnabled } from '../../project-sandbox/index.ts'
 import { resolveSshExecutionTargetForCwd } from '../ssh-workspace/execution-target.ts'
 import { getSetting } from '../storage/settings.ts'
@@ -12,6 +14,7 @@ import type { SupervisedTaskMeta } from '@shared/supervisor/task-schema.ts'
 import {
   startBackgroundProcess,
   adoptBackgroundProcess,
+  hasBackgroundProcessesForThread,
   peekBackgroundProcessLogs,
   stopBackgroundProcess,
   stopBackgroundProcessesForThread,
@@ -24,9 +27,8 @@ import {
 export const BACKGROUND_PROCESS_HANDLER = 'shell_process'
 
 /**
- * What a background command needs of the task supervisor. The app's own
- * supervisor, or in the turn host one that keeps its records in the app's
- * (\`host-task-supervisor.ts\`).
+ * What a background command needs of the task supervisor: the app's own, or
+ * in the turn host the host's (\`host-tasks.ts\`).
  */
 export type BackgroundProcessSupervisor = Pick<
   TaskSupervisor,
@@ -50,7 +52,7 @@ export function setForeignBackgroundProcessStopper(next: ForeignProcessStopper |
   foreignStopper = next
 }
 
-/** Reads a background command's output where it runs: a turn host's (H7). */
+/** Reads a background command's output where it runs: a turn host's (H6). */
 type ForeignProcessLogsReader = (
   processId: string,
   owner: ThreadExecutionOwner,
@@ -325,10 +327,12 @@ export async function cancelAllSupervisedBackgroundProcesses(): Promise<void> {
 export async function stopSupervisedBackgroundProcessesForThread(
   owner: ThreadExecutionOwner,
 ): Promise<string[]> {
-  // A VM deletion failure must not prevent cancellation of the thread's other processes.
+  // A VM or container deletion failure must not prevent cancellation of the
+  // thread's other processes.
   const results = await Promise.allSettled([
     stopIsolatedDesktop(owner),
     stopThreadBackgroundProcesses(owner),
+    discardCodeCellContainer(owner),
   ])
   const failures: unknown[] = []
   for (const result of results) {
@@ -337,6 +341,19 @@ export async function stopSupervisedBackgroundProcessesForThread(
   if (failures.length) throw new AggregateError(failures, 'Failed to stop all thread processes')
   const background = results[1]
   return background.status === 'fulfilled' ? background.value : []
+}
+
+/**
+ * Whether a thread has a background command running: one of this app's, or
+ * one the turn host runs for a host turn (desktop-shell-client.md, step 2),
+ * including one it ran when its line dropped and no host has answered for
+ * since. Its checkout is in use while either runs.
+ */
+export function hasThreadBackgroundProcesses(owner: ThreadExecutionOwner): boolean {
+  return (
+    hasBackgroundProcessesForThread(owner) ||
+    (hostTaskMirror()?.hasRunning(owner, BACKGROUND_PROCESS_HANDLER) ?? false)
+  )
 }
 
 async function stopThreadBackgroundProcesses(owner: ThreadExecutionOwner): Promise<string[]> {
@@ -359,5 +376,7 @@ async function stopThreadBackgroundProcesses(owner: ThreadExecutionOwner): Promi
     for (const id of processIds) taskIdsByProcess.delete(processKey(owner, id))
   }
   const remaining = await stopBackgroundProcessesForThread(owner)
-  return [...new Set([...processIds, ...remaining])]
+  // A host turn's commands are the turn host's (desktop-shell-client.md, step 2).
+  const hosted = (await hostTaskMirror()?.cancelThread(owner, BACKGROUND_PROCESS_HANDLER)) ?? []
+  return [...new Set([...processIds, ...remaining, ...hosted])]
 }

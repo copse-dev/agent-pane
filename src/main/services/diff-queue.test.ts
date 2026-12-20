@@ -31,6 +31,7 @@ import {
   listWorktreeGitContentStates,
   parseDiffQueueOwner,
   runWithStagedDiffResolver,
+  runWithStagedDiffReviewer,
   setStagedDiffResolver,
   stageDiff,
   upsertStagedDiffEntry,
@@ -1751,6 +1752,68 @@ describe('staged-diff resolver (headless host, e.g. ACP)', () => {
       assert.match(message, /NOT changed until/)
       assert.equal(await readFile(join(tempRoot, 'a.txt'), 'utf-8'), 'old\n')
       assert.equal(getDiffQueueForTest().length, 1, 'the entry waits for renderer approval')
+    },
+  )
+})
+
+describe('staged-diff reviewer (the turn host, whose window is in another process)', () => {
+  let tempRoot = ''
+  let restoreWorkspace: (() => void) | undefined
+
+  beforeEach(async () => {
+    tempRoot = await mkdtemp(join(tmpdir(), 'agent-pane-diff-reviewer-'))
+    restoreWorkspace = setWorkspaceRootForTest(tempRoot)
+  })
+
+  afterEach(async () => {
+    clearDiffQueueForTest()
+    restoreWorkspace?.()
+    if (tempRoot) await rm(tempRoot, { recursive: true, force: true })
+  })
+
+  ownedIt(
+    'reports the edit as staged at once, and applies the decision when it comes',
+    async () => {
+      await writeFile(join(tempRoot, 'a.txt'), 'old\n', 'utf-8')
+      const decisions: ((approved: boolean) => Promise<string>)[] = []
+      const shown: string[] = []
+      const message = await runWithStagedDiffReviewer(
+        (entry, decide) => {
+          shown.push(entry.after)
+          decisions.push(decide)
+        },
+        () => stageDiff('a.txt', 'old\n', 'new\n', 'plaintext'),
+      )
+      // The turn goes on: nothing waits for the window.
+      assert.match(message, /Diff staged/)
+      assert.deepEqual(shown, ['new\n'])
+      assert.equal(await readFile(join(tempRoot, 'a.txt'), 'utf-8'), 'old\n')
+
+      assert.match(await at(decisions, 0)(true), /Approved and applied/)
+      assert.equal(await readFile(join(tempRoot, 'a.txt'), 'utf-8'), 'new\n')
+      assert.equal(getDiffQueueForTest().length, 0)
+    },
+  )
+
+  ownedIt(
+    'drops a decision on an edit staged again since, and rejects without writing',
+    async () => {
+      await writeFile(join(tempRoot, 'b.txt'), 'old\n', 'utf-8')
+      const decisions: ((approved: boolean) => Promise<string>)[] = []
+      const review = (fn: () => Promise<string>): Promise<string> =>
+        runWithStagedDiffReviewer((_entry, decide) => decisions.push(decide), fn)
+      await review(() => stageDiff('b.txt', 'old\n', 'first\n', 'plaintext'))
+      await review(() => stageDiff('b.txt', 'old\n', 'second\n', 'plaintext'))
+      // The window answered the first one late: it no longer stands.
+      assert.match(await at(decisions, 0)(true), /staged again since/)
+      assert.equal(await readFile(join(tempRoot, 'b.txt'), 'utf-8'), 'old\n')
+      assert.deepEqual(
+        getDiffQueueForTest().map((e) => e.after),
+        ['second\n'],
+      )
+      assert.match(await at(decisions, 1)(false), /rejected/)
+      assert.equal(await readFile(join(tempRoot, 'b.txt'), 'utf-8'), 'old\n')
+      assert.equal(getDiffQueueForTest().length, 0)
     },
   )
 })

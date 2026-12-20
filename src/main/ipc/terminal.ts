@@ -3,8 +3,15 @@ import { createThreadResource } from '../services/thread-resource-fence.ts'
 import { ipcMain, type BrowserWindow, type WebContents } from 'electron'
 import { runWithRendererPromptTarget } from '../services/renderer-prompt-target.ts'
 import { ensureTerminalPermitted } from '../services/security/permission-gate.ts'
+import {
+  confirmProtectedAction,
+  supportsProtectedActionConfirmation,
+} from '../windows/protected-confirmation-overlay.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
-import { resolveThreadTerminalExecutionContext } from '../services/thread-execution-context.ts'
+import {
+  inspectThreadReadContext,
+  resolveThreadTerminalExecutionContext,
+} from '../services/thread-execution-context.ts'
 import { getProjectRoot, resolveSshHostForWorkspaceRoot } from '../services/workspace.ts'
 import { NativeTerminalIntent } from '../services/native-terminal-intent.ts'
 import { z } from 'zod'
@@ -27,6 +34,8 @@ import {
   writeTerminalSession,
   type TerminalSessionMeta,
 } from '../services/exec/terminal-service.ts'
+
+import { authorizeTerminalOpening } from './terminal-consent.ts'
 
 const terminalCreateSchema = z.tuple([
   z.number().int().min(1).max(500),
@@ -129,43 +138,74 @@ export function initTerminal(win: BrowserWindow): () => void {
     // passphrase prompt until it timed out (#2507).
     return runWithRendererPromptTarget(event.sender, async () => {
       const projectRoot = getProjectRoot(meta.projectId)
-      const permitted = await ensureTerminalPermitted(
-        meta.executionTarget === 'local' ? { projectRoot, remoteTarget: false } : { projectRoot },
+      const explicitLocalRoot = meta.executionTarget === 'local' ? homedir() : null
+      const fullAccountAccessDetails = (
+        root: string,
+        warning?: string,
+      ): { title: string; detail: string; approveLabel: string } => ({
+        title: 'Open an unsandboxed terminal?',
+        detail: warning
+          ? `Open a terminal in ${JSON.stringify(root)}? ${warning}`
+          : `Open a terminal in ${JSON.stringify(root)}? Commands in this terminal run with your account’s filesystem and network access outside the project sandbox.`,
+        approveLabel: 'Open terminal',
+      })
+      const confirmFullAccountAccess = (root: string, warning?: string): Promise<boolean> =>
+        confirmNativeAction(event.sender, fullAccountAccessDetails(root, warning))
+      const { execution, confined, revalidateProjectConsent } = await authorizeTerminalOpening(
+        { projectRoot, explicitLocalRoot },
+        {
+          checkGate: ensureTerminalPermitted,
+          confirmFullAccountAccess,
+          confirmUnconfinedProject: (root, warning) =>
+            supportsProtectedActionConfirmation()
+              ? confirmProtectedAction(event.sender, fullAccountAccessDetails(root, warning))
+              : confirmFullAccountAccess(root, warning),
+          resolveExecution: () => resolveTerminalRoot(meta),
+          ...(meta.executionTarget !== 'local' &&
+          projectRoot &&
+          !resolveSshHostForWorkspaceRoot(projectRoot)
+            ? {
+                inspectLocalProjectExecution: async (): Promise<Awaited<
+                  ReturnType<typeof resolveTerminalRoot>
+                > | null> =>
+                  meta.threadId
+                    ? await inspectThreadReadContext(meta.projectId, meta.threadId)
+                    : { root: projectRoot, checkoutMode: 'shared' as const },
+                isLocalProjectExecution: (execution: { root: string }): boolean =>
+                  getProjectRoot(meta.projectId) === projectRoot &&
+                  !resolveSshHostForWorkspaceRoot(projectRoot) &&
+                  !spawnRunsOnSshTarget(execution.root),
+              }
+            : {}),
+          isConfined: (execution): boolean => {
+            // Renderer controls are not a trusted witness to a human gesture. A
+            // regular local pane gets a confined project shell; full account access
+            // still needs the existing native confirmation.
+            const fromNativeMenu =
+              meta.executionTarget !== 'local' &&
+              !!projectRoot &&
+              !resolveSshHostForWorkspaceRoot(projectRoot) &&
+              nativeTerminalIntent.consume(event.sender, {
+                projectId: meta.projectId,
+                threadId: meta.threadId,
+                root: execution.root,
+              })
+            // Seatbelt does not change the checkout. A long-lived Linux bubblewrap
+            // PTY currently leaves write-deny mount points visible to Git on the
+            // host. Preserve Linux's existing confirmed terminal until its sandbox
+            // can keep those mounts out of the working tree.
+            return (
+              process.platform === 'darwin' &&
+              !fromNativeMenu &&
+              meta.executionTarget !== 'local' &&
+              !!projectRoot &&
+              !resolveSshHostForWorkspaceRoot(projectRoot) &&
+              !spawnRunsOnSshTarget(execution.root) &&
+              isProjectSandboxEnabled()
+            )
+          },
+        },
       )
-      if (!permitted) throw new Error('Terminal access was not approved')
-      const execution = await resolveTerminalRoot(meta)
-      // Renderer controls are not a trusted witness to a human gesture. A
-      // regular local pane gets a confined project shell; full account access
-      // still needs the existing native confirmation.
-      const fromNativeMenu =
-        meta.executionTarget !== 'local' &&
-        !!projectRoot &&
-        !resolveSshHostForWorkspaceRoot(projectRoot) &&
-        nativeTerminalIntent.consume(event.sender, {
-          projectId: meta.projectId,
-          threadId: meta.threadId,
-          root: execution.root,
-        })
-      // Seatbelt does not change the checkout. A long-lived Linux bubblewrap
-      // PTY currently leaves write-deny mount points visible to Git on the
-      // host. Preserve Linux's existing confirmed terminal until its sandbox
-      // can keep those mounts out of the working tree.
-      const confined =
-        process.platform === 'darwin' &&
-        !fromNativeMenu &&
-        meta.executionTarget !== 'local' &&
-        !!projectRoot &&
-        !resolveSshHostForWorkspaceRoot(projectRoot) &&
-        !spawnRunsOnSshTarget(execution.root) &&
-        isProjectSandboxEnabled()
-      if (!confined) {
-        const confirmed = await confirmNativeAction(event.sender, {
-          title: 'Open an unsandboxed terminal?',
-          detail: `Open a terminal in ${JSON.stringify(execution.root)}? Commands in this terminal run with your account’s filesystem and network access outside the project sandbox.`,
-          approveLabel: 'Open terminal',
-        })
-        if (!confirmed) throw new Error('Terminal access was not confirmed')
-      }
       const create = async (): Promise<{
         sessionId: string
         checkoutMode: Awaited<ReturnType<typeof resolveTerminalRoot>>['checkoutMode']
@@ -174,6 +214,11 @@ export function initTerminal(win: BrowserWindow): () => void {
         // Every other terminal op is already keyed on `event.sender.id`; only the
         // output target was not, so a pane pop-out's shell wrote to the main window
         // — which had no tab for that session and dropped it (#1705).
+        // Recheck inside the thread fence, immediately before routing the PTY.
+        if (revalidateProjectConsent) {
+          await revalidateProjectConsent()
+          if (event.sender.isDestroyed()) throw new Error('The terminal window closed')
+        }
         trackOwnerTeardown(event.sender)
         const sessionId = await createTerminalSession(
           event.sender,

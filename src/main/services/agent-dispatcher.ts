@@ -25,6 +25,7 @@ import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 import type { AgentInitiatedTurnClaim } from './acp/agent-initiated-turn.ts'
 import { abortAgent, runAgent, type RunAgentOptions } from './agent-service.ts'
 import { claimThreadWriter, type ThreadWriterClaimResult } from './thread-writer-lease.ts'
+import { threadPlacedElsewhere } from './ssh-worker/thread-placements.ts'
 import { TranscriptSettlementTimeoutError, type TurnTranscript } from './turn-transcript-writer.ts'
 import { contextLossNotice, contextWasLost } from './context-loss-notice.ts'
 import { recoverThreadHistory } from './history-recovery.ts'
@@ -52,6 +53,7 @@ import { perfMark } from './diagnostics/perf-trace.ts'
 import { getAutomationService } from './automations/automation-service.ts'
 import { beginDeferralMode, endDeferralMode } from './security/deferral-mode.ts'
 import { runWithAutomationGrantScope } from './security/automation-grant-scope.ts'
+import { TurnRefusedInWindow } from '@shared/turn-refused-in-window.ts'
 
 export interface AgentDispatchPayload {
   userContent: UserContent
@@ -154,7 +156,26 @@ export class WriterLeaseLostError extends Error {
   }
 }
 
+/**
+ * A turn refused because the thread lives on a Copse machine, or is on its
+ * way back from one (`harness-worker-roadmap.md` R10): this computer does not
+ * hold the thread, so it must not advance it (`cross-device-harness-offload.md`
+ * decision 2).
+ */
+export class ThreadPlacedElsewhereError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ThreadPlacedElsewhereError'
+  }
+}
+
 export interface AgentDispatcherDependencies {
+  /**
+   * False in a process the window's Steer request cannot reach (the turn host,
+   * a per-turn worker): `agent:steer` looks the run up in the app's main
+   * process, so a turn here must not advertise a steering mailbox.
+   */
+  nativeSteering?: boolean
   loadPlan: (projectId: string, threadId: string) => Promise<StoredThreadPlan | null>
   loadHistory: (projectId: string, threadId: string) => Promise<LLMMessage[]>
   saveHistory: (projectId: string, threadId: string, messages: LLMMessage[]) => Promise<void>
@@ -209,6 +230,12 @@ export interface AgentDispatcherDependencies {
     threadId: string,
     onLost: () => void,
   ) => Promise<ThreadWriterClaimResult>
+  /**
+   * Why this process must not run the thread now, or null when it may: it
+   * lives on a Copse machine (R10). Every turn and history edit is admitted
+   * through here, whichever path asked for it. Absent, nothing is refused.
+   */
+  placedElsewhere?: (projectId: string, threadId: string) => string | null
 }
 
 async function threadTranscriptLength(projectId: string, threadId: string): Promise<number> {
@@ -316,6 +343,7 @@ export const defaultAgentDispatcherDependencies: AgentDispatcherDependencies = {
   loadThreadSelection,
   run: runAgent,
   claimWriter: (projectId, threadId, onLost) => claimThreadWriter(projectId, threadId, { onLost }),
+  placedElsewhere: (projectId, threadId) => threadPlacedElsewhere(projectId, threadId),
 }
 
 function dispatchKey(projectId: string, threadId: string): string {
@@ -346,6 +374,8 @@ function dispatchedTurnTreeId(threadId: string, epoch: AgentTurnEpoch): string |
 interface HistoryCheckpointWriter {
   /** Record the newest snapshot; never throws and never blocks the caller. */
   submit: (messages: LLMMessage[]) => void
+  /** Awaited, failure-reporting write for a human steering boundary. */
+  commit: (messages: LLMMessage[]) => Promise<void>
   /** Stop accepting, and resolve once every accepted snapshot has been written. */
   close: () => Promise<void>
 }
@@ -367,18 +397,14 @@ interface HistoryCheckpointWriter {
 function createHistoryCheckpointWriter(
   save: (messages: LLMMessage[]) => Promise<void>,
 ): HistoryCheckpointWriter {
-  let pending: LLMMessage[] | null = null
+  let pending: { messages: LLMMessage[] } | null = null
   let chain: Promise<void> = Promise.resolve()
   let closed = false
 
-  const flushNewest = async (): Promise<void> => {
-    const next = pending
-    pending = null
-    // Already written by an earlier link in the chain — this snapshot was
-    // superseded before it reached the front of the queue.
-    if (!next) return
+  const flushNewest = async (batch: { messages: LLMMessage[] }): Promise<void> => {
+    if (pending === batch) pending = null
     try {
-      await save(next)
+      await save(batch.messages)
     } catch {
       // A checkpoint is a best-effort durability aid. The end-of-turn commit
       // remains the authority, and a failing disk will surface there.
@@ -388,8 +414,20 @@ function createHistoryCheckpointWriter(
   return {
     submit(messages: LLMMessage[]): void {
       if (closed) return
-      pending = messages
-      chain = chain.then(flushNewest)
+      if (pending) {
+        pending.messages = messages
+        return
+      }
+      const batch = { messages }
+      pending = batch
+      chain = chain.then(() => flushNewest(batch))
+    },
+    commit(messages: LLMMessage[]): Promise<void> {
+      if (closed) return Promise.reject(new Error('The turn history is already closed.'))
+      pending = null
+      const committed = chain.then(() => save(messages))
+      chain = committed.catch(() => undefined)
+      return committed
     },
     close(): Promise<void> {
       closed = true
@@ -417,6 +455,8 @@ export class AgentDispatcher {
   /** Per running turn: whether its writer lease was lost (see {@link WriterFence}). */
   private readonly fences = new Map<string, WriterFence>()
   private readonly machineOperations = new Map<string, Promise<MachineDispatchResult>>()
+  /** A client-only app's dispatcher: it runs no turn (`refuseEveryTurn`). */
+  private refusesEveryTurn = false
   private readonly host: AgentHost<StreamChunk>
   private readonly registry: ToolRegistry
   private readonly dependencies: AgentDispatcherDependencies
@@ -600,6 +640,13 @@ export class AgentDispatcher {
   }
 
   async dispatchMachine(request: MachineAgentDispatchRequest): Promise<MachineDispatchResult> {
+    // A wake or continuation for a thread on a machine never runs here.
+    const elsewhere =
+      this.dependencies.placedElsewhere?.(request.projectId, request.threadId) ?? null
+    if (elsewhere !== null) {
+      console.info(`[dispatch] ${request.threadId} is on a Copse machine; not continued here`)
+      return 'cancelled'
+    }
     this.assertDispatchable(request.projectId, request.threadId)
     const operationKey = `${dispatchKey(request.projectId, request.threadId)}\0${request.operationId}`
     const existing = this.machineOperations.get(operationKey)
@@ -698,6 +745,8 @@ export class AgentDispatcher {
     op: () => Promise<T>,
   ): Promise<T> {
     const key = dispatchKey(projectId, threadId)
+    const elsewhere = this.dependencies.placedElsewhere?.(projectId, threadId) ?? null
+    if (elsewhere !== null) throw new ThreadPlacedElsewhereError(elsewhere)
     for (;;) {
       const failure = this.pendingPersistence.get(key)
       if (failure) throw failure
@@ -1142,7 +1191,20 @@ export class AgentDispatcher {
     })
   }
 
+  /**
+   * Run no turn in this process from now on: every dispatch throws
+   * `TurnRefusedInWindow`. A client-only app's main sends its turns to the
+   * turn host, and this keeps any path that would run one here from doing so
+   * (`docs/plans/desktop-shell-client.md`, step 1).
+   */
+  refuseEveryTurn(): void {
+    this.refusesEveryTurn = true
+  }
+
   private assertDispatchable(projectId: string, threadId: string): void {
+    if (this.refusesEveryTurn) throw new TurnRefusedInWindow(null)
+    const elsewhere = this.dependencies.placedElsewhere?.(projectId, threadId) ?? null
+    if (elsewhere !== null) throw new ThreadPlacedElsewhereError(elsewhere)
     const key = dispatchKey(projectId, threadId)
     const failure = this.pendingPersistence.get(key)
     if (failure) throw failure
@@ -1243,6 +1305,9 @@ export class AgentDispatcher {
       priorTodos: plan?.meta.status === 'draft' ? [] : payload.priorTodos,
       ...(payload.invokedAgent !== undefined ? { invokedAgent: payload.invokedAgent } : {}),
       onHistoryCheckpoint: checkpoints.submit,
+      ...(this.dependencies.nativeSteering === false
+        ? {}
+        : { onSteeringCheckpoint: checkpoints.commit }),
       ...(payload.workingBrief !== undefined ? { workingBrief: payload.workingBrief } : {}),
       ...(payload.model !== undefined ? { model: payload.model } : {}),
       ...(payload.reasoning !== undefined ? { reasoning: payload.reasoning } : {}),

@@ -79,6 +79,30 @@ revisiting this document, not silently diverging in an implementation PR.
    send-now and ordinary completion retain same-task retry authority. A new human
    turn tree still cannot inherit that authority. No mid-turn injection
    path exists for async hooks; late results are therefore safe by construction.
+   **Human native-parent steering (#658)** is a separate, explicit action on a
+   held plain-text human message. It never admits hook/machine output. The host
+   binds admission to the specific primary native loop nonce. Main freezes the saved
+   unaccepted user identity and queue revision for isolated protected review; metadata
+   markers never establish human authority. Protected review is an explicit blocking
+   host wait: the current tool batch can finish, then the next boundary waits for
+   the decision. Its entire wait pauses both idle and hard deadlines (decision 13);
+   budgets resume afterward without resetting or granting steps/calls. Denial or
+   Stop/completion before durable acceptance leaves the note held. Once acceptance
+   wins, finish the local checkpoint, applied receipt and queue removal even if
+   Stop follows; the aborted loop still makes no next provider request. At delivery,
+   the same revision must win against retirement in the project
+   write queue, saving canonical reviewed text and terminal acceptance before provider
+   history. No fallback identity is allocated. Blocking-hook context is applied only
+   after that acceptance, so a retired or edited note cannot inject context. The host applies the normal
+   blocking submit hooks and redaction, and checkpoints history before acknowledging
+   insertion at the next step boundary. It does not interrupt tools or approvals,
+   create a turn, reset limits, or grant a continuation. The mailbox closes before
+   review/remediation; ACP and children are excluded. At most 16 notes of 16,000
+   characters may be admitted per run. Stop/completion leave uninserted notes held.
+   An `applied` receipt means saved in provider context, not proof of model attention;
+   Stop can still prevent the next request. Crash-ambiguous accepted notes never
+   replay automatically and cannot be steered again under the same message ID.
+   See [native parent steering](native-parent-steering.md) for recovery limits.
 5. **One self-continuation budget, plus a separate cross-thread allowance.** Persistent
    subthreads are a bounded delegation
    exception: a parent may start at most four children over its lifetime and keep at
@@ -123,7 +147,18 @@ revisiting this document, not silently diverging in an implementation PR.
    long-horizon task wakes (`long-task-wake.ts`, dispatched through `dispatchMachine` on the
    originating turn tree), ACP agent self-resumes (below), ACP unfinished-turn recovery, restart resumes
    of turns an update relaunch or crash cut off and local turn worker continuations (below), post-turn remediation cycles,
-   pre-review todo attempts, and todo-closeout turns. Agent-managed external-agent
+   pre-review todo attempts, and todo-closeout turns. An SSH host's cut-off turn is
+   continued too (amended 6 December 2026, `harness-worker-roadmap.md` R8 step 5): when
+   the app follows a turn it gave a host and the host lets go of it with the copy still
+   running (its worker was cut off, as when the machine restarted), the app continues it
+   once on that host, whatever ended the app's own last run. The app, not the host's
+   copy, decides whether there may be one: its own note of the turn must not already be
+   a continuation, the user must not have pressed Stop, the copy must have come back,
+   and the turn must be within its time and token budget; the continuation then shares
+   that turn's start and spend rather than getting fresh ones. It is charged to main's
+   own ledger for the thread first (`claimAgentInitiatedTurn`), and to the host's ledger
+   again when the host runs it; one the host does not take is left for the user, never
+   run in the app. Agent-managed external-agent
    turns leave unfinished-turn recovery to the agent, so they spend no recovery
    continuation. **In-loop nudges do not count**
    (truncation-continue, finalize, loop, and

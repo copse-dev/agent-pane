@@ -471,6 +471,8 @@ const api: ApiClient = {
       ipcRenderer.invoke('agent:estimate-context', projectId, threadId, payload),
     abort: (threadId: string, reason?: 'send_now') =>
       ipcRenderer.invoke('agent:abort', threadId, reason),
+    steer: (projectId: string, threadId: string, messageId: string, runId: string) =>
+      ipcRenderer.invoke('agent:steer', projectId, threadId, messageId, runId),
     runningThreadIds: () => ipcRenderer.invoke('agent:running-thread-ids'),
     retryReview: (projectId: string, threadId: string, payload: string) =>
       ipcRenderer.invoke('agent:retry-review', projectId, threadId, payload),
@@ -541,6 +543,7 @@ const api: ApiClient = {
         approveLabel?: string
         collapseDetails?: boolean
         approveOnceLabel?: string
+        protectedGrantReview?: boolean
         showWhileSettingsOpen?: boolean
         /** Interrupt ordinary batches and require a separate decision. */
         standalone?: boolean
@@ -567,6 +570,7 @@ const api: ApiClient = {
           approveLabel?: string
           collapseDetails?: boolean
           approveOnceLabel?: string
+          protectedGrantReview?: boolean
           showWhileSettingsOpen?: boolean
           standalone?: boolean
           allowTurnTreeLease?: boolean
@@ -742,6 +746,7 @@ const api: ApiClient = {
       remember?: boolean,
       grantScope?: 'once' | 'turn-tree',
     ) => ipcRenderer.invoke('approval:respond', id, approved, remember, grantScope),
+    openProtected: (id: string) => ipcRenderer.invoke('approval:open-protected', id),
   },
   review: {
     run: (projectId: string, threadId: string, payload: string) =>
@@ -874,11 +879,17 @@ const api: ApiClient = {
         id: string
         continuesAfterQuit?: boolean
         containerRunThreads?: string[]
+        stoppingThreads?: string[]
       }) => void,
     ) => {
       const listener = (
         _e: Electron.IpcRendererEvent,
-        req: { id: string; continuesAfterQuit?: boolean; containerRunThreads?: string[] },
+        req: {
+          id: string
+          continuesAfterQuit?: boolean
+          containerRunThreads?: string[]
+          stoppingThreads?: string[]
+        },
       ): void => {
         handler(req)
       }
@@ -1366,6 +1377,39 @@ const api: ApiClient = {
       ipcRenderer.invoke('machines:share', config),
     invitation: () => ipcRenderer.invoke('machines:invitation'),
     revoke: (id: string) => ipcRenderer.invoke('machines:revoke', id),
+  },
+  copseMachines: {
+    view: () => ipcRenderer.invoke('copse-machines:view'),
+    start: (provider?: 'docker' | 'scaleway') =>
+      ipcRenderer.invoke('copse-machines:start', provider),
+    setScaleway: (
+      settings: import('@shared/copse-machines.ts').CopseScalewaySettings,
+      secretKey?: string,
+    ) => ipcRenderer.invoke('copse-machines:set-scaleway', settings, secretKey),
+    stop: (id: string) => ipcRenderer.invoke('copse-machines:stop', id),
+    resume: (id: string) => ipcRenderer.invoke('copse-machines:resume', id),
+    teardown: (id: string) => ipcRenderer.invoke('copse-machines:teardown', id),
+    forget: (id: string) => ipcRenderer.invoke('copse-machines:forget', id),
+    refusals: (id: string) => ipcRenderer.invoke('copse-machines:refusals', id),
+    allow: (id: string, rule: string) => ipcRenderer.invoke('copse-machines:allow', id, rule),
+    disallow: (id: string, rule: string) => ipcRenderer.invoke('copse-machines:disallow', id, rule),
+    threadPlacements: () => ipcRenderer.invoke('copse-machines:thread-placements'),
+    moveThread: (projectId: string, threadId: string, hostId: string) =>
+      ipcRenderer.invoke('copse-machines:move-thread', projectId, threadId, hostId),
+    bringThreadBack: (projectId: string, threadId: string) =>
+      ipcRenderer.invoke('copse-machines:bring-thread-back', projectId, threadId),
+    takeThreadNotices: () => ipcRenderer.invoke('copse-machines:take-thread-notices'),
+    onThreadsChanged: (callback: () => void) => {
+      const listener = (): void => {
+        callback()
+      }
+      ipcRenderer.on('copse-machines:threads-changed', listener)
+      return () => {
+        ipcRenderer.removeListener('copse-machines:threads-changed', listener)
+      }
+    },
+    letThreadGo: (projectId: string, threadId: string) =>
+      ipcRenderer.invoke('copse-machines:let-thread-go', projectId, threadId),
   },
   classifiers: {
     list: () => ipcRenderer.invoke('classifiers:list'),

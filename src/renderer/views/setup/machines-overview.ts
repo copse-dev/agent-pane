@@ -1,13 +1,13 @@
 import { el } from '../../dom/helpers.ts'
 
 /**
- * "Your machines": every computer Copse can reach, listed once at the top of
+ * "Your machines": saved SSH and paired model records, shown together at the top of
  * Settings → Machines (docs/plans/multi-machine-access.md, slice M2).
  *
  * The SSH and paired-machine sections keep their own data, forms and actions;
  * they render their rows into the two slots here instead of into lists of
- * their own, so each machine appears in one place with its status and what it
- * can be used for. Nothing is merged or migrated.
+ * their own. A matching label or address is not a verified link between
+ * records; nothing is merged or migrated.
  */
 export interface MachinesOverview {
   readonly root: HTMLFieldSetElement
@@ -33,7 +33,7 @@ export function createMachinesOverview(options: { onAddSshMachine: () => void })
     el(
       'p',
       { class: 'settings-fieldset-desc' },
-      'Each computer Copse can reach, how it is connected, and what you can use it for. ',
+      'Saved SSH machines and paired Copse machines, their connection status, and what you can use them for. ',
       'Machines reached over SSH use your own SSH setup; paired Copse machines share their models.',
     ),
     sshRows,

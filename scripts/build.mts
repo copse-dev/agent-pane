@@ -1,4 +1,5 @@
 import * as esbuild from 'esbuild'
+import { leakedTestScenarios } from './lib/test-scenario-markers.mts'
 import { execSync, spawnSync } from 'node:child_process'
 import {
   copyFileSync,
@@ -188,6 +189,10 @@ function resolveBuildDirty(): boolean | null {
 // apps. The `define` turns the guard into `if (false)`; `minifySyntax` is what
 // actually dead-code-eliminates that dead branch (esbuild keeps it otherwise).
 // Non-release builds keep the scenarios for dev/e2e and stay un-minified.
+// Release builds also drop whitespace: without source maps the shipped bundles
+// gain nothing from it, and it is about a quarter of their size, which keeps
+// the installed app inside its size budget (docs/releasing-macos.md). Names are
+// not mangled, so stack traces stay readable.
 const isRelease = process.env['COPSE_RELEASE'] === '1'
 const define = {
   __COPSE_TEST_SCENARIOS__: String(!isRelease),
@@ -209,6 +214,7 @@ const nodeOpts = {
   alias: sharedAlias,
   define,
   minifySyntax: isRelease,
+  minifyWhitespace: isRelease,
 }
 
 /**
@@ -222,10 +228,15 @@ const metafiles: esbuild.Metafile[] = []
 async function bundle(options: esbuild.BuildOptions): Promise<void> {
   const { metafile } = await esbuild.build({ ...options, metafile: true })
   metafiles.push(metafile)
+  if (isRelease) {
+    for (const [path, output] of Object.entries(metafile.outputs)) {
+      console.log(`[bundle-size] ${path}: ${String(output.bytes)} bytes`)
+    }
+  }
 }
 
 if (!isDemo) {
-  await buildMobileAssets()
+  await buildMobileAssets('dist/mobile', { release: isRelease })
   const bundledCursorSkills = await assertBundledCursorSkillsSnapshot()
   console.log(
     `[build] bundled Cursor skills verified @ ${bundledCursorSkills.commit.slice(0, 12)} ` +
@@ -268,6 +279,11 @@ if (!isDemo) {
     entryPoints: ['src/preload/protected-prompt.ts'],
     outfile: 'dist/preload/protected-prompt.js',
   })
+  await bundle({
+    ...nodeOpts,
+    entryPoints: ['src/preload/protected-confirmation.ts'],
+    outfile: 'dist/preload/protected-confirmation.js',
+  })
 }
 const browserOpts = {
   bundle: true,
@@ -281,6 +297,7 @@ const browserOpts = {
   alias: sharedAlias,
   define,
   minifySyntax: isRelease,
+  minifyWhitespace: isRelease,
 }
 
 const rendererOutDir = isDemo ? 'dist/demo' : 'dist/renderer'
@@ -322,6 +339,15 @@ if (!isDemo) {
     outfile: `${rendererOutDir}/protected-prompt.js`,
   })
   copyFileSync('src/renderer/protected-prompt.html', `${rendererOutDir}/protected-prompt.html`)
+  await bundle({
+    ...browserOpts,
+    entryPoints: ['src/renderer/protected-confirmation.ts'],
+    outfile: `${rendererOutDir}/protected-confirmation.js`,
+  })
+  copyFileSync(
+    'src/renderer/protected-confirmation.html',
+    `${rendererOutDir}/protected-confirmation.html`,
+  )
   await bundle({
     ...browserOpts,
     entryPoints: ['src/renderer/video/decoder.ts'],
@@ -473,17 +499,8 @@ console.log(
 
 // Verify both sides of the test bridge are removed, along with the scenario runner.
 if (isRelease) {
-  const markers = [
-    'test:setMockScenario',
-    'test:releaseMockScenario',
-    'Mock scenario',
-    'No host-authorized coordination demo run',
-    'Run the scripted coordination demo as the license collector.',
-    'Scripted coordination demo — completed',
-  ]
   for (const file of ['dist/main/index.js', 'dist/preload/index.js']) {
-    const bundle = readFileSync(file, 'utf8')
-    const leaked = markers.filter((marker) => bundle.includes(marker))
+    const leaked = leakedTestScenarios(readFileSync(file, 'utf8'))
     if (leaked.length > 0) {
       throw new Error(`Release build leaked test-only scenarios in ${file}: ${leaked.join(', ')}`)
     }

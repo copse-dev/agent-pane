@@ -5,17 +5,20 @@ import { registerTrustedAppFrame, unregisterTrustedAppFrame } from '../windows/a
 import {
   INDEX_QUERY_PATTERN,
   IpcValidationError,
+  approvalOpenProtectedSchema,
   assertMainFrameSender,
   estimateContextPayloadSchema,
   followUpContextSchema,
   isIndexQueryPattern,
   isMainFrameSender,
   isWindowMainFrameSender,
+  keyProviderSchema,
   lmStudioDetectSchema,
   lmStudioDownloadSchema,
   lmStudioTestSchema,
   machineAgentRunSchema,
   parsePortKillArgs,
+  parseIpcArgs,
   parseAcpAuthStatusArgs,
   projectIsActiveForSender,
   protectedHumanTurnDisplaySchema,
@@ -84,6 +87,16 @@ describe('ipc-guards assertMainFrameSender', () => {
       },
       (err: unknown) => err instanceof IpcValidationError,
     )
+  })
+})
+
+describe('protected shell chooser IPC arguments', () => {
+  it('accepts one pending request ID and no permission options', () => {
+    const id = '8b10b148-57c3-4823-86f2-3960bf108887'
+    assert.equal(parseIpcArgs(approvalOpenProtectedSchema, [id]), id)
+    for (const args of [[], ['not-an-id'], [[id]], [id, 'turn-tree']]) {
+      assert.throws(() => parseIpcArgs(approvalOpenProtectedSchema, args), IpcValidationError)
+    }
   })
 })
 
@@ -438,5 +451,13 @@ describe('ACP auth-status IPC payload', () => {
     ]) {
       assert.throws(() => parseAcpAuthStatusArgs(args), IpcValidationError)
     }
+  })
+})
+
+describe('ipc-guards key provider slugs', () => {
+  it('refuses the Copse machines namespace, which only its own confirmed channel writes', () => {
+    assert.equal(keyProviderSchema.safeParse('openai').success, true)
+    assert.equal(keyProviderSchema.safeParse('my-copse-machines-proxy').success, true)
+    assert.equal(keyProviderSchema.safeParse('copse-machines-scaleway').success, false)
   })
 })

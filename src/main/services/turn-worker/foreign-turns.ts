@@ -143,6 +143,15 @@ export class ForeignTurnFollower {
   }
 
   /**
+   * The turn followed on `threadId` has ended, as its worker said: check now
+   * rather than at the next tick, so the thread stops counting as running
+   * (a prompt sent right after a Stop would otherwise wait on it).
+   */
+  async ended(threadId: string): Promise<void> {
+    if (this.following.has(threadId)) await this.enqueueTick()
+  }
+
+  /**
    * Ask the worker running `threadId` to stop. A worker that does not answer
    * yet (it is still starting) gets the stop as soon as it does. False when the
    * thread is not followed.

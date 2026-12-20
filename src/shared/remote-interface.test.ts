@@ -23,6 +23,7 @@ describe('remote interface boundary', () => {
       'container:get-run',
       'security:get-guarded-yolo',
       'approval:respond',
+      'approval:open-protected',
       '__proto__',
       'constructor',
     ]) {

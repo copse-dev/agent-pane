@@ -6,6 +6,7 @@ import {
   serveLocalLine,
   type LocalLineClient,
   type LocalLineConnection,
+  type LocalLineFailure,
   type LocalLineServer,
 } from '../local-socket.ts'
 import type { StreamChunk, TranscriptSnapshot, TranscriptStamp } from '@shared/types'
@@ -23,7 +24,8 @@ import {
   supervisedTaskMetaSchema,
   type SupervisedTaskMeta,
 } from '@shared/supervisor/task-schema.ts'
-import type { HostTaskCall, HostTaskCallResult } from './host-task-supervisor.ts'
+import type { HostTaskCall, HostTaskCallResult } from './host-task-records.ts'
+import type { HostTaskOp } from './host-tasks.ts'
 import type { ApprovalRequest, ApprovalResponse } from '../approval.ts'
 import type { QueueEntry } from '../diff-queue.ts'
 import type {
@@ -57,7 +59,10 @@ import {
  *   thread is claimed, or `refused` with a reason, then `ended` when the turn
  *   is over. A refused turn runs in the app as before.
  * - `attach` joins the stream: every chunk and snapshot of every thread the host
- *   runs, in the order an in-process turn reaches the window.
+ *   runs, in the order an in-process turn reaches the window. An app that
+ *   sends no prompt to another thread (a client-only app) says
+ *   `threadPrompts: false`, so a host turn learns that before it makes a
+ *   subthread; an app that leaves it out sends them.
  * - `stop` aborts one thread's turn, as the Stop button does in-process.
  * - `status` asks what became of a dispatch by its operation id, for an app
  *   that lost the answer. A repeated `dispatch` of an id it has seen gets the
@@ -77,9 +82,20 @@ import {
  *   (settings, config) to the app, which owns those files and applies it.
  *   `profile-changed` tells the host the app wrote the profile, so it reads it
  *   again before its next turn starts.
+ * - `discard-code-cells` and `stop-code-cells` reach the code-cell containers
+ *   the host's own `run_code` calls started (`code-mode-service.ts`): a
+ *   thread's, when it is archived or deleted, or all of them, when code mode
+ *   is turned off. Neither has an answer.
  * - `attached` ends the host's answer to `attach`: every write the host kept for
  *   an app while none was attached came before it (R6 step 1), so an app that
  *   has it holds the profile as the host left it.
+ *
+ * - `tasks` (on attach, before `attached`) and `task` (each change) carry the
+ *   background tasks the host's turns started, which the host records
+ *   (`host-tasks.ts`); `task-op` cancels or retries one, answered by
+ *   `task-op-answer`. `task-call` and `task-changed` remain for a host of an
+ *   earlier version, which kept its tasks in the app. An app that does not
+ *   know these messages drops them, so the protocol version is unchanged.
  *
  * - `test-scenario` (e2e builds only) sets, releases, clears or reads a scripted
  *   model scenario in the host, where host turns claim their responses; the
@@ -96,7 +112,7 @@ import {
  * beyond the profile path (`harness-worker-roadmap.md` R2).
  */
 
-export const TURN_HOST_PROTOCOL = 5
+export const TURN_HOST_PROTOCOL = 6
 
 export type AppToHost =
   | {
@@ -116,7 +132,14 @@ export type AppToHost =
       /** Keys the user leased this host for the turn, so it runs with the app away. */
       keys?: HostKeyLease | undefined
     }
-  | { t: 'attach' }
+  | {
+      t: 'attach'
+      /**
+       * False: this app does not send one thread's prompt to another (a
+       * client-only app). Left out, as an older app does, it does.
+       */
+      threadPrompts?: boolean | undefined
+    }
   | { t: 'stop'; threadId: string; reason?: 'quit' | undefined }
   /** A quit that keeps no turns: stop every turn the host runs, then say `stopped-all`. */
   | { t: 'stop-all'; reason: 'quit' }
@@ -129,6 +152,10 @@ export type AppToHost =
   | { t: 'review-diff-answer'; id: string; approved: boolean }
   | { t: 'ssh-prompt-answer'; id: string; response: SshPromptResponse }
   | { t: 'profile-changed' }
+  /** A thread was archived or deleted: remove its code-cell container, if this host holds one. */
+  | { t: 'discard-code-cells'; projectId: string; threadId: string }
+  /** Code mode was turned off: remove every code-cell container this host holds. */
+  | { t: 'stop-code-cells' }
   /** Every kept write up to `seq` is saved (or refused); the host may forget them. */
   | { t: 'store-write-saved'; seq: number }
   | { t: 'test-scenario'; id: string; op: TestScenarioOp }
@@ -136,6 +163,8 @@ export type AppToHost =
   | { t: 'ask-user-answer'; id: string; result: AskUserResult }
   | { t: 'task-call-answer'; id: string; result: HostTaskCallResult }
   | { t: 'task-changed'; task: SupervisedTaskMeta }
+  /** Cancel or retry one of the host's background tasks (the Background tasks control). */
+  | { t: 'task-op'; id: string; op: HostTaskOp; projectId: string; taskId: string }
   | {
       t: 'process'
       id: string
@@ -281,7 +310,18 @@ export type HostToApp =
       capabilities?: WorkerCapabilities | undefined
     }
   | { t: 'accepted'; id: string; threadId: string }
-  | { t: 'refused'; id: string; threadId: string; reason: string }
+  | {
+      t: 'refused'
+      id: string
+      threadId: string
+      reason: string
+      /**
+       * Why, for the app to act on: `thread-busy` while another turn holds the
+       * thread. Older hosts send none, and a reader treats a code it does not
+       * know as none.
+       */
+      code?: string | undefined
+    }
   | { t: 'ended'; id: string; threadId: string; error?: string | undefined }
   | { t: 'status'; id: string; state: DispatchState }
   | { t: 'chunk'; threadId: string; chunk: StreamChunk; stamp?: TranscriptStamp | undefined }
@@ -303,6 +343,12 @@ export type HostToApp =
       command: HostThreadPromptCommand
     }
   | { t: 'task-call'; id: string; projectId: string; threadId: string; call: HostTaskCall }
+  /** Every background task the host holds, sent on attach before `attached`. */
+  | { t: 'tasks'; tasks: SupervisedTaskMeta[] }
+  /** One of the host's background tasks changed. */
+  | { t: 'task'; task: SupervisedTaskMeta }
+  /** The task after a `task-op`; null when the host has no such task. */
+  | { t: 'task-op-answer'; id: string; task: SupervisedTaskMeta | null }
   | { t: 'ask-user'; id: string; projectId: string; threadId: string; request: AskUserRequest }
   | { t: 'taken'; projectId: string; threadId: string }
   | { t: 'process-result'; id: string; ok: boolean; logs?: HostProcessLogs | null | undefined }
@@ -357,7 +403,7 @@ export const appToHostSchema = z.discriminatedUnion('t', [
       })
       .optional(),
   }),
-  z.object({ t: z.literal('attach') }),
+  z.object({ t: z.literal('attach'), threadPrompts: z.boolean().optional() }),
   z.object({ t: z.literal('stop'), threadId: id, reason: z.literal('quit').optional() }),
   z.object({ t: z.literal('release-agent'), id, threadId: id }),
   z.object({ t: z.literal('agent-released'), id, released: z.boolean() }),
@@ -391,6 +437,8 @@ export const appToHostSchema = z.discriminatedUnion('t', [
       ),
   }),
   z.object({ t: z.literal('profile-changed') }),
+  z.object({ t: z.literal('discard-code-cells'), projectId: id, threadId: id }),
+  z.object({ t: z.literal('stop-code-cells') }),
   z.object({ t: z.literal('store-write-saved'), seq: z.number().int().nonnegative() }),
   z.object({
     t: z.literal('task-call-answer'),
@@ -401,6 +449,13 @@ export const appToHostSchema = z.discriminatedUnion('t', [
     ]),
   }),
   z.object({ t: z.literal('task-changed'), task: supervisedTaskMetaSchema }),
+  z.object({
+    t: z.literal('task-op'),
+    id,
+    op: z.enum(['cancel', 'retry']),
+    projectId: id,
+    taskId: id,
+  }),
   z.object({
     t: z.literal('process'),
     id,
@@ -566,7 +621,13 @@ export const hostToAppSchema = z.discriminatedUnion('t', [
     capabilities: workerCapabilitiesSchema.optional(),
   }),
   z.object({ t: z.literal('accepted'), id, threadId: id }),
-  z.object({ t: z.literal('refused'), id, threadId: id, reason: z.string().max(2_000) }),
+  z.object({
+    t: z.literal('refused'),
+    id,
+    threadId: id,
+    reason: z.string().max(2_000),
+    code: z.string().max(64).optional(),
+  }),
   z.object({ t: z.literal('ended'), id, threadId: id, error: z.string().max(4_000).optional() }),
   z.object({
     t: z.literal('status'),
@@ -656,6 +717,13 @@ export const hostToAppSchema = z.discriminatedUnion('t', [
     // Made by the same supervised-command code as an in-process call; the
     // app's supervisor checks the record as it writes it.
     call: hostTaskCallSchema,
+  }),
+  z.object({ t: z.literal('tasks'), tasks: z.array(supervisedTaskMetaSchema).max(10_000) }),
+  z.object({ t: z.literal('task'), task: supervisedTaskMetaSchema }),
+  z.object({
+    t: z.literal('task-op-answer'),
+    id,
+    task: supervisedTaskMetaSchema.nullable(),
   }),
   z.object({
     t: z.literal('process-result'),
@@ -785,6 +853,7 @@ export function connectTurnHost(
   path: string,
   onMessage: (message: HostToApp) => void,
   onClose: () => void,
+  onFailed?: (failure: LocalLineFailure) => void,
 ): Promise<TurnHostConnection | null> {
-  return connectLocalLine<HostToApp, AppToHost>(path, hostToAppSchema, onMessage, onClose)
+  return connectLocalLine<HostToApp, AppToHost>(path, hostToAppSchema, onMessage, onClose, onFailed)
 }
