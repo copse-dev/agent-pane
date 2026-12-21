@@ -6,6 +6,13 @@ import './gallery.css'
 /** A gallery belongs to the static demo only. Each visit to a scenario boots
  * the normal demo in its own document, with fresh in-memory state. */
 export function mountGallery(params: URLSearchParams): void {
+  // The demo reuses the desktop shell. Without a mobile viewport a phone
+  // shrinks a desktop-width picker instead of showing the compact controls.
+  if (!document.head.querySelector('meta[name="viewport"]')) {
+    document.head.append(
+      el('meta', { name: 'viewport', content: 'width=device-width, initial-scale=1' }),
+    )
+  }
   let current = selectDemoScenario(params.toString())
   const compact = window.matchMedia('(max-width: 760px)')
   const title = el('h1')

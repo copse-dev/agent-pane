@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { $, browser, expect } from '@wdio/globals'
 import { DEMO_SCENARIOS } from '../../src/renderer/demo/scenarios.ts'
+import { withFrozenAnimations } from '../e2e/helpers/frozen-animations.ts'
 import { saveElementScreenshot } from '../e2e/helpers/screenshot.ts'
 import { pinDemoClock } from './helpers/fixed-clock.ts'
 
@@ -37,6 +38,10 @@ describe('static demo gallery', () => {
     await browser.setWindowSize(1360, 890)
     await browser.url('/?gallery=1&scenario=activity-home')
     await waitForPreview('activity-home', 'dark', true)
+    await expect($('meta[name="viewport"]')).toHaveAttribute(
+      'content',
+      expect.stringContaining('width=device-width'),
+    )
     const search = $('.gallery-search input')
     const list = $('.gallery-list')
     assert.deepEqual(
@@ -58,7 +63,24 @@ describe('static demo gallery', () => {
         return !!page?.querySelector('.activity-approve:enabled')
       }),
     )
-    await saveElementScreenshot('.demo-gallery', 'demo-gallery-activity.png', { frame: 'document' })
+    // The gallery capture freezes only the outer document. Hold the live
+    // activity indicators at their reference frame in the example as well.
+    const frame = $('iframe')
+    await browser.switchFrame(frame)
+    try {
+      await withFrozenAnimations(async () => {
+        await browser.switchFrame(null)
+        try {
+          await saveElementScreenshot('.demo-gallery', 'demo-gallery-activity.png', {
+            frame: 'document',
+          })
+        } finally {
+          await browser.switchFrame(frame)
+        }
+      })
+    } finally {
+      await browser.switchFrame(null)
+    }
     await search.setValue('display subagent')
     await browser.keys('Enter')
     await waitForPreview('subagent-display', 'dark', true)
