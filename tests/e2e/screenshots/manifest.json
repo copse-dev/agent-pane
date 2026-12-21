@@ -1882,8 +1882,8 @@
       "bytes": 316735
     },
     "copse-machine-limits.png": {
-      "sha256": "9e41afb81557a5760ac5ef8d742e7b80b22d806715802931a1ed86d03f84100c",
-      "bytes": 144188
+      "sha256": "ed32e63db03fc90a8dbbd533588e486a50e4f28ed4ae80709fd2c1e50d67d20d",
+      "bytes": 144275
     },
     "create-pr-completed.png": {
       "sha256": "9d35849d227fd9e7aecfc51a075041b6eaf399f33937059a3babd49e64bbef94",
@@ -4922,8 +4922,8 @@
       "bytes": 198127
     },
     "settings-customise-copy.png": {
-      "sha256": "2748dfb69deff41f08fcf4568d62d69988c2b69c929c0532a81cd2e99d885a58",
-      "bytes": 90042
+      "sha256": "8d153792d0acd7ef46d77e5541d9b4771ae074fe2b096f90a7404507fc7bd3e5",
+      "bytes": 90592
     },
     "settings-customise.png": {
       "sha256": "705cb6aad38d962c3350302db25598cad120ba21bc75fbe5ce10c18ea840a8ac",
@@ -5014,8 +5014,8 @@
       "bytes": 79479
     },
     "settings-general-copy.png": {
-      "sha256": "97f71b00f964a77b086f35f8fe15db12987aa0340e091d863e995fee01fc8b4f",
-      "bytes": 99062
+      "sha256": "421cb851cb975850b7d7166fbb06463ad0c76082b4abd1bf46eb611a8cf29a19",
+      "bytes": 95643
     },
     "settings-general-model-routing.png": {
       "sha256": "5c61bd31050d8286dd35e515641d1addf94a52ea9ffe964b9c69eeb319397028",
@@ -5078,12 +5078,20 @@
       "bytes": 121031
     },
     "settings-machines-locked.png": {
-      "sha256": "325cc1606152966ee0a5043dbc27e29e2e2485ccc416bca9b9998c94a02cead5",
-      "bytes": 276491
+      "sha256": "4632fcc3104c2acb21a32b3149034d5af78852abb3753130a5208d3d7dff24ba",
+      "bytes": 297035
     },
     "settings-machines-offline.png": {
       "sha256": "68979a5937c5a20cb09e7e839126ef7be819ea522f55a44610658532d9f22b8c",
       "bytes": 328144
+    },
+    "settings-machines-over-ssh.png": {
+      "sha256": "cc35565ac9ab7f89824009cf48c9d23239c4aa375989efc766770e1331d7fc44",
+      "bytes": 119033
+    },
+    "settings-machines-pair-over-ssh.png": {
+      "sha256": "40bbd7a8c5526af4763133708d8f2ae4f08048cb8fbf0d11eeb8777cf09cc60f",
+      "bytes": 55490
     },
     "settings-machines-paused.png": {
       "sha256": "46e4056e4a992c49be545bff6b422b99d14c340053cc58eb6d6a37f4a81b7c8d",
@@ -5092,6 +5100,10 @@
     "settings-machines-sharing.png": {
       "sha256": "55e2689daa1300bde70b89e69d171a9a9e52d7df153976f4052357e6ae38c0f3",
       "bytes": 105497
+    },
+    "settings-machines-ssh-host-removed.png": {
+      "sha256": "4dd50c4d4f85c058836c2a7df6cb43b404ad872cd1f4baf5525ef1803c74c7db",
+      "bytes": 90665
     },
     "settings-mcp-intro.png": {
       "sha256": "d3b384bc47d43ba19be9df2f0cc7c9c5f24b8839c3abb332c75c8d014a0eff68",
@@ -7092,14 +7104,6 @@
     "worktree-preparation-uv-requirements.png": {
       "sha256": "c283341ab9fe44fd6770231ccbfda9da107a214c9813b484426fbeb770edf6d3",
       "bytes": 85277
-    },
-    "settings-machines-over-ssh.png": {
-      "sha256": "ab41bf64f88ec769b91df5c92616777e138243f03ecb93147c6ca70d33412215",
-      "bytes": 108393
-    },
-    "settings-machines-pair-over-ssh.png": {
-      "sha256": "40bbd7a8c5526af4763133708d8f2ae4f08048cb8fbf0d11eeb8777cf09cc60f",
-      "bytes": 55490
     }
   }
 }
