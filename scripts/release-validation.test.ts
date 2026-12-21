@@ -181,9 +181,16 @@ describe('release full-suite contract', () => {
     assert.doesNotMatch(block, /CANCELLED: \$\{\{ cancelled\(\)/)
     const shell = block.slice(block.indexOf('          set -euo pipefail')).replace(/^ {10}/gm, '')
     const results = Object.fromEntries(
-      ['precheck', 'screenshot-baselines', 'check', 'bench', 'build', 'e2e', 'ci-passed'].map(
-        (name) => [name, { result: 'success' }],
-      ),
+      [
+        'precheck',
+        'screenshot-baselines',
+        'check',
+        'bench',
+        'build',
+        'native-dist',
+        'e2e',
+        'ci-passed',
+      ].map((name) => [name, { result: 'success' }]),
     )
     // The gate must accept exactly the shard count a full plan dispatches. Read it
     // from the shard step so changing the fan-out cannot leave the gate behind.

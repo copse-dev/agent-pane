@@ -2,6 +2,17 @@
   "version": 2,
   "entries": [
     {
+      "spec": "tests/e2e/terminal-toolbar-project.e2e.ts",
+      "category": "platform",
+      "reason": "The isolated unconfined-terminal case runs only on Windows, which has no ASRT backend. It does not force an ASRT startup failure or disable a working sandbox on macOS or Linux. The ordinary toolbar-terminal case remains enabled.",
+      "tracker": "https://github.com/copse-dev/agent-pane/issues/2719",
+      "ownerRole": "Terminal and sandbox maintainer",
+      "recordedOn": "2026-12-17",
+      "coverage": "Terminal consent, permission gate and protected overlay tests cover approval, denial, owner closure and checkout changes. The existing macOS toolbar case tests the confined PTY. Windows Electron acceptance and screenshot capture have not yet run.",
+      "markers": ["this.skip"],
+      "lastVerified": null
+    },
+    {
       "spec": "tests/e2e/continue-after-quit-visuals.e2e.ts",
       "category": "platform",
       "reason": "Two lifecycle cases skip Windows, where no profile lock lets the host observe an unattached app: the schedule-host first-opt-in quit case (schedulesRunAfterQuit returns false there) and the paired-phone first-opt-in case (phone serving after quit is unsupported there). Existing visual cases remain enabled on Windows.",
