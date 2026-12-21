@@ -1,0 +1,1443 @@
+{
+ "records": 19583,
+ "shared": {
+  "spec": [
+   "packages/llm/src/mock-script.ts",
+   "packages/llm/src/provider-state.ts",
+   "packages/llm/src/service-tier.ts",
+   "packages/llm/src/wire-types.ts",
+   "packages/std/src/member-of.ts",
+   "packages/std/src/nullish.ts",
+   "packages/std/src/unknown-value.ts"
+  ],
+  "fixtures": [
+   "tests/demo/acp-catalog-labels.demo.ts",
+   "tests/demo/acp-subagent-visibility.demo.ts",
+   "tests/demo/activity-answer.demo.ts",
+   "tests/demo/activity-automation-fold.demo.ts",
+   "tests/demo/activity-final-response.demo.ts",
+   "tests/demo/activity-home-panels.demo.ts",
+   "tests/demo/activity-home.demo.ts",
+   "tests/demo/activity-read-history.demo.ts",
+   "tests/demo/agent-turn-queue.demo.ts",
+   "tests/demo/annotation-toolstrip.demo.ts",
+   "tests/demo/app-run.demo.ts",
+   "tests/demo/apple-development-target.demo.ts",
+   "tests/demo/approval-desktop-app.demo.ts",
+   "tests/demo/approval-git-push.demo.ts",
+   "tests/demo/approval-grouped-shell-commands.demo.ts",
+   "tests/demo/approval-light-accent.demo.ts",
+   "tests/demo/approval-long-code.demo.ts",
+   "tests/demo/approval-mixed-prose-code.demo.ts",
+   "tests/demo/approval-read-outside-folder.demo.ts",
+   "tests/demo/approval-risk-copy.demo.ts",
+   "tests/demo/approval-settings-pending.demo.ts",
+   "tests/demo/approval-thread-access.demo.ts",
+   "tests/demo/approval-thread-switch-scroll.demo.ts",
+   "tests/demo/architecture-site.demo.ts",
+   "tests/demo/auto-acp-context.demo.ts",
+   "tests/demo/automation-permissions.demo.ts",
+   "tests/demo/automation-preparation-approval.demo.ts",
+   "tests/demo/automation-timeout-retry.demo.ts",
+   "tests/demo/balanced-included-settings.demo.ts",
+   "tests/demo/balanced-model-label.demo.ts",
+   "tests/demo/benchmark-explorer.demo.ts",
+   "tests/demo/branch-continuation.demo.ts",
+   "tests/demo/bridged-tools.demo.ts",
+   "tests/demo/chat-layout-styling.demo.ts",
+   "tests/demo/chat-reading-layout.demo.ts",
+   "tests/demo/chatgpt-callback.demo.ts",
+   "tests/demo/chatgpt-plan-expired.demo.ts",
+   "tests/demo/chatgpt-plan-settings.demo.ts",
+   "tests/demo/claude-opus-5-5-picker.demo.ts",
+   "tests/demo/command-palette-groups.demo.ts",
+   "tests/demo/composer-follow-up-corners.demo.ts",
+   "tests/demo/composer-notice-plates.demo.ts",
+   "tests/demo/concise-thread-states.demo.ts",
+   "tests/demo/concise-thread-toggle.demo.ts",
+   "tests/demo/concise-thread.demo.ts",
+   "tests/demo/container-run.demo.ts",
+   "tests/demo/container-storage.demo.ts",
+   "tests/demo/context-usage.demo.ts",
+   "tests/demo/copse-machines-egress.demo.ts",
+   "tests/demo/create-pr-description-wait.demo.ts",
+   "tests/demo/default-announcement.demo.ts",
+   "tests/demo/dialog-text-selection.demo.ts",
+   "tests/demo/edit-thread.demo.ts",
+   "tests/demo/explore-excerpts.demo.ts",
+   "tests/demo/follow-up-thread.demo.ts",
+   "tests/demo/footer-compact.demo.ts",
+   "tests/demo/gpt-6-1-sol-picker.demo.ts",
+   "tests/demo/helpers/acp-catalog-labels-fixture.ts",
+   "tests/demo/helpers/agent-turn-queue-fixture.ts",
+   "tests/demo/helpers/annotation-toolstrip-fixture.ts",
+   "tests/demo/helpers/app-run-fixture.ts",
+   "tests/demo/helpers/auto-acp-context-fixture.ts",
+   "tests/demo/helpers/benchmark-explorer-fixture.ts",
+   "tests/demo/helpers/branch-continuation-fixture.ts",
+   "tests/demo/helpers/capture-fit.ts",
+   "tests/demo/helpers/container-storage-fixture.ts",
+   "tests/demo/helpers/context-usage-fixture.ts",
+   "tests/demo/helpers/copse-machines-fixture.ts",
+   "tests/demo/helpers/create-pr-wait-fixture.ts",
+   "tests/demo/helpers/demo-fixture-page.ts",
+   "tests/demo/helpers/fixed-clock.ts",
+   "tests/demo/helpers/page-scroll-observer.ts",
+   "tests/demo/helpers/page-viewport.ts",
+   "tests/demo/helpers/pr-offline-relationships-fixture.ts",
+   "tests/demo/helpers/reading-layout-tool-checkpoint-fixture.ts",
+   "tests/demo/helpers/remote-acp-first-run-fixture.ts",
+   "tests/demo/helpers/remote-chat-fixture.ts",
+   "tests/demo/helpers/stream-motion.ts",
+   "tests/demo/helpers/streamed-reply-checkpoint-fixture.ts",
+   "tests/demo/helpers/subagent-tool-sizing-fixture.ts",
+   "tests/demo/helpers/tool-disclosure-absorbed-fixture.ts",
+   "tests/demo/helpers/tool-disclosure-fixture.ts",
+   "tests/demo/helpers/unified-review-fixture.ts",
+   "tests/demo/hero-page-jump.demo.ts",
+   "tests/demo/landing-cupcake-walkthrough.demo.ts",
+   "tests/demo/light-contrast-surfaces.demo.ts",
+   "tests/demo/markdown-list-indent.demo.ts",
+   "tests/demo/marketing-site-tour.demo.ts",
+   "tests/demo/mcp-sign-in.demo.ts",
+   "tests/demo/mobile-companion.demo.ts",
+   "tests/demo/model-picker-coverage.demo.ts",
+   "tests/demo/model-picker-retention.demo.ts",
+   "tests/demo/model-version-suppression-acp.demo.ts",
+   "tests/demo/model-version-suppression.demo.ts",
+   "tests/demo/network-activity.demo.ts",
+   "tests/demo/new-thread-project.demo.ts",
+   "tests/demo/openai-cancellation-recovery.demo.ts",
+   "tests/demo/openai-cloud-agent-picker.demo.ts",
+   "tests/demo/openai-host-pr.demo.ts",
+   "tests/demo/plugin-install-review.demo.ts",
+   "tests/demo/pr-offline-relationships.demo.ts",
+   "tests/demo/pr-thread-relationships.demo.ts",
+   "tests/demo/product-announcements.demo.ts",
+   "tests/demo/project-preview-permission.demo.ts",
+   "tests/demo/prompt-model-picker.demo.ts",
+   "tests/demo/read-explored.demo.ts",
+   "tests/demo/reasoning-plate.demo.ts",
+   "tests/demo/remote-acp-first-run.demo.ts",
+   "tests/demo/remote-chat-connection.demo.ts",
+   "tests/demo/remote-chat-prototype.demo.ts",
+   "tests/demo/renderer-input-guards.demo.ts",
+   "tests/demo/resize-clipping.demo.ts",
+   "tests/demo/response-readability.demo.ts",
+   "tests/demo/right-panel-expand.demo.ts",
+   "tests/demo/roadmap-chat-min-width.demo.ts",
+   "tests/demo/screenshot-motion.demo.ts",
+   "tests/demo/semantic-search-markdown.demo.ts",
+   "tests/demo/settings-agent-verification.demo.ts",
+   "tests/demo/settings-classifier-permission-failure.demo.ts",
+   "tests/demo/settings-container-runs.demo.ts",
+   "tests/demo/settings-experimental-copy.demo.ts",
+   "tests/demo/settings-footer.demo.ts",
+   "tests/demo/settings-models-agents.demo.ts",
+   "tests/demo/settings-plugin-markdown.demo.ts",
+   "tests/demo/settings-quiet-surfaces.demo.ts",
+   "tests/demo/settings-save-recovery.demo.ts",
+   "tests/demo/settings-section-copy.demo.ts",
+   "tests/demo/settings-storage.demo.ts",
+   "tests/demo/settings-tool-permissions.demo.ts",
+   "tests/demo/settings-unframed-lists.demo.ts",
+   "tests/demo/settings-web-search.demo.ts",
+   "tests/demo/shared-remote-chat.demo.ts",
+   "tests/demo/side-chat-approval.demo.ts",
+   "tests/demo/side-chat-rich-markdown.demo.ts",
+   "tests/demo/side-chats-restored.demo.ts",
+   "tests/demo/side-chats.demo.ts",
+   "tests/demo/sidebar-automation-fold.demo.ts",
+   "tests/demo/sidebar-background-project-running.demo.ts",
+   "tests/demo/sidebar-empty-project.demo.ts",
+   "tests/demo/sidebar-other-projects.demo.ts",
+   "tests/demo/sidebar-thread-changes.demo.ts",
+   "tests/demo/sidebar-thread-sort.demo.ts",
+   "tests/demo/simulator-removal.demo.ts",
+   "tests/demo/site-tour-screenshots.demo.ts",
+   "tests/demo/ssh-prompt-expiry.demo.ts",
+   "tests/demo/streamed-reply-motion.demo.ts",
+   "tests/demo/subagent-display.demo.ts",
+   "tests/demo/subagent-tool-sizing.demo.ts",
+   "tests/demo/subagent-ungrouped.demo.ts",
+   "tests/demo/thread-context.demo.ts",
+   "tests/demo/thread-hydration-notice.demo.ts",
+   "tests/demo/thread-proposal-card.demo.ts",
+   "tests/demo/thread-quiet-labels.demo.ts",
+   "tests/demo/thread-reference-inline.demo.ts",
+   "tests/demo/titlebar-compact.demo.ts",
+   "tests/demo/titlebar-overflow.demo.ts",
+   "tests/demo/tool-disclosure-absorbed.demo.ts",
+   "tests/demo/tool-disclosure.demo.ts",
+   "tests/demo/turn-recovery-layout.demo.ts",
+   "tests/demo/unified-review.demo.ts",
+   "tests/demo/update-prompt-changelog.demo.ts",
+   "tests/demo/vnc-discovered-ports.demo.ts",
+   "tests/demo/vnc-saved-login.demo.ts",
+   "tests/demo/vnc-ssh-form-width.demo.ts",
+   "tests/e2e/fixtures/e2e-bash-shell.sh",
+   "tests/e2e/fixtures/fake-ssh/ssh",
+   "tests/e2e/fixtures/git-changes-blue.png",
+   "tests/e2e/fixtures/git-changes-red.png",
+   "tests/e2e/fixtures/http-mcp-server.mts",
+   "tests/e2e/fixtures/inline-rollup-prototype.png",
+   "tests/e2e/fixtures/mock-mcp-server.mts",
+   "tests/e2e/fixtures/provenance-gh.cjs",
+   "tests/e2e/fixtures/restaurant-menu-misformatted.txt",
+   "tests/e2e/fixtures/riso-agent.cjs",
+   "tests/e2e/fixtures/synthetic-autonomy-executor.mjs",
+   "tests/e2e/scenarios/acp-github-denial-steer.json",
+   "tests/e2e/scenarios/agent-coordination.json",
+   "tests/e2e/scenarios/agent-eval.example.json",
+   "tests/e2e/scenarios/autonomy-regression.json",
+   "tests/e2e/scenarios/background-completion-wake-agent.json",
+   "tests/e2e/scenarios/background-task-auto-selection.json",
+   "tests/e2e/scenarios/ci-diagnose-first-class-tools.json",
+   "tests/e2e/scenarios/cupcake-site-acp-eval.json",
+   "tests/e2e/scenarios/custom-subagent-invocation.json",
+   "tests/e2e/scenarios/git-ci-first-class-tools.json",
+   "tests/e2e/scenarios/git-commit-approval.json",
+   "tests/e2e/scenarios/git-commit-tool-eval.json",
+   "tests/e2e/scenarios/github-link-steering-pr.json",
+   "tests/e2e/scenarios/restaurant-website-eval.json",
+   "tests/e2e/scenarios/tmpdir-scratch-eval.json",
+   "tests/e2e/scenarios/todo-no-steer-simple-question.json",
+   "tests/e2e/scenarios/todo-steer-deep-dive.json",
+   "tests/e2e/scenarios/todo-steer-implement-test.json",
+   "tests/e2e/scenarios/todo-steer-refactor-several-files.json",
+   "tests/e2e/scenarios/todo-steer-review-diff.json",
+   "tests/e2e/scenarios/working-brief-eval-lmstudio.json",
+   "tests/e2e/scenarios/working-brief-eval.json",
+   "tests/e2e/scenarios/working-brief-subagent-eval.json"
+  ],
+  "renderer": [
+   "src/main/index.ts",
+   "src/preload/index.ts",
+   "src/preload/ipc-size-guard.test.ts",
+   "src/preload/ipc-size-guard.ts",
+   "src/preload/perf-bridge.ts",
+   "src/preload/protected-confirmation.ts",
+   "src/preload/protected-prompt.ts",
+   "src/preload/remote-interface.test.ts",
+   "src/preload/remote-interface.ts",
+   "src/preload/video-decoder.ts",
+   "src/preload/workspace-navigation.test.ts",
+   "src/preload/workspace-navigation.ts",
+   "src/renderer/demo/announcement-fixtures.ts",
+   "src/renderer/demo/autoplay.test.ts",
+   "src/renderer/demo/autoplay.ts",
+   "src/renderer/demo/demo-api.test.ts",
+   "src/renderer/demo/demo-api.ts",
+   "src/renderer/demo/demo.css",
+   "src/renderer/demo/main.ts",
+   "src/renderer/demo/scenarios.ts",
+   "src/renderer/demo/trace-player.test.ts",
+   "src/renderer/demo/trace-player.ts",
+   "src/renderer/index.html",
+   "src/renderer/main.ts",
+   "src/renderer/styles/global.css",
+   "src/renderer/styles/global/base.css",
+   "src/renderer/styles/global/forms.css",
+   "src/renderer/styles/global/icons.css",
+   "src/renderer/styles/global/layout.css",
+   "src/renderer/styles/global/ui.css",
+   "src/renderer/styles/themes.css",
+   "src/renderer/styles/tokens.css",
+   "src/shared/demo-scenarios.ts",
+   "src/shared/store/container-run-card.test.ts",
+   "src/shared/store/container-run-card.ts",
+   "src/shared/store/follow-up-thread.ts",
+   "src/shared/store/lazy-thread-loading.test.ts",
+   "src/shared/store/pending-submissions.test.ts",
+   "src/shared/store/review-reports.test.ts",
+   "src/shared/store/store.test.ts",
+   "src/shared/store/subagent-helpers.test.ts",
+   "src/shared/store/thread-cycle.test.ts",
+   "src/shared/store/thread-helpers.test.ts",
+   "src/shared/store/transcript-reducer.test.ts",
+   "src/shared/store/transcript-stream.test-support.ts"
+  ],
+  "assets": [
+   "assets/brand-mark.svg",
+   "assets/chatgpt-logo-white.svg",
+   "assets/cursor-mark.svg",
+   "assets/explainers/drawing.js",
+   "assets/explainers/player.html",
+   "assets/fonts/AveriaSerifLibre-Regular.ttf",
+   "assets/fonts/OFL-Averia-Serif-Libre.txt",
+   "assets/fonts/OFL-Pliant.txt",
+   "assets/fonts/Pliant-Italic-Variable.ttf",
+   "assets/fonts/Pliant-Variable.ttf",
+   "assets/icon.png",
+   "assets/icons/amber/icon-1024.png",
+   "assets/icons/amber/icon-128.png",
+   "assets/icons/amber/icon-16.png",
+   "assets/icons/amber/icon-256.png",
+   "assets/icons/amber/icon-32.png",
+   "assets/icons/amber/icon-512.png",
+   "assets/icons/amber/icon-64.png",
+   "assets/icons/amber/icon-app.svg",
+   "assets/icons/amber/icon-dock-512.png",
+   "assets/icons/amber/icon-dock.svg",
+   "assets/icons/aurora/icon-1024.png",
+   "assets/icons/aurora/icon-128.png",
+   "assets/icons/aurora/icon-16.png",
+   "assets/icons/aurora/icon-256.png",
+   "assets/icons/aurora/icon-32.png",
+   "assets/icons/aurora/icon-512.png",
+   "assets/icons/aurora/icon-64.png",
+   "assets/icons/aurora/icon-app.svg",
+   "assets/icons/aurora/icon-dock-512.png",
+   "assets/icons/aurora/icon-dock.svg",
+   "assets/icons/candy/icon-1024.png",
+   "assets/icons/candy/icon-128.png",
+   "assets/icons/candy/icon-16.png",
+   "assets/icons/candy/icon-256.png",
+   "assets/icons/candy/icon-32.png",
+   "assets/icons/candy/icon-512.png",
+   "assets/icons/candy/icon-64.png",
+   "assets/icons/candy/icon-app.svg",
+   "assets/icons/candy/icon-dock-512.png",
+   "assets/icons/candy/icon-dock.svg",
+   "assets/icons/citrus/icon-1024.png",
+   "assets/icons/citrus/icon-128.png",
+   "assets/icons/citrus/icon-16.png",
+   "assets/icons/citrus/icon-256.png",
+   "assets/icons/citrus/icon-32.png",
+   "assets/icons/citrus/icon-512.png",
+   "assets/icons/citrus/icon-64.png",
+   "assets/icons/citrus/icon-app.svg",
+   "assets/icons/citrus/icon-dock-512.png",
+   "assets/icons/citrus/icon-dock.svg",
+   "assets/icons/coral/icon-1024.png",
+   "assets/icons/coral/icon-128.png",
+   "assets/icons/coral/icon-16.png",
+   "assets/icons/coral/icon-256.png",
+   "assets/icons/coral/icon-32.png",
+   "assets/icons/coral/icon-512.png",
+   "assets/icons/coral/icon-64.png",
+   "assets/icons/coral/icon-app.svg",
+   "assets/icons/coral/icon-dock-512.png",
+   "assets/icons/coral/icon-dock.svg",
+   "assets/icons/cucumber/icon-1024.png",
+   "assets/icons/cucumber/icon-128.png",
+   "assets/icons/cucumber/icon-16.png",
+   "assets/icons/cucumber/icon-256.png",
+   "assets/icons/cucumber/icon-32.png",
+   "assets/icons/cucumber/icon-512.png",
+   "assets/icons/cucumber/icon-64.png",
+   "assets/icons/cucumber/icon-app.svg",
+   "assets/icons/cucumber/icon-dock-512.png",
+   "assets/icons/cucumber/icon-dock.svg",
+   "assets/icons/ember/icon-1024.png",
+   "assets/icons/ember/icon-128.png",
+   "assets/icons/ember/icon-16.png",
+   "assets/icons/ember/icon-256.png",
+   "assets/icons/ember/icon-32.png",
+   "assets/icons/ember/icon-512.png",
+   "assets/icons/ember/icon-64.png",
+   "assets/icons/ember/icon-app.svg",
+   "assets/icons/ember/icon-dock-512.png",
+   "assets/icons/ember/icon-dock.svg",
+   "assets/icons/emerald/icon-1024.png",
+   "assets/icons/emerald/icon-128.png",
+   "assets/icons/emerald/icon-16.png",
+   "assets/icons/emerald/icon-256.png",
+   "assets/icons/emerald/icon-32.png",
+   "assets/icons/emerald/icon-512.png",
+   "assets/icons/emerald/icon-64.png",
+   "assets/icons/emerald/icon-app.svg",
+   "assets/icons/emerald/icon-dock-512.png",
+   "assets/icons/emerald/icon-dock.svg",
+   "assets/icons/forest/icon-1024.png",
+   "assets/icons/forest/icon-128.png",
+   "assets/icons/forest/icon-16.png",
+   "assets/icons/forest/icon-256.png",
+   "assets/icons/forest/icon-32.png",
+   "assets/icons/forest/icon-512.png",
+   "assets/icons/forest/icon-64.png",
+   "assets/icons/forest/icon-app.svg",
+   "assets/icons/forest/icon-dock-512.png",
+   "assets/icons/forest/icon-dock.svg",
+   "assets/icons/lagoon/icon-1024.png",
+   "assets/icons/lagoon/icon-128.png",
+   "assets/icons/lagoon/icon-16.png",
+   "assets/icons/lagoon/icon-256.png",
+   "assets/icons/lagoon/icon-32.png",
+   "assets/icons/lagoon/icon-512.png",
+   "assets/icons/lagoon/icon-64.png",
+   "assets/icons/lagoon/icon-app.svg",
+   "assets/icons/lagoon/icon-dock-512.png",
+   "assets/icons/lagoon/icon-dock.svg",
+   "assets/icons/mint-leaf/icon-1024.png",
+   "assets/icons/mint-leaf/icon-128.png",
+   "assets/icons/mint-leaf/icon-16.png",
+   "assets/icons/mint-leaf/icon-256.png",
+   "assets/icons/mint-leaf/icon-32.png",
+   "assets/icons/mint-leaf/icon-512.png",
+   "assets/icons/mint-leaf/icon-64.png",
+   "assets/icons/mint-leaf/icon-app.svg",
+   "assets/icons/mint-leaf/icon-dock-512.png",
+   "assets/icons/mint-leaf/icon-dock.svg",
+   "assets/icons/nebula/icon-1024.png",
+   "assets/icons/nebula/icon-128.png",
+   "assets/icons/nebula/icon-16.png",
+   "assets/icons/nebula/icon-256.png",
+   "assets/icons/nebula/icon-32.png",
+   "assets/icons/nebula/icon-512.png",
+   "assets/icons/nebula/icon-64.png",
+   "assets/icons/nebula/icon-app.svg",
+   "assets/icons/nebula/icon-dock-512.png",
+   "assets/icons/nebula/icon-dock.svg",
+   "assets/icons/ocean/icon-1024.png",
+   "assets/icons/ocean/icon-128.png",
+   "assets/icons/ocean/icon-16.png",
+   "assets/icons/ocean/icon-256.png",
+   "assets/icons/ocean/icon-32.png",
+   "assets/icons/ocean/icon-512.png",
+   "assets/icons/ocean/icon-64.png",
+   "assets/icons/ocean/icon-app.svg",
+   "assets/icons/ocean/icon-dock-512.png",
+   "assets/icons/ocean/icon-dock.svg",
+   "assets/icons/orchid/icon-1024.png",
+   "assets/icons/orchid/icon-128.png",
+   "assets/icons/orchid/icon-16.png",
+   "assets/icons/orchid/icon-256.png",
+   "assets/icons/orchid/icon-32.png",
+   "assets/icons/orchid/icon-512.png",
+   "assets/icons/orchid/icon-64.png",
+   "assets/icons/orchid/icon-app.svg",
+   "assets/icons/orchid/icon-dock-512.png",
+   "assets/icons/orchid/icon-dock.svg",
+   "assets/icons/paper/icon-1024.png",
+   "assets/icons/paper/icon-128.png",
+   "assets/icons/paper/icon-16.png",
+   "assets/icons/paper/icon-256.png",
+   "assets/icons/paper/icon-32.png",
+   "assets/icons/paper/icon-512.png",
+   "assets/icons/paper/icon-64.png",
+   "assets/icons/paper/icon-app.svg",
+   "assets/icons/paper/icon-dock-512.png",
+   "assets/icons/paper/icon-dock.svg",
+   "assets/icons/pink-lady/icon-1024.png",
+   "assets/icons/pink-lady/icon-128.png",
+   "assets/icons/pink-lady/icon-16.png",
+   "assets/icons/pink-lady/icon-256.png",
+   "assets/icons/pink-lady/icon-32.png",
+   "assets/icons/pink-lady/icon-512.png",
+   "assets/icons/pink-lady/icon-64.png",
+   "assets/icons/pink-lady/icon-app.svg",
+   "assets/icons/pink-lady/icon-dock-512.png",
+   "assets/icons/pink-lady/icon-dock.svg",
+   "assets/icons/rose/icon-1024.png",
+   "assets/icons/rose/icon-128.png",
+   "assets/icons/rose/icon-16.png",
+   "assets/icons/rose/icon-256.png",
+   "assets/icons/rose/icon-32.png",
+   "assets/icons/rose/icon-512.png",
+   "assets/icons/rose/icon-64.png",
+   "assets/icons/rose/icon-app.svg",
+   "assets/icons/rose/icon-dock-512.png",
+   "assets/icons/rose/icon-dock.svg",
+   "assets/icons/steel/icon-1024.png",
+   "assets/icons/steel/icon-128.png",
+   "assets/icons/steel/icon-16.png",
+   "assets/icons/steel/icon-256.png",
+   "assets/icons/steel/icon-32.png",
+   "assets/icons/steel/icon-512.png",
+   "assets/icons/steel/icon-64.png",
+   "assets/icons/steel/icon-app.svg",
+   "assets/icons/steel/icon-dock-512.png",
+   "assets/icons/steel/icon-dock.svg",
+   "assets/icons/sunset/icon-1024.png",
+   "assets/icons/sunset/icon-128.png",
+   "assets/icons/sunset/icon-16.png",
+   "assets/icons/sunset/icon-256.png",
+   "assets/icons/sunset/icon-32.png",
+   "assets/icons/sunset/icon-512.png",
+   "assets/icons/sunset/icon-64.png",
+   "assets/icons/sunset/icon-app.svg",
+   "assets/icons/sunset/icon-dock-512.png",
+   "assets/icons/sunset/icon-dock.svg",
+   "assets/skills/checkup/SKILL.md",
+   "assets/skills/reconcile-worktrees/SKILL.md",
+   "assets/skills/reconcile-worktrees/scripts/audit-worktrees.mjs"
+  ],
+  "dependencies": [
+   ".npmrc",
+   ".nvmrc",
+   "package.json",
+   "pnpm-lock.yaml",
+   "tsconfig.json",
+   "tsconfig.node.json",
+   "tsconfig.web.json"
+  ],
+  "capture": [
+   "scripts/build.mts",
+   "scripts/dev.mts",
+   "scripts/run-e2e.mts",
+   "scripts/run-tests.mts",
+   "tests/e2e/electron-shell/about-options-fixture.cjs",
+   "tests/e2e/electron-shell/acp-registry-fixture.cjs",
+   "tests/e2e/electron-shell/apply-seed-config.cjs",
+   "tests/e2e/electron-shell/bootstrap.cjs",
+   "tests/e2e/electron-shell/browser-permissions-fixture.cjs",
+   "tests/e2e/electron-shell/empty-discovery-fixture.cjs",
+   "tests/e2e/electron-shell/git-committed-barrier-fixture.cjs",
+   "tests/e2e/electron-shell/ipc-sender-fixture.cjs",
+   "tests/e2e/electron-shell/ipc-sender-probe-preload.cjs",
+   "tests/e2e/electron-shell/native-alerts-fixture.cjs",
+   "tests/e2e/electron-shell/package.json",
+   "tests/e2e/electron-shell/settings-snapshot-failure-fixture.cjs",
+   "tests/e2e/helpers/agent-eval-scenario.ts",
+   "tests/e2e/helpers/axe.ts",
+   "tests/e2e/helpers/ci-gate.ts",
+   "tests/e2e/helpers/context-estimate-settled.ts",
+   "tests/e2e/helpers/coordination-fixture.ts",
+   "tests/e2e/helpers/copse-machine.ts",
+   "tests/e2e/helpers/debug-port.ts",
+   "tests/e2e/helpers/driver-verbose.ts",
+   "tests/e2e/helpers/electron-browser-version.ts",
+   "tests/e2e/helpers/fake-ssh.ts",
+   "tests/e2e/helpers/git-changes-settled.ts",
+   "tests/e2e/helpers/headless-sidecar.ts",
+   "tests/e2e/helpers/mcp-http-adapter.mts",
+   "tests/e2e/helpers/mermaid-parity.ts",
+   "tests/e2e/helpers/process-manager-capture.ts",
+   "tests/e2e/helpers/profile-cleanup.ts",
+   "tests/e2e/helpers/scratch-dir.ts",
+   "tests/e2e/helpers/settings-action-bar-click.ts",
+   "tests/e2e/helpers/wdio-protocol-overrides.d.ts",
+   "tests/e2e/smoke-inventory.json",
+   "wdio.ci.conf.ts",
+   "wdio.conf.ts",
+   "wdio.demo.conf.ts",
+   "wdio.eval.conf.ts"
+  ]
+ },
+ "weekly": [
+  {
+   "start": "2026-11-23",
+   "end": "2026-11-30",
+   "base": "062305245943f5b167488c47be785b523ec8823f",
+   "head": "e4cf683b8f4e727a6a8680fd1817f41d4c515fc0",
+   "common": 1650,
+   "removed": 0,
+   "new": 59,
+   "changed": {
+    "spec": [
+     "packages/llm/src/mock-script.ts",
+     "packages/llm/src/wire-types.ts"
+    ],
+    "fixtures": [
+     "tests/demo/activity-home-panels.demo.ts",
+     "tests/demo/activity-home.demo.ts",
+     "tests/demo/container-storage.demo.ts",
+     "tests/demo/edit-thread.demo.ts",
+     "tests/demo/helpers/unified-review-fixture.ts",
+     "tests/demo/landing-cupcake-walkthrough.demo.ts",
+     "tests/demo/light-contrast-surfaces.demo.ts",
+     "tests/demo/mobile-companion.demo.ts",
+     "tests/demo/model-version-suppression-acp.demo.ts",
+     "tests/demo/settings-experimental-copy.demo.ts",
+     "tests/demo/settings-models-agents.demo.ts",
+     "tests/demo/settings-tool-permissions.demo.ts",
+     "tests/demo/side-chats.demo.ts",
+     "tests/demo/site-tour-screenshots.demo.ts",
+     "tests/demo/vnc-ssh-form-width.demo.ts",
+     "tests/e2e/fixtures/fake-ssh/ssh"
+    ],
+    "renderer": [
+     "src/main/index.ts",
+     "src/preload/index.ts",
+     "src/preload/remote-interface.ts",
+     "src/renderer/demo/demo-api.ts",
+     "src/renderer/demo/trace-player.ts",
+     "src/renderer/index.html",
+     "src/renderer/styles/global.css",
+     "src/renderer/styles/global/layout.css",
+     "src/renderer/styles/global/ui.css",
+     "src/shared/store/container-run-card.test.ts",
+     "src/shared/store/container-run-card.ts"
+    ],
+    "assets": [],
+    "dependencies": [
+     "package.json",
+     "pnpm-lock.yaml",
+     "tsconfig.json"
+    ],
+    "capture": [
+     "scripts/build.mts",
+     "scripts/dev.mts",
+     "scripts/run-e2e.mts",
+     "scripts/run-tests.mts",
+     "tests/e2e/electron-shell/apply-seed-config.cjs",
+     "tests/e2e/electron-shell/bootstrap.cjs",
+     "tests/e2e/helpers/fake-ssh.ts",
+     "tests/e2e/smoke-inventory.json",
+     "wdio.demo.conf.ts"
+    ]
+   },
+   "lockChanged": true,
+   "packageChanged": true
+  },
+  {
+   "start": "2026-11-30",
+   "end": "2026-12-07",
+   "base": "e4cf683b8f4e727a6a8680fd1817f41d4c515fc0",
+   "head": "1b72795fac128bdc232b6280cc196967eac75b50",
+   "common": 1708,
+   "removed": 1,
+   "new": 44,
+   "changed": {
+    "spec": [
+     "packages/llm/src/provider-state.ts",
+     "packages/llm/src/wire-types.ts"
+    ],
+    "fixtures": [
+     "tests/demo/approval-settings-pending.demo.ts",
+     "tests/demo/bridged-tools.demo.ts",
+     "tests/demo/command-palette-groups.demo.ts",
+     "tests/demo/concise-thread-states.demo.ts",
+     "tests/demo/container-run.demo.ts",
+     "tests/demo/helpers/fixed-clock.ts",
+     "tests/demo/helpers/remote-chat-fixture.ts",
+     "tests/demo/new-thread-project.demo.ts",
+     "tests/demo/screenshot-motion.demo.ts",
+     "tests/demo/settings-experimental-copy.demo.ts",
+     "tests/demo/sidebar-other-projects.demo.ts",
+     "tests/demo/sidebar-thread-sort.demo.ts"
+    ],
+    "renderer": [
+     "src/main/index.ts",
+     "src/preload/index.ts",
+     "src/preload/workspace-navigation.ts",
+     "src/renderer/demo/demo-api.ts",
+     "src/renderer/main.ts",
+     "src/shared/demo-scenarios.ts",
+     "src/shared/store/container-run-card.test.ts",
+     "src/shared/store/container-run-card.ts",
+     "src/shared/store/transcript-reducer.test.ts"
+    ],
+    "assets": [],
+    "dependencies": [
+     "package.json",
+     "pnpm-lock.yaml",
+     "tsconfig.web.json"
+    ],
+    "capture": [
+     "scripts/build.mts",
+     "scripts/run-e2e.mts",
+     "tests/e2e/electron-shell/apply-seed-config.cjs",
+     "tests/e2e/electron-shell/native-alerts-fixture.cjs",
+     "tests/e2e/smoke-inventory.json",
+     "wdio.ci.conf.ts"
+    ]
+   },
+   "lockChanged": true,
+   "packageChanged": true
+  },
+  {
+   "start": "2026-12-07",
+   "end": "2026-12-14",
+   "base": "1b72795fac128bdc232b6280cc196967eac75b50",
+   "head": "8dec0657b9731064c5e7b4bf641f06d2ef9a44b2",
+   "common": 1752,
+   "removed": 0,
+   "new": 11,
+   "changed": {
+    "spec": [],
+    "fixtures": [
+     "tests/demo/annotation-toolstrip.demo.ts",
+     "tests/demo/settings-agent-verification.demo.ts"
+    ],
+    "renderer": [
+     "src/main/index.ts",
+     "src/preload/index.ts",
+     "src/preload/workspace-navigation.test.ts",
+     "src/preload/workspace-navigation.ts",
+     "src/renderer/demo/demo-api.ts",
+     "src/renderer/styles/global/layout.css"
+    ],
+    "assets": [],
+    "dependencies": [
+     "package.json"
+    ],
+    "capture": [
+     "scripts/build.mts",
+     "scripts/run-tests.mts",
+     "tests/e2e/smoke-inventory.json",
+     "wdio.ci.conf.ts"
+    ]
+   },
+   "lockChanged": false,
+   "packageChanged": true
+  },
+  {
+   "start": "2026-12-14",
+   "end": "2026-12-21",
+   "base": "8dec0657b9731064c5e7b4bf641f06d2ef9a44b2",
+   "head": "c0b876c9a66b06e9b48c36d0e1eae3532c8d541f",
+   "common": 1763,
+   "removed": 0,
+   "new": 10,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [
+     "src/main/index.ts"
+    ],
+    "assets": [],
+    "dependencies": [
+     "package.json",
+     "pnpm-lock.yaml"
+    ],
+    "capture": [
+     "tests/e2e/smoke-inventory.json"
+    ]
+   },
+   "lockChanged": true,
+   "packageChanged": true
+  }
+ ],
+ "daily": [
+  {
+   "start": "2026-11-23",
+   "end": "2026-11-24",
+   "base": "062305245943f5b167488c47be785b523ec8823f",
+   "head": "43df3227b6db5e483adf5245fdc795bced4403bc",
+   "common": 1650,
+   "removed": 0,
+   "new": 5,
+   "changed": {
+    "spec": [],
+    "fixtures": [
+     "tests/e2e/fixtures/fake-ssh/ssh"
+    ],
+    "renderer": [
+     "src/main/index.ts",
+     "src/preload/index.ts",
+     "src/preload/remote-interface.ts",
+     "src/renderer/demo/demo-api.ts"
+    ],
+    "assets": [],
+    "dependencies": [],
+    "capture": [
+     "tests/e2e/helpers/fake-ssh.ts"
+    ]
+   },
+   "lockChanged": false,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-11-24",
+   "end": "2026-11-25",
+   "base": "43df3227b6db5e483adf5245fdc795bced4403bc",
+   "head": "74ada1b98eba5c2453bbab64a4812a9a368e3546",
+   "common": 1655,
+   "removed": 0,
+   "new": 6,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [],
+    "assets": [],
+    "dependencies": [],
+    "capture": []
+   },
+   "lockChanged": false,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-11-25",
+   "end": "2026-11-26",
+   "base": "74ada1b98eba5c2453bbab64a4812a9a368e3546",
+   "head": "618c39ec23af80e61ecc05e2fb43d8968c9b9b5b",
+   "common": 1661,
+   "removed": 0,
+   "new": 27,
+   "changed": {
+    "spec": [
+     "packages/llm/src/wire-types.ts"
+    ],
+    "fixtures": [
+     "tests/demo/helpers/unified-review-fixture.ts",
+     "tests/demo/landing-cupcake-walkthrough.demo.ts",
+     "tests/demo/light-contrast-surfaces.demo.ts",
+     "tests/demo/settings-experimental-copy.demo.ts",
+     "tests/demo/settings-models-agents.demo.ts",
+     "tests/demo/settings-tool-permissions.demo.ts",
+     "tests/demo/vnc-ssh-form-width.demo.ts"
+    ],
+    "renderer": [
+     "src/preload/index.ts",
+     "src/renderer/demo/demo-api.ts",
+     "src/renderer/demo/trace-player.ts",
+     "src/renderer/index.html",
+     "src/renderer/styles/global.css",
+     "src/renderer/styles/global/layout.css",
+     "src/renderer/styles/global/ui.css"
+    ],
+    "assets": [],
+    "dependencies": [
+     "package.json",
+     "pnpm-lock.yaml",
+     "tsconfig.json"
+    ],
+    "capture": [
+     "scripts/build.mts",
+     "scripts/dev.mts",
+     "scripts/run-tests.mts",
+     "tests/e2e/smoke-inventory.json"
+    ]
+   },
+   "lockChanged": true,
+   "packageChanged": true
+  },
+  {
+   "start": "2026-11-26",
+   "end": "2026-11-27",
+   "base": "618c39ec23af80e61ecc05e2fb43d8968c9b9b5b",
+   "head": "b6b6a4463fd573e749b230865b45a0b769ee2eec",
+   "common": 1688,
+   "removed": 0,
+   "new": 14,
+   "changed": {
+    "spec": [],
+    "fixtures": [
+     "tests/demo/activity-home-panels.demo.ts",
+     "tests/demo/activity-home.demo.ts",
+     "tests/demo/container-storage.demo.ts",
+     "tests/demo/edit-thread.demo.ts",
+     "tests/demo/mobile-companion.demo.ts",
+     "tests/demo/model-version-suppression-acp.demo.ts"
+    ],
+    "renderer": [
+     "src/main/index.ts",
+     "src/preload/index.ts",
+     "src/renderer/demo/demo-api.ts",
+     "src/shared/store/container-run-card.test.ts",
+     "src/shared/store/container-run-card.ts"
+    ],
+    "assets": [],
+    "dependencies": [
+     "package.json",
+     "pnpm-lock.yaml"
+    ],
+    "capture": [
+     "scripts/run-e2e.mts",
+     "scripts/run-tests.mts",
+     "tests/e2e/electron-shell/apply-seed-config.cjs",
+     "tests/e2e/smoke-inventory.json",
+     "wdio.demo.conf.ts"
+    ]
+   },
+   "lockChanged": true,
+   "packageChanged": true
+  },
+  {
+   "start": "2026-11-27",
+   "end": "2026-11-28",
+   "base": "b6b6a4463fd573e749b230865b45a0b769ee2eec",
+   "head": "735d32a98443e9b9d7068ae82c16c30c4e96ad61",
+   "common": 1702,
+   "removed": 0,
+   "new": 1,
+   "changed": {
+    "spec": [
+     "packages/llm/src/mock-script.ts"
+    ],
+    "fixtures": [
+     "tests/e2e/fixtures/fake-ssh/ssh"
+    ],
+    "renderer": [
+     "src/main/index.ts",
+     "src/preload/index.ts"
+    ],
+    "assets": [],
+    "dependencies": [
+     "package.json"
+    ],
+    "capture": [
+     "scripts/build.mts",
+     "scripts/run-tests.mts",
+     "tests/e2e/electron-shell/apply-seed-config.cjs",
+     "tests/e2e/helpers/fake-ssh.ts",
+     "tests/e2e/smoke-inventory.json"
+    ]
+   },
+   "lockChanged": false,
+   "packageChanged": true
+  },
+  {
+   "start": "2026-11-28",
+   "end": "2026-11-29",
+   "base": "735d32a98443e9b9d7068ae82c16c30c4e96ad61",
+   "head": "43a4dfbb46a71d755c91d01558ed263c289f17b0",
+   "common": 1703,
+   "removed": 0,
+   "new": 6,
+   "changed": {
+    "spec": [],
+    "fixtures": [
+     "tests/demo/side-chats.demo.ts",
+     "tests/demo/site-tour-screenshots.demo.ts"
+    ],
+    "renderer": [
+     "src/main/index.ts",
+     "src/preload/index.ts",
+     "src/renderer/demo/demo-api.ts"
+    ],
+    "assets": [],
+    "dependencies": [],
+    "capture": [
+     "tests/e2e/electron-shell/bootstrap.cjs"
+    ]
+   },
+   "lockChanged": false,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-11-29",
+   "end": "2026-11-30",
+   "base": "43a4dfbb46a71d755c91d01558ed263c289f17b0",
+   "head": "e4cf683b8f4e727a6a8680fd1817f41d4c515fc0",
+   "common": 1709,
+   "removed": 0,
+   "new": 0,
+   "changed": {
+    "spec": [],
+    "fixtures": [
+     "tests/e2e/fixtures/fake-ssh/ssh"
+    ],
+    "renderer": [
+     "src/main/index.ts",
+     "src/preload/index.ts",
+     "src/preload/remote-interface.ts",
+     "src/renderer/demo/demo-api.ts"
+    ],
+    "assets": [],
+    "dependencies": [],
+    "capture": [
+     "tests/e2e/helpers/fake-ssh.ts"
+    ]
+   },
+   "lockChanged": false,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-11-30",
+   "end": "2026-12-01",
+   "base": "e4cf683b8f4e727a6a8680fd1817f41d4c515fc0",
+   "head": "5c380ec1857f0612dc88e8a51e91e93fa0cafc72",
+   "common": 1709,
+   "removed": 0,
+   "new": 9,
+   "changed": {
+    "spec": [
+     "packages/llm/src/provider-state.ts"
+    ],
+    "fixtures": [
+     "tests/demo/bridged-tools.demo.ts",
+     "tests/demo/concise-thread-states.demo.ts",
+     "tests/demo/container-run.demo.ts",
+     "tests/demo/helpers/fixed-clock.ts",
+     "tests/demo/screenshot-motion.demo.ts",
+     "tests/demo/sidebar-other-projects.demo.ts",
+     "tests/demo/sidebar-thread-sort.demo.ts"
+    ],
+    "renderer": [
+     "src/main/index.ts",
+     "src/preload/index.ts",
+     "src/preload/workspace-navigation.ts",
+     "src/renderer/demo/demo-api.ts",
+     "src/shared/demo-scenarios.ts",
+     "src/shared/store/container-run-card.test.ts",
+     "src/shared/store/container-run-card.ts"
+    ],
+    "assets": [],
+    "dependencies": [
+     "package.json",
+     "pnpm-lock.yaml"
+    ],
+    "capture": [
+     "scripts/run-e2e.mts",
+     "tests/e2e/electron-shell/apply-seed-config.cjs",
+     "tests/e2e/smoke-inventory.json"
+    ]
+   },
+   "lockChanged": true,
+   "packageChanged": true
+  },
+  {
+   "start": "2026-12-01",
+   "end": "2026-12-02",
+   "base": "5c380ec1857f0612dc88e8a51e91e93fa0cafc72",
+   "head": "66366edf525a4faf1ba5133c517e941f4b9e45ab",
+   "common": 1718,
+   "removed": 0,
+   "new": 12,
+   "changed": {
+    "spec": [
+     "packages/llm/src/wire-types.ts"
+    ],
+    "fixtures": [
+     "tests/demo/helpers/remote-chat-fixture.ts"
+    ],
+    "renderer": [
+     "src/main/index.ts",
+     "src/preload/index.ts",
+     "src/renderer/demo/demo-api.ts",
+     "src/renderer/main.ts",
+     "src/shared/store/container-run-card.test.ts",
+     "src/shared/store/container-run-card.ts",
+     "src/shared/store/transcript-reducer.test.ts"
+    ],
+    "assets": [],
+    "dependencies": [
+     "package.json",
+     "pnpm-lock.yaml"
+    ],
+    "capture": [
+     "scripts/build.mts"
+    ]
+   },
+   "lockChanged": true,
+   "packageChanged": true
+  },
+  {
+   "start": "2026-12-02",
+   "end": "2026-12-03",
+   "base": "66366edf525a4faf1ba5133c517e941f4b9e45ab",
+   "head": "f1382818d0c8da1f100496c7203b70612532246d",
+   "common": 1730,
+   "removed": 0,
+   "new": 0,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [],
+    "assets": [],
+    "dependencies": [
+     "pnpm-lock.yaml"
+    ],
+    "capture": []
+   },
+   "lockChanged": true,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-12-03",
+   "end": "2026-12-04",
+   "base": "f1382818d0c8da1f100496c7203b70612532246d",
+   "head": "9c1c331cb566b19475d202ed6f031e4942e4216f",
+   "common": 1729,
+   "removed": 1,
+   "new": 4,
+   "changed": {
+    "spec": [],
+    "fixtures": [
+     "tests/demo/approval-settings-pending.demo.ts",
+     "tests/demo/command-palette-groups.demo.ts",
+     "tests/demo/new-thread-project.demo.ts"
+    ],
+    "renderer": [
+     "src/main/index.ts",
+     "src/preload/index.ts",
+     "src/renderer/demo/demo-api.ts",
+     "src/renderer/main.ts"
+    ],
+    "assets": [],
+    "dependencies": [
+     "package.json",
+     "pnpm-lock.yaml"
+    ],
+    "capture": [
+     "tests/e2e/electron-shell/native-alerts-fixture.cjs"
+    ]
+   },
+   "lockChanged": true,
+   "packageChanged": true
+  },
+  {
+   "start": "2026-12-04",
+   "end": "2026-12-05",
+   "base": "9c1c331cb566b19475d202ed6f031e4942e4216f",
+   "head": "08766ec41cfea48490edb33f2620ec9dcfd1018e",
+   "common": 1733,
+   "removed": 0,
+   "new": 2,
+   "changed": {
+    "spec": [],
+    "fixtures": [
+     "tests/demo/settings-experimental-copy.demo.ts"
+    ],
+    "renderer": [
+     "src/main/index.ts",
+     "src/preload/index.ts",
+     "src/renderer/demo/demo-api.ts"
+    ],
+    "assets": [],
+    "dependencies": [],
+    "capture": []
+   },
+   "lockChanged": false,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-12-05",
+   "end": "2026-12-06",
+   "base": "08766ec41cfea48490edb33f2620ec9dcfd1018e",
+   "head": "f67701edb864a4dc87cac64cfe9971dba091999e",
+   "common": 1735,
+   "removed": 0,
+   "new": 9,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [
+     "src/main/index.ts",
+     "src/preload/index.ts",
+     "src/preload/protected-prompt.ts",
+     "src/renderer/demo/demo-api.ts",
+     "src/shared/store/transcript-reducer.test.ts"
+    ],
+    "assets": [],
+    "dependencies": [
+     "package.json",
+     "tsconfig.web.json"
+    ],
+    "capture": [
+     "tests/e2e/smoke-inventory.json"
+    ]
+   },
+   "lockChanged": false,
+   "packageChanged": true
+  },
+  {
+   "start": "2026-12-06",
+   "end": "2026-12-07",
+   "base": "f67701edb864a4dc87cac64cfe9971dba091999e",
+   "head": "1b72795fac128bdc232b6280cc196967eac75b50",
+   "common": 1744,
+   "removed": 0,
+   "new": 8,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [
+     "src/main/index.ts",
+     "src/preload/index.ts",
+     "src/renderer/demo/demo-api.ts"
+    ],
+    "assets": [],
+    "dependencies": [
+     "package.json"
+    ],
+    "capture": [
+     "scripts/build.mts",
+     "wdio.ci.conf.ts"
+    ]
+   },
+   "lockChanged": false,
+   "packageChanged": true
+  },
+  {
+   "start": "2026-12-07",
+   "end": "2026-12-08",
+   "base": "1b72795fac128bdc232b6280cc196967eac75b50",
+   "head": "dc8afc2df86d230f9f02229caa098ceb4eac79a7",
+   "common": 1752,
+   "removed": 0,
+   "new": 8,
+   "changed": {
+    "spec": [],
+    "fixtures": [
+     "tests/demo/settings-agent-verification.demo.ts"
+    ],
+    "renderer": [
+     "src/main/index.ts",
+     "src/preload/index.ts",
+     "src/preload/workspace-navigation.test.ts",
+     "src/preload/workspace-navigation.ts",
+     "src/renderer/demo/demo-api.ts",
+     "src/renderer/styles/global/layout.css"
+    ],
+    "assets": [],
+    "dependencies": [
+     "package.json"
+    ],
+    "capture": [
+     "scripts/build.mts",
+     "scripts/run-tests.mts",
+     "wdio.ci.conf.ts"
+    ]
+   },
+   "lockChanged": false,
+   "packageChanged": true
+  },
+  {
+   "start": "2026-12-08",
+   "end": "2026-12-09",
+   "base": "dc8afc2df86d230f9f02229caa098ceb4eac79a7",
+   "head": "96a3708a2651a42550d9eaed4648d01e2760be10",
+   "common": 1760,
+   "removed": 0,
+   "new": 1,
+   "changed": {
+    "spec": [],
+    "fixtures": [
+     "tests/demo/annotation-toolstrip.demo.ts"
+    ],
+    "renderer": [],
+    "assets": [],
+    "dependencies": [],
+    "capture": [
+     "scripts/build.mts"
+    ]
+   },
+   "lockChanged": false,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-12-09",
+   "end": "2026-12-10",
+   "base": "96a3708a2651a42550d9eaed4648d01e2760be10",
+   "head": "e6d4fd268285fa0ed51b3dae4dd1397b02628f9f",
+   "common": 1761,
+   "removed": 0,
+   "new": 2,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [],
+    "assets": [],
+    "dependencies": [],
+    "capture": [
+     "tests/e2e/smoke-inventory.json"
+    ]
+   },
+   "lockChanged": false,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-12-10",
+   "end": "2026-12-11",
+   "base": "e6d4fd268285fa0ed51b3dae4dd1397b02628f9f",
+   "head": "e6d4fd268285fa0ed51b3dae4dd1397b02628f9f",
+   "common": 1763,
+   "removed": 0,
+   "new": 0,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [],
+    "assets": [],
+    "dependencies": [],
+    "capture": []
+   },
+   "lockChanged": false,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-12-11",
+   "end": "2026-12-12",
+   "base": "e6d4fd268285fa0ed51b3dae4dd1397b02628f9f",
+   "head": "e6d4fd268285fa0ed51b3dae4dd1397b02628f9f",
+   "common": 1763,
+   "removed": 0,
+   "new": 0,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [],
+    "assets": [],
+    "dependencies": [],
+    "capture": []
+   },
+   "lockChanged": false,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-12-12",
+   "end": "2026-12-13",
+   "base": "e6d4fd268285fa0ed51b3dae4dd1397b02628f9f",
+   "head": "d351ab0cbbfc5777634a9aae2e57ad0d8f8bf7ce",
+   "common": 1763,
+   "removed": 0,
+   "new": 0,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [],
+    "assets": [],
+    "dependencies": [],
+    "capture": []
+   },
+   "lockChanged": false,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-12-13",
+   "end": "2026-12-14",
+   "base": "d351ab0cbbfc5777634a9aae2e57ad0d8f8bf7ce",
+   "head": "8dec0657b9731064c5e7b4bf641f06d2ef9a44b2",
+   "common": 1763,
+   "removed": 0,
+   "new": 0,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [],
+    "assets": [],
+    "dependencies": [],
+    "capture": []
+   },
+   "lockChanged": false,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-12-14",
+   "end": "2026-12-15",
+   "base": "8dec0657b9731064c5e7b4bf641f06d2ef9a44b2",
+   "head": "c64bc024d27499c5c49ce72e46682865efbf77e0",
+   "common": 1763,
+   "removed": 0,
+   "new": 0,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [],
+    "assets": [],
+    "dependencies": [],
+    "capture": []
+   },
+   "lockChanged": false,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-12-15",
+   "end": "2026-12-16",
+   "base": "c64bc024d27499c5c49ce72e46682865efbf77e0",
+   "head": "e63a32c623948ff84a8d5e46a9788755c778e768",
+   "common": 1763,
+   "removed": 0,
+   "new": 1,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [],
+    "assets": [],
+    "dependencies": [],
+    "capture": []
+   },
+   "lockChanged": false,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-12-16",
+   "end": "2026-12-17",
+   "base": "e63a32c623948ff84a8d5e46a9788755c778e768",
+   "head": "e63a32c623948ff84a8d5e46a9788755c778e768",
+   "common": 1764,
+   "removed": 0,
+   "new": 0,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [],
+    "assets": [],
+    "dependencies": [],
+    "capture": []
+   },
+   "lockChanged": false,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-12-17",
+   "end": "2026-12-18",
+   "base": "e63a32c623948ff84a8d5e46a9788755c778e768",
+   "head": "9b3ef25edf93e57e47492da726b7e898ef1a9dda",
+   "common": 1764,
+   "removed": 0,
+   "new": 5,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [],
+    "assets": [],
+    "dependencies": [],
+    "capture": []
+   },
+   "lockChanged": false,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-12-18",
+   "end": "2026-12-19",
+   "base": "9b3ef25edf93e57e47492da726b7e898ef1a9dda",
+   "head": "aa4053c1f7f6d0416b6079dfe03b239b2db161a0",
+   "common": 1769,
+   "removed": 0,
+   "new": 3,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [
+     "src/main/index.ts"
+    ],
+    "assets": [],
+    "dependencies": [
+     "package.json",
+     "pnpm-lock.yaml"
+    ],
+    "capture": [
+     "tests/e2e/smoke-inventory.json"
+    ]
+   },
+   "lockChanged": true,
+   "packageChanged": true
+  },
+  {
+   "start": "2026-12-19",
+   "end": "2026-12-20",
+   "base": "aa4053c1f7f6d0416b6079dfe03b239b2db161a0",
+   "head": "16ba64a095681178eeb409b63a9f8e7a4a9ec53a",
+   "common": 1772,
+   "removed": 0,
+   "new": 0,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [],
+    "assets": [],
+    "dependencies": [],
+    "capture": []
+   },
+   "lockChanged": false,
+   "packageChanged": false
+  },
+  {
+   "start": "2026-12-20",
+   "end": "2026-12-21",
+   "base": "16ba64a095681178eeb409b63a9f8e7a4a9ec53a",
+   "head": "c0b876c9a66b06e9b48c36d0e1eae3532c8d541f",
+   "common": 1772,
+   "removed": 0,
+   "new": 1,
+   "changed": {
+    "spec": [],
+    "fixtures": [],
+    "renderer": [],
+    "assets": [],
+    "dependencies": [
+     "package.json",
+     "pnpm-lock.yaml"
+    ],
+    "capture": []
+   },
+   "lockChanged": true,
+   "packageChanged": true
+  }
+ ]
+}
