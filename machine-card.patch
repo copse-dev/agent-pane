@@ -1,0 +1,251 @@
+diff --git a/src/renderer/views/setup/machine-capabilities.ts b/src/renderer/views/setup/machine-capabilities.ts
+index 44494ae7f..f16e76a76 100644
+--- a/src/renderer/views/setup/machine-capabilities.ts
++++ b/src/renderer/views/setup/machine-capabilities.ts
+@@ -83,7 +83,7 @@ export function describePairedMachine(machine: PairedMachine): MachineSummary {
+ 
+ interface MachineIdentity {
+   name: string
+-  address: string
++  address: string | null
+   kind: string
+   heading?: boolean
+   kindClass?: string
+@@ -119,7 +119,9 @@ export function machineSummaryElement(
+       ? el(
+           'div',
+           { class: 'machine-summary-meta' },
+-          el('span', { class: 'machine-summary-address' }, identity.address),
++          ...(identity.address
++            ? [el('span', { class: 'machine-summary-address' }, identity.address)]
++            : []),
+           el(
+             'span',
+             { class: `machine-summary-kind ${identity.kindClass ?? ''}`.trim() },
+diff --git a/src/renderer/views/setup/machines-section.test.ts b/src/renderer/views/setup/machines-section.test.ts
+index 705664f0b..b83943284 100644
+--- a/src/renderer/views/setup/machines-section.test.ts
++++ b/src/renderer/views/setup/machines-section.test.ts
+@@ -2,6 +2,7 @@ import '../../../../tests/setup-dom.ts'
+ import { describe, it, beforeEach } from 'node:test'
+ import assert from 'node:assert/strict'
+ import type { MachinesState } from '@shared/machines.ts'
++import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
+ import { createFakeApi } from '../../fake-api.test-support.ts'
+ import { createMachinesOverview } from './machines-overview.ts'
+ import { createMachinesSection } from './machines-section.ts'
+@@ -65,6 +66,80 @@ describe('createMachinesSection in the shared Machines list', () => {
+     assert.ok(row)
+     assert.equal(row.querySelector('h4')?.textContent, 'Model computer')
+   })
++  it('presents the network and saved SSH hosts together and keeps the chosen route', async () => {
++    const fake = createFakeApi()
++    const host = { id: 'dev-server', label: 'Dev Server', host: 'dev.example' }
++    const hosts = [host]
++    const section = createMachinesSection({
++      ...fake,
++      machines: { ...fake.machines, state: async (): Promise<MachinesState> => pairedState() },
++      sshWorkspace: {
++        ...fake.sshWorkspace,
++        listHosts: async (): Promise<SshWorkspaceHost[]> => hosts,
++      },
++    })
++    await section.refresh()
++    const select = section.root.querySelector<HTMLSelectElement>('[name="machinePairVia"]')
++    assert.ok(select)
++    assert.equal(select.value, '')
++    assert.deepEqual(
++      [...select.options].map((option) => option.value),
++      ['', host.id],
++    )
++    select.value = host.id
++    await section.refresh()
++    assert.equal(select.value, host.id)
++    const description = section.root.querySelector('.settings-fieldset-desc')?.textContent ?? ''
++    assert.match(description, /this network or through a saved SSH connection/)
++    assert.doesNotMatch(description, /same network/)
++    hosts.pop()
++    await section.refresh()
++    assert.equal(select.value, '')
++    assert.equal(select.options.length, 1)
++  })
++
++  it('shows the route and connected status once without dropping addresses or failure details', async () => {
++    const fake = createFakeApi()
++    const state = pairedState()
++    const [peer] = state.machines
++    assert.ok(peer)
++    const section = createMachinesSection({
++      ...fake,
++      machines: { ...fake.machines, state: async (): Promise<MachinesState> => state },
++    })
++    const detail = (): string | undefined =>
++      section.root.querySelector('.machine-connection-status')?.textContent
++    await section.refresh()
++    const address = (): string | undefined =>
++      section.root.querySelector('.machine-summary-address')?.textContent
++    assert.equal(address(), '127.0.0.1:4319')
++    assert.equal(detail(), undefined)
++    peer.viaSsh = { hostId: 'dev-server', label: 'Dev Server' }
++    peer.address = 'over SSH through Dev Server'
++    await section.refresh()
++    const text = section.root.querySelector('.machine-row')?.textContent ?? ''
++    assert.equal(text.match(/through Dev Server/gi)?.length, 1)
++    assert.equal(text.match(/connected/gi)?.length, 1)
++    assert.equal(detail(), undefined)
++    peer.detail = 'New models available'
++    await section.refresh()
++    assert.equal(detail(), peer.detail)
++    peer.status = 'reconnecting'
++    peer.detail = 'Checking connection…'
++    await section.refresh()
++    assert.equal(detail(), peer.detail)
++    peer.status = 'unavailable'
++    peer.detail = 'Host unavailable.'
++    await section.refresh()
++    assert.equal(detail(), peer.detail)
++    delete peer.viaSsh
++    peer.address = 'over SSH through a removed machine'
++    peer.detail = 'Pair it again to reach it.'
++    await section.refresh()
++    assert.equal(address(), 'over SSH through a removed machine')
++    assert.equal(detail(), 'Pair it again to reach it.')
++  })
++
+   it('does not join an SSH record to a paired model by display name', async () => {
+     const fake = createFakeApi()
+     const api = {
+diff --git a/src/renderer/views/setup/machines-section.ts b/src/renderer/views/setup/machines-section.ts
+index 5e340e05d..67987d332 100644
+--- a/src/renderer/views/setup/machines-section.ts
++++ b/src/renderer/views/setup/machines-section.ts
+@@ -39,7 +39,7 @@ export function createMachinesSection(
+   const viaHint = el(
+     'p',
+     { class: 'field-hint machine-pair-via-hint' },
+-    'Choose the SSH machine when the other computer shares on "This computer only": its models are then reached over your SSH connection, from any network, with no address to type.',
++    'For a model shared on “This computer only”, choose the computer’s saved SSH connection. This also works across networks.',
+   )
+   const enabled = el('input', { type: 'checkbox', name: 'machineSharingEnabled' })
+   const address = el('select', { name: 'machineSharingAddress' })
+@@ -121,7 +121,7 @@ export function createMachinesSection(
+     el(
+       'p',
+       { class: 'settings-fieldset-desc' },
+-      'Use System One models on another computer on the same network. Open Copse there, share a local model, and paste its invitation here. SSH is not required.',
++      'On the other computer, share a System One model in Copse. Paste the invitation here and connect over this network or through a saved SSH connection.',
+     ),
+     // A shared list stays where Settings put it, in "Your machines"; only a
+     // section listing machines on its own holds its list here.
+@@ -243,7 +243,9 @@ export function createMachinesSection(
+         { class: 'machine-row', 'data-machine-id': machine.id },
+         machineSummaryElement(summary, {
+           name: machine.name,
+-          address: machine.address,
++          // The SSH capability already names the route. Direct addresses and
++          // removed hosts have no route capability and still belong here.
++          address: machine.viaSsh ? null : machine.address,
+           kind: 'Paired',
+           heading: true,
+         }),
+diff --git a/tests/demo/machine-pairing-routes.demo.ts b/tests/demo/machine-pairing-routes.demo.ts
+new file mode 100644
+index 000000000..e50389bbb
+--- /dev/null
++++ b/tests/demo/machine-pairing-routes.demo.ts
+@@ -0,0 +1,60 @@
++import assert from 'node:assert/strict'
++import { $, browser, expect } from '@wdio/globals'
++import { saveElementScreenshot } from '../e2e/helpers/screenshot.ts'
++import type { MachinesState } from '../../src/shared/machines.ts'
++import type { SshWorkspaceHost } from '../../src/shared/types/ssh-workspace.ts'
++
++describe('machine pairing routes', () => {
++  it('shows both routes and a single connected SSH status', async () => {
++    await browser.url('/?scenario=settings-footer')
++    await $('.prompt-input').waitForExist()
++    // Use the same Settings renderer with a saved host and a synthetic peer.
++    // No invitation, credentials or network requests are needed.
++    await browser.execute(async () => {
++      const state = await window.api.machines.state()
++      const host = { id: 'dev-server', label: 'Dev Server', host: 'dev.example', user: 'ubuntu' }
++      window.api.sshWorkspace.listHosts = async (): Promise<SshWorkspaceHost[]> => [host]
++      window.api.machines.state = async (): Promise<MachinesState> => ({
++        ...state,
++        featureEnabled: true,
++        secureStorage: true,
++        machines: [
++          {
++            id: 'model-computer',
++            name: 'Model computer',
++            address: 'over SSH through Dev Server',
++            viaSsh: { hostId: host.id, label: host.label },
++            status: 'connected',
++            detail: 'Connected',
++            models: [
++              { id: 'fixture', label: 'Local model', model: 'model-fixture', timeoutMs: 5000 },
++            ],
++          },
++        ],
++      })
++    })
++    await $('[aria-label="Settings"]').click()
++    await $('#settings-dialog button[data-section="ssh"]').click()
++    const via = $('select[name="machinePairVia"]')
++    await via.waitForDisplayed()
++    const row = $('.machines-overview .machine-row')
++    await row.scrollIntoView({ block: 'center' })
++    await expect(row.$('.machine-summary-status')).toHaveText('Connected')
++    await saveElementScreenshot('.machines-overview .machine-row', 'machine-route-connected.png')
++    await via.scrollIntoView({ block: 'center' })
++    assert.deepEqual(await via.$$('option').map((option) => option.getText()), [
++      'This network (no SSH)',
++      'SSH: Dev Server (dev.example)',
++    ])
++    await expect(via).toHaveValue('')
++    await via.selectByAttribute('value', 'dev-server')
++    await expect(via).toHaveValue('dev-server')
++    await saveElementScreenshot('.machines-settings fieldset', 'machine-route-invitation.png')
++    const text = await row.getText()
++    assert.equal(text.match(/through Dev Server/gi)?.length, 1)
++    assert.equal(text.match(/connected/gi)?.length, 1)
++    await expect($('.machines-settings .settings-fieldset-desc')).toHaveText(
++      expect.stringContaining('this network or through a saved SSH connection'),
++    )
++  })
++})
+diff --git a/tests/e2e/settings-machines-over-ssh.e2e.ts b/tests/e2e/settings-machines-over-ssh.e2e.ts
+index eddc5a8d8..6815ea63e 100644
+--- a/tests/e2e/settings-machines-over-ssh.e2e.ts
++++ b/tests/e2e/settings-machines-over-ssh.e2e.ts
+@@ -149,9 +149,6 @@ describe('Settings → Machines pairs a machine over SSH', function () {
+     const row = $('.machines-overview .machine-row')
+     await row.waitForExist({ timeout: 20_000 })
+     await expect(row.$('h4')).toHaveText('Model computer')
+-    await expect(row.$('.machine-connection-status')).toHaveText(
+-      expect.stringContaining('over SSH through Dev Server'),
+-    )
+     const chips = await browser.execute(() =>
+       [...document.querySelectorAll('.machines-overview .machine-row .machine-use')].map((item) =>
+         item.textContent.trim(),
+@@ -167,6 +164,8 @@ describe('Settings → Machines pairs a machine over SSH', function () {
+       async () => (await row.$('.machine-summary-status').getText()) === 'Connected',
+       { timeout: 20_000, timeoutMsg: 'the status check did not reach the machine over SSH' },
+     )
++    await expect(row.$('.machine-connection-status')).not.toExist()
++    await expect(row.$('.machine-summary-address')).not.toExist()
+     await row.scrollIntoView({ block: 'center' })
+     await saveElementScreenshot('.machines-overview', 'settings-machines-over-ssh.png')
+ 
+@@ -184,9 +183,8 @@ describe('Settings → Machines pairs a machine over SSH', function () {
+       async () => (await row.$('.machine-summary-status').getText()) === 'Unavailable',
+       { timeout: 15_000, timeoutMsg: 'the machine still reads as reachable without its SSH host' },
+     )
+-    await expect(row.$('.machine-connection-status')).toHaveText(
+-      'over SSH through a removed machine · Pair it again to reach it.',
+-    )
++    await expect(row.$('.machine-summary-address')).toHaveText('over SSH through a removed machine')
++    await expect(row.$('.machine-connection-status')).toHaveText('Pair it again to reach it.')
+     const usesAfterRemove = await browser.execute(() =>
+       [...document.querySelectorAll('.machines-overview .machine-row .machine-use')].map((item) =>
+         item.textContent.trim(),
