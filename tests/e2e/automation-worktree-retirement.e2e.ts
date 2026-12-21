@@ -268,6 +268,7 @@ describe('finished automation worktree retirement survives stale renderer metada
       assert.equal(existsSync(path), false)
     }
     await parkPointer()
+    assert.equal(await $('#input-bar .branch-reattach-button').isDisplayed(), false)
     await saveAppScreenshot('automation-worktree-retirement-freed.png')
     await $(`.chat-row[data-thread-id="${CHAT}"]`).click()
     await expect($('.prompt-input')).toHaveText(DRAFT)

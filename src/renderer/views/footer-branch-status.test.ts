@@ -262,6 +262,57 @@ describe('footer branch status', () => {
       assert.match(document.querySelector('.toast-info')?.textContent ?? '', /continue this chat/)
     })
 
+    for (const timing of ['cached', 'late']) {
+      it(`ignores a ${timing} missing checkout result after the active worktree retires`, async (t) => {
+        const store = detachedStore()
+        const worktree = {
+          path: '/worktrees/project-1/thread-1',
+          branch: 'copse/thread-branch',
+          baseBranch: 'main',
+          baseCommit: 'a'.repeat(40),
+          createdAt: 1,
+          seededFromDirtyProject: false,
+        }
+        const active = { ...thread(worktree.branch, true), worktree }
+        store.setState({ threads: [active] })
+        function retire(): void {
+          store.setState({ threads: [{ ...active, worktree: { ...worktree, retiredAt: 2 } }] })
+        }
+        let restores = 0
+        const host = document.createElement('div')
+        const api = createApi({ currentBranch: null, pr: null })
+        const footer = mountFooterBranchStatus(host, store, {
+          ...api,
+          git: {
+            ...api.git,
+            worktreeAttachment: async () => {
+              // Cleanup can finish while the earlier disk inspection is in flight.
+              if (timing === 'late' && store.getState().threads[0] === active) retire()
+              return { state: 'missing', branch: worktree.branch, reason: null }
+            },
+            restoreWorktree: async () => {
+              restores++
+            },
+          },
+        })
+        t.after(footer.destroy)
+        await settle()
+        const button = qsRequired<HTMLButtonElement>(host, '.branch-reattach-button')
+        if (timing === 'cached') {
+          assert.equal(button.hidden, false)
+          assert.equal(button.textContent, 'Restore worktree')
+          retire()
+        }
+        assert.equal(button.hidden, true)
+        assert.equal(
+          qsRequired(host, '.footer-branch-status').classList.contains('is-detached'),
+          false,
+        )
+        button.click()
+        assert.equal(restores, 0)
+      })
+    }
+
     it('keeps unavailable recovery visible with a reason and disables restoration', async () => {
       const host = mountDetached({
         branchStatus: detachedStatus,
