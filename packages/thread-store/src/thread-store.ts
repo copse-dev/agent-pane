@@ -51,6 +51,7 @@ import {
   isStoredToolImageUrl,
   parseStoredToolImageUrl,
   storedToolImageUrl,
+  type StoredToolImageAddress,
 } from './stored-tool-image.ts'
 import { parseThreadMetaValue, parseThreadValue } from './thread-boundary.ts'
 import {
@@ -3549,15 +3550,28 @@ export function readHookRun(
 
 /**
  * Where a stored-image reference's blob lives, or null for anything but a
- * `.dataurl` file directly in that thread's own `blobs/`. A reference can come
- * back from a window, so it is checked like a ref read off disk.
+ * legacy flat image or a hash-qualified tool image inside that thread's own
+ * `blobs/`. A reference can come back from a window, so it is checked like
+ * a ref read off disk.
  */
 const STORED_IMAGE_ID = /^[\w-]{1,128}$/
 
-function storedImagePath(projectId: string, threadId: string, ref: string): string | null {
+function storedImagePath({
+  projectId,
+  threadId,
+  ref,
+  sha256,
+}: StoredToolImageAddress): string | null {
   if (!STORED_IMAGE_ID.test(projectId) || !STORED_IMAGE_ID.test(threadId)) return null
-  const [top, name, ...rest] = ref.split('/')
-  if (top !== 'blobs' || name === undefined || rest.length > 0 || !name.endsWith('.dataurl')) {
+  const [top, name, file, ...rest] = ref.split('/')
+  if (top !== 'blobs' || name === undefined || rest.length > 0) return null
+  if (file === undefined) {
+    if (!name.endsWith('.dataurl')) return null
+  } else if (
+    !/^[\w~-]+\.tool-\d+$/.test(name) ||
+    !file.startsWith(sha256) ||
+    !/^\.img-\d+\.dataurl$/.test(file.slice(sha256.length))
+  ) {
     return null
   }
   try {
@@ -3583,7 +3597,7 @@ function storedImageBody(body: string | null, sha256: string): string | null {
 export async function readStoredToolImage(reference: string): Promise<string | null> {
   const address = parseStoredToolImageUrl(reference)
   if (address === null) return null
-  const path = storedImagePath(address.projectId, address.threadId, address.ref)
+  const path = storedImagePath(address)
   return path === null ? null : storedImageBody(await readOrNull(path), address.sha256)
 }
 
@@ -3611,8 +3625,7 @@ function withStoredImagesRead(message: Message): Message {
   const image = (reference: string): string | null => {
     if (!read.has(reference)) {
       const address = parseStoredToolImageUrl(reference)
-      const path =
-        address === null ? null : storedImagePath(address.projectId, address.threadId, address.ref)
+      const path = address === null ? null : storedImagePath(address)
       read.set(
         reference,
         address === null || path === null ? null : storedImageBody(safeRead(path), address.sha256),

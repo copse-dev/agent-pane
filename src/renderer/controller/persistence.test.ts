@@ -901,7 +901,7 @@ test('points a copied thread at its own stored images once main has created it',
   const own = storedToolImageUrl({
     projectId: 'p1',
     threadId: 'fork',
-    ref: 'blobs/m1.tool-0-img-0.dataurl',
+    ref: `blobs/m1.tool-0/${image.sha256}.img-0.dataurl`,
     sha256: image.sha256,
   })
   const copied: Message = {
