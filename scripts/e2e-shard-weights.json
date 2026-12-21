@@ -62,6 +62,7 @@
     "tests/e2e/automation-dialog.e2e.ts": 10.3,
     "tests/e2e/automation-event-states.e2e.ts": 9.5,
     "tests/e2e/automation-grant-scope.e2e.ts": 3.2,
+    "tests/e2e/automation-headless-tools.e2e.ts": 13.2,
     "tests/e2e/automation-held-runs.e2e.ts": 5.4,
     "tests/e2e/automation-interrupted-run.e2e.ts": 9.7,
     "tests/e2e/automation-model-allowance.e2e.ts": 13.9,
