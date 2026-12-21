@@ -308,6 +308,12 @@ const ALLOWED: readonly Allowance[] = [
     count: 2,
     reason: REASON.identifier,
   },
+  {
+    file: 'src/renderer/views/setup/persistent-clock-panel.ts',
+    term: 'capability',
+    count: 2,
+    reason: REASON.identifier,
+  },
   { file: 'src/shared/humanize-identifier.ts', term: 'ACP', count: 1, reason: REASON.casing },
 
   // MCP / plugin transport: the name users type into an MCP config.
@@ -422,6 +428,18 @@ const key = (file: string, term: string): string => `${file}\u0000${term}`
 const hits = userCopyHits()
 
 describe('user-facing copy jargon', () => {
+  it('limits the clock panel allowance to the two provider CSS classes', () => {
+    const panel = hits.filter(
+      (hit) =>
+        hit.file === 'src/renderer/views/setup/persistent-clock-panel.ts' &&
+        hit.term === 'capability',
+    )
+    assert.deepEqual(panel.map((hit) => hit.text).sort(), [
+      'provider-capability',
+      'provider-capability-title',
+    ])
+  })
+
   it('has no banned term in a string outside the allowlist', () => {
     const allowed = new Set(ALLOWED.map((entry) => key(entry.file, entry.term)))
     const stray = hits.filter((hit) => !allowed.has(key(hit.file, hit.term)))
