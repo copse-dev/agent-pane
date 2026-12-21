@@ -42,5 +42,18 @@ describe('the command palette groups', () => {
       readFileSync(join(E2E_SCREENSHOT_DIR, 'command-palette-groups.png')),
     )
     assert.deepEqual({ width: image.width, height: image.height }, { width: 640, height: 480 })
+    const input = $('.command-palette-input')
+    for (const [query, label] of [
+      ['PRs', 'Review: Pull requests'],
+      ['files', 'Panel (Explorer)'],
+      ['Side chat', 'Side chat'],
+      ['Context', 'Context'],
+    ] as const) {
+      await input.setValue(query)
+      await expect($('.command-palette-item-panel .command-palette-name')).toHaveText(label)
+    }
+    await saveElementScreenshot('#command-palette-dialog', 'command-palette-context.png')
+    await $('.command-palette-item-panel').click()
+    await expect($('.thread-context')).toBeDisplayed()
   })
 })

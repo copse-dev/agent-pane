@@ -288,7 +288,11 @@ export function mountProcessManagerDialog(api: ApiClient, store: AppStore): () =
       : []
   }
 
-  function actionsCellFor(label: string, entries: () => ContextMenuEntry[]): HTMLElement {
+  function actionsCellFor(
+    label: string,
+    focusKey: string,
+    entries: () => ContextMenuEntry[],
+  ): HTMLElement {
     const cell = el('td', { class: 'process-manager-actions' })
     if (entries().length === 0) return cell
     const button = el(
@@ -297,6 +301,7 @@ export function mountProcessManagerDialog(api: ApiClient, store: AppStore): () =
         type: 'button',
         class: 'ui-btn ui-btn-ghost process-manager-actions-button',
         'aria-label': `Actions for ${label}`,
+        'data-focus-key': focusKey,
       },
       moreHorizontalIcon('ui-icon ui-icon-sm'),
     )
@@ -339,12 +344,15 @@ export function mountProcessManagerDialog(api: ApiClient, store: AppStore): () =
     } else {
       footerHint.textContent = 'CPU is approximate; memory is physical RAM in MiB.'
     }
-    const focusedGroup =
-      document.activeElement instanceof HTMLElement &&
-      body.contains(document.activeElement) &&
-      document.activeElement.classList.contains('process-manager-group-toggle')
-        ? document.activeElement.dataset['groupKey']
+    // Metrics replace the table every second. Restore the same control even
+    // when sorting moves it. PIDs can be reused after a process exits.
+    const focused = document.activeElement
+    const focusKey =
+      focused instanceof HTMLElement && body.contains(focused)
+        ? focused.dataset['focusKey']
         : undefined
+    const focusedGroup = focused?.closest('tr')?.dataset['groupKey']
+    let fallback: HTMLElement = closeButton
     cpuHeading.setAttribute(
       'aria-sort',
       column === 'cpu' ? (ascending ? 'ascending' : 'descending') : 'none',
@@ -372,6 +380,7 @@ export function mountProcessManagerDialog(api: ApiClient, store: AppStore): () =
           type: 'button',
           class: 'process-manager-group-toggle',
           'data-group-key': groupKey,
+          'data-focus-key': 'toggle-' + groupKey,
           'aria-expanded': String(expanded),
         },
         chevronRightIcon('ui-icon ui-icon-sm process-manager-group-chevron'),
@@ -397,7 +406,7 @@ export function mountProcessManagerDialog(api: ApiClient, store: AppStore): () =
         el('td', { class: 'process-manager-number' }, formatCpu(group.cpuPercent)),
         el('td', { class: 'process-manager-number' }, formatMemory(group.memoryMiB)),
         el('td'),
-        actionsCellFor(label, groupEntries),
+        actionsCellFor(label, 'group-' + groupKey, groupEntries),
       )
       if (groupEntries().length > 0) {
         header.addEventListener('contextmenu', (event) => {
@@ -406,7 +415,7 @@ export function mountProcessManagerDialog(api: ApiClient, store: AppStore): () =
         })
       }
       body.append(header)
-      if (groupKey === focusedGroup) toggle.focus({ preventScroll: true })
+      if (groupKey === focusedGroup) fallback = toggle
       for (const row of group.rows) {
         const entries = menuEntries(row)
         const tableRow = el(
@@ -414,6 +423,7 @@ export function mountProcessManagerDialog(api: ApiClient, store: AppStore): () =
           {
             class: 'process-manager-process',
             'data-pid': String(row.pid),
+            'data-group-key': groupKey,
             'data-kind': row.type,
             'data-thread-id': row.threadId ?? '',
             'data-active-thread': String(
@@ -426,7 +436,11 @@ export function mountProcessManagerDialog(api: ApiClient, store: AppStore): () =
           el('td', { class: 'process-manager-number' }, formatCpu(row.cpuPercent)),
           el('td', { class: 'process-manager-number' }, formatMemory(row.memoryMiB)),
           el('td', { class: 'process-manager-number process-manager-pid' }, String(row.pid)),
-          actionsCellFor(`${row.label} (${String(row.pid)})`, () => menuEntries(row)),
+          actionsCellFor(
+            `${row.label} (${String(row.pid)})`,
+            JSON.stringify([groupKey, row.pid, row.startedAt, row.managed?.kind, row.managed?.id]),
+            () => menuEntries(row),
+          ),
         )
         tableRow.hidden = !expanded
         if (entries.length > 0) {
@@ -437,6 +451,14 @@ export function mountProcessManagerDialog(api: ApiClient, store: AppStore): () =
         }
         body.append(tableRow)
       }
+    }
+    if (focusKey) {
+      const target = [...body.querySelectorAll<HTMLButtonElement>('button[data-focus-key]')].find(
+        (button) => button.dataset['focusKey'] === focusKey && !button.closest('tr[hidden]'),
+      )
+      const next = target ?? fallback
+      next.focus({ preventScroll: true })
+      if (next !== closeButton) next.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     }
     updated.textContent = `Updated ${new Date(snapshot.sampledAt).toLocaleTimeString()}`
     dialog.dataset['sampledAt'] = String(snapshot.sampledAt)

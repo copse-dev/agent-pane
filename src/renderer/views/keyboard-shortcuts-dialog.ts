@@ -66,7 +66,7 @@ const SECTIONS: ShortcutSection[] = [
       { label: 'Find in conversation', keys: ['Mod', 'F'] },
       { label: 'Next thread', keys: ['Ctrl', 'Tab'] },
       { label: 'Previous thread', keys: ['Ctrl', 'Shift', 'Tab'] },
-      { label: 'Close thread', keys: ['Mod', 'W'] },
+      ...(isMacPlatform() ? [{ label: 'Close window', keys: ['Mod', 'W'] }] : []),
     ],
   },
   {

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
+import { copseDataRoot } from '../../src/main/services/storage/copse-paths.ts'
+import { join } from 'node:path'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { $, browser, expect } from '@wdio/globals'
 import { resetUserData, seedE2eViewport, writeSeedConfig } from './helpers/seed-config.ts'
 import { E2E_SCREENSHOT_DIR, saveElementScreenshot } from './helpers/screenshot.ts'
@@ -88,15 +90,13 @@ async function assertDangerConfirmPaint(theme: string): Promise<void> {
   await $('#confirm-dialog .confirm-dialog-message').moveTo()
 }
 
-async function openDeleteThreadConfirm(): Promise<void> {
-  // Dispatch in-page (same pattern as file-search-palette): Electron may
-  // swallow a real Ctrl/Cmd+W before the renderer shortcut handler runs.
-  await browser.execute(() => {
-    document.dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'w', metaKey: true, ctrlKey: true, bubbles: true }),
-    )
-  })
-  await $('#confirm-dialog').waitForDisplayed({ timeout: 10_000 })
+// Use an actual danger confirmation and cancel it in both themes.
+async function openStorageConfirm(): Promise<void> {
+  await $('[aria-label="Settings"]').click()
+  await $('#settings-dialog button[data-section="storage"]').click()
+  await $('#storage-runs-clean').waitForClickable()
+  await $('#storage-runs-clean').click()
+  await $('#confirm-dialog').waitForDisplayed()
 }
 
 async function switchTheme(theme: 'light' | 'dark'): Promise<void> {
@@ -127,6 +127,12 @@ describe('UI kit confirm dialog', () => {
     this.timeout(90_000)
     mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
     resetUserData()
+    const run = join(copseDataRoot(), 'runtimes/run-abc-abcdef')
+    mkdirSync(run, { recursive: true })
+    writeFileSync(
+      join(run, 'record.json'),
+      JSON.stringify({ finishedAt: Date.now(), teardown: 'removed', cleanupError: null }),
+    )
     const now = Date.now()
     writeSeedConfig({
       projects: [{ id: PROJECT_ID, path: process.cwd(), name: 'workspace' }],
@@ -190,10 +196,10 @@ describe('UI kit confirm dialog', () => {
       },
     )
 
-    await openDeleteThreadConfirm()
+    await openStorageConfirm()
     const dialog = await $('#confirm-dialog').getElement()
     await expect(await dialog.$('.confirm-dialog-message').getElement()).toHaveText(
-      'Delete this thread?',
+      'Remove saved container runs?',
     )
     await expect(await dialog.$('copse-ui-actions.ui-actions').getElement()).toExist()
     await expect(
@@ -201,7 +207,7 @@ describe('UI kit confirm dialog', () => {
     ).toHaveText('Cancel')
     await expect(
       await dialog.$('button.ui-btn.ui-btn-danger.confirm-dialog-confirm').getElement(),
-    ).toHaveText('Delete')
+    ).toHaveText('Clean up')
 
     const capBoxStyle = await browser.execute(() => {
       const button = document.querySelector<HTMLElement>('.confirm-dialog-cancel')
@@ -224,13 +230,17 @@ describe('UI kit confirm dialog', () => {
 
     await dialog.$('.confirm-dialog-cancel').click()
     await dialog.waitForDisplayed({ reverse: true, timeout: 10_000 })
+    await browser.keys('Escape')
+    await $('#settings-dialog').waitForDisplayed({ reverse: true })
   })
 
   it('keeps the danger fill and a readable label in the light theme', async function () {
     this.timeout(90_000)
     await switchTheme('light')
-    await openDeleteThreadConfirm()
-    await expect($('#confirm-dialog .confirm-dialog-message')).toHaveText('Delete this thread?')
+    await openStorageConfirm()
+    await expect($('#confirm-dialog .confirm-dialog-message')).toHaveText(
+      'Remove saved container runs?',
+    )
     await assertDangerConfirmPaint('light')
     await saveElementScreenshot('#confirm-dialog', 'ui-kit-confirm-dialog-light.png')
 

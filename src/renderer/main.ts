@@ -109,8 +109,6 @@ import {
   markNavigationRestored,
   suspendNavigationWrites,
 } from './controller/persistence.ts'
-import { deleteThreadAfterNativeReview } from './controller/delete-thread.ts'
-import { ipcErrorMessage } from './ipc-error-message.ts'
 import { begin as perfBegin, mark as perfMark } from './perf.ts'
 import { startPerfAutopilot } from './perf-autopilot.ts'
 import { attachThreadHydration } from './controller/thread-hydration.ts'
@@ -755,11 +753,7 @@ function registerKeyboardShortcuts(): void {
     // Native dialogs own Escape, Enter, and their other keyboard interactions.
     // Keep Cmd/Ctrl+W swallowed so the menu cannot close the window while a
     // dialog is open, but leave the rest of the event to the dialog itself.
-    if (meta && e.key === 'w') {
-      e.preventDefault()
-      if (!isAnyDialogOpen()) void confirmDeleteThread()
-      return
-    }
+    if (meta && e.key === 'w' && isAnyDialogOpen()) e.preventDefault()
     if (isAnyDialogOpen()) return
     if (meta && e.key === 't') {
       e.preventDefault()
@@ -851,27 +845,6 @@ function registerKeyboardShortcuts(): void {
       else switchToNextThread()
     }
   })
-}
-
-async function confirmDeleteThread(): Promise<void> {
-  const { activeThreadId, activeProjectId, threads } = store.getState()
-  if (!activeThreadId || !activeProjectId || threads.length <= 1) return
-  if (
-    !(await showConfirmDialog({
-      message: 'Delete this thread?',
-      confirmLabel: 'Delete',
-      danger: true,
-    }))
-  ) {
-    return
-  }
-  try {
-    await deleteThreadAfterNativeReview(store, api, activeProjectId, activeThreadId)
-  } catch (error) {
-    if (!ipcErrorMessage(error, 'Deletion failed').toLowerCase().includes('cancelled')) {
-      showErrorToast('Could not delete conversation', error)
-    }
-  }
 }
 
 function switchToPrevThread(): void {
