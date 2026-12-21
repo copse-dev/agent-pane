@@ -1,14 +1,11 @@
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { $, browser, expect } from '@wdio/globals'
-import { CHATGPT_CALLBACK_PAGE } from '../../src/main/services/providers/chatgpt-plan-oauth.ts'
 import { E2E_SCREENSHOT_DIR } from '../e2e/helpers/screenshot.ts'
 
 describe('ChatGPT browser callback', () => {
   it('identifies Copse and explains the handoff when the browser keeps the tab open', async () => {
-    // Keep the fallback visible for capture; the real callback attempts window.close().
-    const page = CHATGPT_CALLBACK_PAGE.replace(/<script>[\s\S]*?<\/script>/, '')
-    await browser.url(`data:text/html;charset=utf-8,${encodeURIComponent(page)}`)
+    await browser.url('/fixtures/chatgpt-callback')
 
     assert.equal(await browser.getTitle(), 'ChatGPT authorization received · Copse')
     await expect($('.brand')).toHaveText('Copse')
