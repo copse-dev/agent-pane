@@ -1,3 +1,4 @@
+import { persistentClock } from '../services/providers/persistent-clock.ts'
 import { syncMachineService } from '../services/machines/machine-service.ts'
 import { REMOTE_SYSTEM_ONE_MODELS_SETTING } from '@shared/machines.ts'
 import {
@@ -292,6 +293,13 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
       await revokeProjectReadFolder(root, path)
     },
   )
+  ipcMain.handle('settings:persistent-clock', (event, action: unknown, id: unknown) => {
+    assertMainFrameSender(event, win)
+    return persistentClock(
+      z.enum(['read', 'start', 'poll', 'stop']).parse(action),
+      z.string().max(512).nullable().parse(id),
+    )
+  })
   ipcMain.handle('settings:get-key', (event, provider: unknown) => {
     assertMainFrameSender(event, win)
     const p = parseIpcArgs(keyProviderSchema, [provider])

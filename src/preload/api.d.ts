@@ -1194,6 +1194,10 @@ export interface ApiClient {
     setMobileConnectedWhileClosed: (on: boolean) => Promise<'saved' | 'declined'>
     /** Remove one folder a project approved for sandboxed reads. */
     revokeSandboxReadFolder: (projectRoot: string, folder: string) => Promise<void>
+    persistentClock?: (
+      action: import('@copse/llm/persistent-reasoning.ts').PersistentAction,
+      id: string | null,
+    ) => Promise<import('@copse/llm/persistent-reasoning.ts').PersistentReceipt | null>
     getKey: (provider: string) => Promise<boolean>
     /**
      * At-rest encryption state for a stored key: `true` = OS-encrypted, `false` =
