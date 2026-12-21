@@ -166,17 +166,29 @@ describe('responsive agent browser viewport', () => {
     await waitForAgentIdle(20_000)
     await update.assertComplete()
 
-    // Tool details are lazy. Open only the most recent render.
-    const rollups = await $$('.tool-card-rollup').getElements()
-    const rollup = rollups.at(-1)
-    assert.ok(rollup)
-    if (!(await rollup.getProperty('open'))) await rollup.$('summary').click()
-    const render = rollup.$('.tool-card[data-tool-id][data-status="done"]')
-    if (!(await render.getProperty('open'))) await render.$('summary').click()
+    // Opening the rollup moves the nested summary as the transcript scrolls.
+    // Activate both summaries in place. The inner click builds the lazy preview.
+    const renderId = await browser.execute(() => {
+      const rollup = [...document.querySelectorAll<HTMLDetailsElement>('.tool-card-rollup')].at(-1)
+      const render = rollup?.querySelector<HTMLDetailsElement>(
+        ':scope > .tool-rollup-body > .tool-card[data-tool-id][data-status="done"]',
+      )
+      if (rollup?.dataset['toolCount'] !== '1' || !render) {
+        throw new Error('Expected the standalone guide render')
+      }
+      for (const disclosure of [rollup, render]) {
+        const summary = disclosure.querySelector<HTMLElement>(':scope > summary')
+        if (!summary) throw new Error('Missing guide render summary')
+        if (!disclosure.open) summary.click()
+        if (!disclosure.open) throw new Error('Guide render did not open')
+      }
+      return render.dataset['toolId']
+    })
+    assert.ok(renderId)
 
     // Reusing the title updates the existing mirror. Sample the new wide
     // layout's green background, so a stale first draft cannot pass.
-    const selector = '.canvas-preview-card:has(img[alt="Preview of Weekend Guide"])'
+    const selector = `.tool-card-rollup[open] .tool-card[open][data-tool-id=${JSON.stringify(renderId)}] > .canvas-preview-card:has(img[alt="Preview of Weekend Guide"])`
     const card = $(selector)
     await card.waitForDisplayed({ timeout: 15_000 })
     await expect(card.$('.canvas-preview-title')).toHaveText(title)
@@ -195,6 +207,10 @@ describe('responsive agent browser viewport', () => {
     await card.scrollIntoView({ block: 'center' })
     await saveElementScreenshot(selector, 'browser-responsive-canvas.png', {
       captureFromViewport: true,
+      beforeCapture: async () => {
+        await expect($(selector)).toBeDisplayed()
+        await expect($(selector).$('button')).toHaveText('Open')
+      },
     })
 
     const check = await prepareMockTurn('Check the phone layout again.', [
