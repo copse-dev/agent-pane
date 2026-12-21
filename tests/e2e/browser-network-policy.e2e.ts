@@ -36,6 +36,28 @@ async function navigate(url: string, title: string): Promise<void> {
   )
 }
 
+// WebDriver app screenshots omit native webviews on macOS. The guest compositor
+// can still return the previous frame after the DOM reports its new width.
+async function captureActiveGuest(): Promise<string> {
+  return browser.waitUntil(
+    () =>
+      browser.execute(async () => {
+        const guest = document.querySelector<Electron.WebviewTag>(
+          '.browser-tab-panel.is-active webview',
+        )
+        if (!guest) throw new Error('missing guest')
+        const width = 720
+        guest.style.width = `${String(width)}px`
+        guest.style.height = '480px'
+        const image = await guest.capturePage()
+        return image.getSize().width === Math.round(width * window.devicePixelRatio)
+          ? image.toDataURL()
+          : ''
+      }),
+    { timeout: 10_000, interval: 100, timeoutMsg: 'expected a 720 CSS pixel browser capture' },
+  )
+}
+
 describe('browser network policy', () => {
   let local: Server
   let external: Server
@@ -193,18 +215,7 @@ describe('browser network policy', () => {
     expect(result.background).toBe('rgb(255, 248, 237)')
     expect(localRequests).toContain('/own.svg')
     expect(externalRequests).toContain('/user-style.css')
-    // Native webview surfaces are blank in WebDriver's app screenshot on macOS.
-    // Capture the guest compositor so the restored user stylesheet is reviewable.
-    const screenshot = await browser.execute(async () => {
-      const guest = document.querySelector<Electron.WebviewTag>('webview')
-      if (!guest) throw new Error('missing guest')
-      guest.style.width = '720px'
-      guest.style.height = '480px'
-      await guest.executeJavaScript(
-        'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))',
-      )
-      return (await guest.capturePage()).toDataURL()
-    })
+    const screenshot = await captureActiveGuest()
     mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
     writeFileSync(
       join(E2E_SCREENSHOT_DIR, 'browser-preview-network-policy.png'),
@@ -276,18 +287,7 @@ describe('browser network policy', () => {
     expect(externalRequests).toContain('/new-tab')
     expect(externalRequests).toContain('/new-tab.css')
 
-    const screenshot = await browser.execute(async () => {
-      const guest = document.querySelector<Electron.WebviewTag>(
-        '.browser-tab-panel.is-active webview',
-      )
-      if (!guest) throw new Error('missing guest')
-      guest.style.width = '720px'
-      guest.style.height = '480px'
-      await guest.executeJavaScript(
-        'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))',
-      )
-      return (await guest.capturePage()).toDataURL()
-    })
+    const screenshot = await captureActiveGuest()
     mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
     writeFileSync(
       join(E2E_SCREENSHOT_DIR, 'browser-user-new-tab.png'),
