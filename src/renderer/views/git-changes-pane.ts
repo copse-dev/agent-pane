@@ -172,6 +172,7 @@ export function mountGitChangesPane(
   store: AppStore,
   api: ApiClient,
   monaco: GitDiffMonaco | null,
+  browseReview?: HTMLButtonElement,
 ): () => void {
   const listHeader = el('div', { class: 'pane-header git-changes-header' })
   const headerTitle = el('span', { class: 'pane-header-title' }, 'Changes')
@@ -425,6 +426,7 @@ export function mountGitChangesPane(
   let status: GitStatusResult | null = null
   let committed: GitCommittedChanges | null = null
   let gitAvailable = false
+  let gitReadFailed = false
   // False until the first refresh for the current owner has settled (and reset
   // whenever a workspace/thread switch invalidates what we know). The empty
   // states below — "Not a git repository", "No changes" — are answers about the
@@ -539,6 +541,7 @@ export function mountGitChangesPane(
     hasSettledGitRead = loaded
     committedPending = false
     gitAvailable = loaded
+    gitReadFailed = false
     status = known?.status ?? null
     committed = known?.committed ?? null
     sessionBackup = known?.sessionBackup ?? null
@@ -798,6 +801,19 @@ export function mountGitChangesPane(
     listBody.append(section)
   }
 
+  function unavailableMessage(): string {
+    return gitReadFailed ? 'Couldn’t read Git changes' : 'Not a git repository'
+  }
+
+  function hasFiles(): boolean {
+    return (
+      store.getState().stagedDiffs.length > 0 ||
+      (status?.staged.length ?? 0) > 0 ||
+      (status?.unstaged.length ?? 0) > 0 ||
+      (committed?.changes.length ?? 0) > 0
+    )
+  }
+
   function renderList(): void {
     const queue = store.getState().stagedDiffs
     syncBulkActions(queue.length)
@@ -808,6 +824,7 @@ export function mountGitChangesPane(
       displayedOwnerKey,
       loaded,
       gitAvailable,
+      gitReadFailed,
       committedPending,
       status,
       committed,
@@ -829,14 +846,12 @@ export function mountGitChangesPane(
 
     if (!gitAvailable) {
       if (queue.length === 0) {
-        listBody.append(el('div', { class: 'git-changes-empty' }, 'Not a git repository'))
+        listBody.append(el('div', { class: 'git-changes-empty' }, unavailableMessage()))
       }
       return
     }
 
-    const hasGitChanges = status != null && (status.staged.length > 0 || status.unstaged.length > 0)
-    const hasCommitted = (committed?.changes.length ?? 0) > 0
-    if (!hasGitChanges && !hasCommitted && queue.length === 0) {
+    if (!hasFiles()) {
       if (committedPending) listBody.append(paneLoadingRow('Checking committed changes…'))
       else listBody.append(el('div', { class: 'git-changes-empty' }, 'No changes'))
       return
@@ -1303,8 +1318,18 @@ export function mountGitChangesPane(
     emptyState.hidden = false
     if (!loaded) setInlineStatus(emptyState, 'pending', 'Loading changes…')
     else if (committedPending) setInlineStatus(emptyState, 'pending', 'Checking committed changes…')
-    else if (emptyState.textContent !== 'Select a changed file') {
-      emptyState.textContent = 'Select a changed file'
+    else if (!gitAvailable && !hasFiles()) emptyState.textContent = unavailableMessage()
+    else if (hasFiles()) emptyState.textContent = 'Select a changed file'
+    else if (!browseReview) emptyState.textContent = 'No local changes'
+    else if (!emptyState.contains(browseReview)) {
+      emptyState.replaceChildren(
+        el(
+          'div',
+          { class: 'review-empty-local' },
+          el('span', {}, 'No local changes'),
+          browseReview,
+        ),
+      )
     }
     diffWrap.hidden = true
     imageWrap.hidden = true
@@ -1459,6 +1484,7 @@ export function mountGitChangesPane(
     )
       return
     gitAvailable = available
+    gitReadFailed = availabilityFailed
     if (!gitAvailable) {
       if (displayedOwnerKey) snapshotsByOwner.delete(displayedOwnerKey)
       if (!availabilityFailed) gitFailureLogged = false
@@ -1517,6 +1543,7 @@ export function mountGitChangesPane(
       committed = null
       sessionBackup = null
       gitAvailable = false
+      gitReadFailed = true
       loaded = true
       committedPending = false
       hasSettledGitRead = false

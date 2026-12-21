@@ -111,7 +111,7 @@ function prsModeActive(store: AppStore): boolean {
   return filesPaneOpen && rightPanelMode === 'prs'
 }
 
-function collectLinkedPrs(store: AppStore): PrRef[] {
+export function collectLinkedPrs(store: AppStore): PrRef[] {
   const thread = getActiveThread(store)
   if (!thread) return []
   return threadPrRelationships(thread, thread.messages).map(({ pr }) => ({

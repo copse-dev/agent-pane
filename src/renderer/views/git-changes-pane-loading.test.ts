@@ -102,10 +102,7 @@ describe('git changes pane loading state', () => {
         assert.equal(listRoot.querySelector('.pane-loading'), null)
         assert.equal(listRoot.querySelector(selector), original)
         if (clean)
-          assert.equal(
-            viewerRoot.querySelector('.panel-empty')?.textContent,
-            'Select a changed file',
-          )
+          assert.equal(viewerRoot.querySelector('.panel-empty')?.textContent, 'No local changes')
         finishCommitted?.(null)
         await settle()
         assert.equal(listRoot.querySelector(selector), original)
@@ -293,7 +290,7 @@ describe('git changes pane loading state', () => {
 
     assert.equal(listRoot.querySelector('.pane-loading'), null)
     assert.equal(listText(listRoot), 'No changes')
-    assert.equal(viewerRoot.querySelector('.panel-empty')?.textContent, 'Select a changed file')
+    assert.equal(viewerRoot.querySelector('.panel-empty')?.textContent, 'No local changes')
   })
 
   it('settles to "Not a git repository" once the probe says so', async () => {
