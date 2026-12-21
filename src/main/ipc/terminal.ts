@@ -5,7 +5,6 @@ import { runWithRendererPromptTarget } from '../services/renderer-prompt-target.
 import { ensureTerminalPermitted } from '../services/security/permission-gate.ts'
 import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
 import { unsandboxedTerminalConfirmation } from '../services/high-risk-confirmations.ts'
-import { resolveThreadTerminalExecutionContext } from '../services/thread-execution-context.ts'
 import {
   confirmProtectedAction,
   supportsProtectedActionConfirmation,
