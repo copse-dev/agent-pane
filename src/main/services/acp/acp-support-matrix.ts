@@ -46,6 +46,7 @@ const ROWS: Row[] = [
   { label: 'Prompt: image', cell: (s) => boolCell(s.promptImage) },
   { label: 'Prompt: audio', cell: (s) => boolCell(s.promptAudio) },
   { label: 'Prompt: embedded context', cell: (s) => boolCell(s.promptEmbeddedContext) },
+  { label: 'MCP over stdio', cell: (s) => boolCell(s.mcpStdio) },
   { label: 'MCP over http', cell: (s) => boolCell(s.mcpHttp) },
   { label: 'MCP over sse', cell: (s) => boolCell(s.mcpSse) },
   { label: 'MCP over acp', cell: (s) => boolCell(s.mcpAcp), unstable: true },
