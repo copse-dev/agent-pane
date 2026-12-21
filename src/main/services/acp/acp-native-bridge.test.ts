@@ -93,7 +93,10 @@ import {
   prepareWorktreeTool,
 } from '../../tools/worktree-preparation-tool.ts'
 import { browserShowTool } from '../../tools/browser-tools.ts'
-import { setSetting } from '../storage/settings.ts'
+import { getSetting, setSetting } from '../storage/settings.ts'
+import { savedMachineTool } from '../../tools/saved-machine-tool.ts'
+import { SAVED_MACHINE_LOOKUP } from '../saved-machine-availability.ts'
+import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
 import {
   clearMcpToolPermissionTargets,
   registerMcpToolPermissionTarget,
@@ -2235,6 +2238,53 @@ describe('startAcpNativeBridge', () => {
     const listed = await rpc(bridge, LIST_TOOLS)
     const tools = recordArrayOrEmpty(rpcResult(listed)['tools'])
     assert.ok(tools.some((tool) => tool['name'] === 'propose_thread'))
+  })
+
+  it('finds one saved host through an authenticated local ACP turn without exposing its target', async () => {
+    const original = storageGet('projects')
+    const originalHosts = getSetting<SshWorkspaceHost[]>('sshWorkspaceHosts', [])
+    storageSet('projects', [{ id: 'project-1', name: 'Local project', path: '/project/checkout' }])
+    await setSetting('sshWorkspaceHosts', [
+      {
+        id: 'validation-host',
+        label: 'Build Mac',
+        host: 'synthetic.internal',
+        user: 'private-user',
+      },
+      { id: 'other-host', label: 'Other saved machine', host: 'other.internal' },
+    ])
+    try {
+      setPermissionGateForTests(() => Promise.resolve(true))
+      const registry = testRegistry([])
+      registry.register(savedMachineTool)
+      bridge = await startAcpNativeBridge(registry, new AbortController().signal, {
+        threadId: 'bridge-test',
+        projectId: 'project-1',
+      })
+      assert.ok(bridge)
+      bridge.setExecutionContext(worktreeContext('bridge-test', '/worktrees/bridge-test'))
+      for (const init of initialized()) await rpc(bridge, init)
+      const listed = await rpc(bridge, LIST_TOOLS)
+      assert.ok(
+        recordArrayOrEmpty(rpcResult(listed)['tools']).some(
+          (tool) => tool['name'] === SAVED_MACHINE_LOOKUP,
+        ),
+      )
+      const result = await rpc(bridge, {
+        jsonrpc: '2.0',
+        id: 9,
+        method: 'tools/call',
+        params: { name: SAVED_MACHINE_LOOKUP, arguments: { name: 'Build Mac' } },
+      })
+      assert.notEqual(rpcResult(result)['isError'], true)
+      const resultText = contentText(result) ?? ''
+      assert.match(resultText, /"saved_host_id":"validation-host"/)
+      assert.match(resultText, /"connection":"not_connected"/)
+      assert.doesNotMatch(resultText, /synthetic\.internal|private-user|other-host/)
+    } finally {
+      storageSet('projects', original)
+      await setSetting('sshWorkspaceHosts', originalHosts)
+    }
   })
 
   it('offers compatible registered tools through the ACP bridge', async () => {

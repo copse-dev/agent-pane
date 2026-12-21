@@ -10,6 +10,7 @@ import type { McpToolAnnotations } from '@shared/types/mcp.ts'
  * blocked automatically without having to be enumerated.
  */
 export const READONLY_AGENT_TOOLS = new Set<string>([
+  'lookup_saved_machine',
   'read_file',
   'list_threads',
   'read_thread',

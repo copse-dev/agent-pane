@@ -1,3 +1,4 @@
+import { isSavedMachineLookupOffered, SAVED_MACHINE_LOOKUP } from '../saved-machine-availability.ts'
 import {
   createSkillActivationTurn,
   runWithSkillActivationTurn,
@@ -171,6 +172,7 @@ export const BRIDGE_TOOL_NAMES: readonly string[] = [
   // Model-proposed threads. The ACP agent can offer the work, but the
   // renderer card remains the approval boundary that actually starts it.
   'propose_thread',
+  SAVED_MACHINE_LOOKUP,
   'list_threads',
   'read_thread',
   'send_thread_prompt',
@@ -233,7 +235,11 @@ export function activeBridgeToolNames(
       ...getDefaultPluginRegistry().activeAcpToolNames(),
       ...mcpTools,
     ]),
-  ].filter((name) => isAppleDevelopmentToolOffered(name, projectId))
+  ].filter(
+    (name) =>
+      isAppleDevelopmentToolOffered(name, projectId) &&
+      isSavedMachineLookupOffered(name, projectId),
+  )
 }
 
 // Permission requests arrive on the ACP client channel without a reference to

@@ -65,6 +65,13 @@ describe('SshConnectionManager', () => {
       assert.ok(state)
       assert.equal(state.status, 'connected')
       assert.equal(state.target, 'alice@dev.example.com')
+      assert.deepEqual(manager.getSavedHostState(TEST_HOST.id), state)
+      await setSetting('sshWorkspaceHosts', [{ ...TEST_HOST, port: 2222 }])
+      assert.equal(
+        manager.getSavedHostState(TEST_HOST.id),
+        undefined,
+        'a revised saved entry cannot inherit the old connection observation',
+      )
 
       await manager.disconnect('dev-box')
       assert.equal(manager.listStates().length, 0)
