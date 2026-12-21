@@ -508,6 +508,14 @@ describe('createSshWorkspaceSection in the shared Machines list', () => {
     // The fake API answers at once, so one macrotask yield lets the re-render finish.
     await new Promise((resolve) => setTimeout(resolve, 0))
     assert.equal(status(), 'Connected')
+    assert.equal(shared.querySelector('.ssh-host-auth'), null, 'connected hosts need no auth hint')
+
+    setStates([
+      { hostId: 'dev', status: 'disconnected', label: 'Dev Server', target: 'dev.example' },
+    ])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(status(), 'Connection lost')
+    assert.match(shared.querySelector('.ssh-host-auth')?.textContent ?? '', /requested/)
   })
 
   it('draws each row once when renders overlap', async () => {

@@ -66,9 +66,8 @@ describe('SSH settings section', function () {
     const hostRow = await sshSection.$('.ssh-host-row').getElement()
     await expect(hostRow).toBeDisplayed()
     assert.match(await hostRow.getText(), /Dev Server/)
-    await expect(hostRow.$('.ssh-host-auth')).toHaveText(
-      'Authentication will be requested when you connect',
-    )
+    // Idle profile rows leave auth instructions to the form or a failed connection.
+    await expect(hostRow.$('.ssh-host-auth')).not.toBeExisting()
     await expect(sshSection.$('#settings-ssh-workspace-host .settings-fieldset-desc')).toHaveText(
       expect.stringContaining('encrypted with the OS keychain'),
     )
