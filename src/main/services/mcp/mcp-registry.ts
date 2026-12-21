@@ -1,3 +1,4 @@
+import { mcpToolVisibleTo } from '@copse/plugin-sdk/mcp-apps-schema.ts'
 import { areAnimatedExplainersEnabled } from '@copse/agent/canvas-settings.ts'
 import { readPluginSettingValue } from '../plugins/plugin-settings-read.ts'
 import { errorMessage } from '@shared/errors.ts'
@@ -626,6 +627,9 @@ function registerListedTools(
       meta.annotations = annotations
     }
     toolMeta.set(fullName, meta)
+    // Keep permission discovery intact. Both the native loop and the ACP bridge
+    // derive their allowed tool names from this executable registry.
+    if (!mcpToolVisibleTo(tool._meta, 'model')) continue
     registry.register({
       name: fullName,
       description: `[MCP:${server.serverName}] ${tool.description ?? ''}`.trim(),
