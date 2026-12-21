@@ -2217,9 +2217,11 @@ async function checkBrowserNavigatePermission(
 ): Promise<boolean> {
   const url = browserUrlFromArgs(args)
   if (!url) throw new Error('browser_navigate requires a url argument')
+  const browserScope = currentBrowserScope()
+  const hasChatScope = Boolean(getThreadExecutionContext()) && browserScope.length > 0
   const decision = decideBrowserNavigation({
     url,
-    allowedOrigins: browserAllowedOrigins(currentBrowserScope()),
+    allowedOrigins: browserAllowedOrigins(browserScope),
     allowUserApproval:
       getSetting<boolean>(BROWSER_ALLOW_USER_APPROVAL_SETTING, true) &&
       getSetting<boolean>(WEB_ALLOW_USER_APPROVAL_SETTING, true),
@@ -2228,7 +2230,7 @@ async function checkBrowserNavigatePermission(
     throw new Error(`Browser navigation denied: ${decision.reasons.join('; ')}`)
   }
   if (explicitPolicy === 'allow') {
-    grantBrowserOrigin(currentBrowserScope(), decision.origin)
+    grantBrowserOrigin(browserScope, decision.origin)
     return true
   }
   if (decision.action === 'allow') {
@@ -2245,12 +2247,15 @@ async function checkBrowserNavigatePermission(
       scope: 'external',
       allowRemember: explicitPolicy !== 'ask',
       rememberLabel: `Always allow ${decision.origin}`,
+      ...(hasChatScope && explicitPolicy !== 'ask' ? { rememberSubject: decision.origin } : {}),
     },
     signal,
   )
+  // Keep the admitted session with the reviewed URL; a stale scope does not grant access.
+  if (approved && (signal?.aborted || currentBrowserScope() !== browserScope)) return false
   if (approved) {
     if (remember && explicitPolicy !== 'ask') await rememberWebOrigin(decision.origin)
-    else grantBrowserOrigin(currentBrowserScope(), decision.origin)
+    else grantBrowserOrigin(browserScope, decision.origin)
   }
   return approved
 }
