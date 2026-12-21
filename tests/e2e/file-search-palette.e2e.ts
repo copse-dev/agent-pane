@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { $, $$, browser, expect } from '@wdio/globals'
+import { $, browser, expect } from '@wdio/globals'
 import { saveAppScreenshot } from './helpers/screenshot.ts'
 import { resetUserData, seedEmptyProject } from './helpers/seed-config.ts'
 import { removeE2eTree } from './helpers/remove-tree.ts'
@@ -43,18 +43,11 @@ describe('file search palette (Cmd/Ctrl+P quick open)', () => {
     })
     await dialog.waitForDisplayed({ timeout: 10_000 })
 
-    // The workspace index builds asynchronously after boot; keep typing the
-    // query (each input re-runs the debounced index lookup) until the unique
-    // fixture file surfaces.
+    // Typing again clears stale rows immediately. Wait for this query's own
+    // result instead of checking the previous list during each debounce.
     const input = await $('.file-search-input').getElement()
-    await browser.waitUntil(
-      async () => {
-        await input.setValue('zebra-widget')
-        const rows = await $$('.file-search-item').getElements()
-        return rows.length > 0
-      },
-      { timeout: 20_000, interval: 1000, timeoutMsg: 'no file-search results for "zebra-widget"' },
-    )
+    await input.setValue('zebra-widget')
+    await $('.file-search-item[title="src/zebra-widget.ts"]').waitForDisplayed({ timeout: 20_000 })
 
     const firstName = await $('.file-search-item .file-search-name').getElement()
     await expect(firstName).toHaveText(expect.stringContaining('zebra-widget.ts'))
