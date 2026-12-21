@@ -14,6 +14,8 @@ interface RowSummary {
   label: string
   status: string
   capabilities: string[]
+  trust: string
+  auth: string
   actions: string[]
 }
 
@@ -26,6 +28,8 @@ function overviewRows(): Promise<RowSummary[]> {
       capabilities: [...row.querySelectorAll('.machine-use')].map((item) =>
         item.textContent.trim(),
       ),
+      trust: row.querySelector('.machine-summary-trust')?.textContent.trim() ?? '',
+      auth: row.querySelector('.ssh-host-auth')?.textContent.trim() ?? '',
       actions: [...row.querySelectorAll('.ssh-host-row-actions button')].map((button) =>
         button.textContent.trim(),
       ),
@@ -88,12 +92,16 @@ describe('Settings → Machines lists each machine once', () => {
         label: 'Dev Server',
         status: 'Connected',
         capabilities: ['Files and shell', 'Agents', 'Desktop'],
+        trust: '',
+        auth: '',
         actions: ['Edit', 'Remove'],
       },
       {
         label: 'Build box',
         status: 'Not connected',
-        capabilities: ['Files and shell', 'Agents', 'Desktop', 'Trusted for ssh in Guarded YOLO'],
+        capabilities: ['Files and shell', 'Agents', 'Desktop'],
+        trust: 'Trusted for ssh in Guarded YOLO',
+        auth: '',
         actions: ['Edit', 'Remove'],
       },
     ])
@@ -109,8 +117,38 @@ describe('Settings → Machines lists each machine once', () => {
       'settings-machines-list.png',
     )
 
-    // "Add SSH machine" leads to the one host form, empty and focused.
-    await overview.$('.machines-overview-add').click()
+    // The same layout should wrap rather than clip in a narrow Settings pane.
+    // Restrict the overview, not the window, so the sizing check is independent
+    // of the host's actual display size and its minimum Electron window size.
+    const selector = '.settings-section[data-section="ssh"] .machines-overview'
+    try {
+      const narrowLayout = await browser.execute((overviewSelector) => {
+        const panel = document.querySelector<HTMLElement>(overviewSelector)
+        if (!panel) throw new Error('Machines overview not found')
+        panel.style.inlineSize = '320px'
+        const rows = [...panel.querySelectorAll<HTMLElement>('.ssh-host-row')]
+        return {
+          width: panel.getBoundingClientRect().width,
+          rows: rows.map((row) => ({ scroll: row.scrollWidth, client: row.clientWidth })),
+        }
+      }, selector)
+      assert.ok(narrowLayout.width <= 350, 'the overview is genuinely narrow')
+      assert.equal(narrowLayout.rows.length, 2)
+      assert.ok(narrowLayout.rows.every(({ scroll, client }) => scroll <= client + 1))
+    } finally {
+      await browser.execute((overviewSelector) => {
+        document.querySelector<HTMLElement>(overviewSelector)?.style.removeProperty('inline-size')
+      }, selector)
+    }
+
+    // "Add SSH machine" precedes the rows in the keyboard order. Enter invokes
+    // the same form action and moves focus to the empty Label field.
+    await browser.execute((overviewSelector) => {
+      document
+        .querySelector<HTMLButtonElement>(`${overviewSelector} .machines-overview-add`)
+        ?.focus()
+    }, selector)
+    await browser.keys('Enter')
     await browser.waitUntil(
       async () =>
         browser.execute(() => document.activeElement?.getAttribute('name') === 'sshHostLabel'),

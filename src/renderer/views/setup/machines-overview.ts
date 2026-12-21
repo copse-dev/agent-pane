@@ -31,14 +31,13 @@ export function createMachinesOverview(options: { onAddSshMachine: () => void })
     { class: 'machines-overview' },
     el('legend', {}, 'Your machines'),
     el(
-      'p',
-      { class: 'settings-fieldset-desc' },
-      'Saved SSH machines and paired Copse machines, their connection status, and what you can use them for. ',
-      'Machines reached over SSH use your own SSH setup; paired Copse machines share their models.',
+      'div',
+      { class: 'machines-overview-header' },
+      el('p', { class: 'settings-fieldset-desc' }, 'Saved SSH hosts and paired devices.'),
+      add,
     ),
     sshRows,
     pairedRows,
-    el('div', { class: 'provider-actions' }, add),
   )
   return { root, sshRows, pairedRows }
 }

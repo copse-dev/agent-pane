@@ -203,8 +203,10 @@ export function createMachinesSection(
         'aria-label': `Model on ${machine.name}`,
         disabled: machine.status !== 'connected',
       })
-      for (const model of machine.models)
-        choose.append(el('option', { value: model.id }, `${model.label} · ${model.model}`))
+      for (const model of machine.models) {
+        const label = model.label === model.model ? model.label : `${model.label} (${model.model})`
+        choose.append(el('option', { value: model.id }, label))
+      }
       choose.value = selectedModels.get(machine.id) ?? machine.models[0]?.id ?? ''
       choose.addEventListener('change', () => selectedModels.set(machine.id, choose.value))
       const use = el(
@@ -219,19 +221,25 @@ export function createMachinesSection(
       )
       const remove = el(
         'button',
-        { type: 'button', class: 'ui-btn ui-btn-secondary machine-remove' },
+        {
+          type: 'button',
+          class: `ui-btn ${options.list ? 'ui-btn-ghost' : 'ui-btn-secondary'} machine-remove`,
+        },
         'Disconnect',
       )
+      const summary = describePairedMachine(machine)
       const row = el(
         'div',
         { class: 'machine-row', 'data-machine-id': machine.id },
-        el('h4', {}, machine.name),
-        machineSummaryElement(describePairedMachine(machine)),
-        el(
-          'p',
-          { class: 'field-hint machine-connection-status' },
-          `${machine.address} · ${machine.detail}`,
-        ),
+        machineSummaryElement(summary, {
+          name: machine.name,
+          address: machine.address,
+          kind: 'Paired',
+          heading: true,
+        }),
+        ...(machine.detail && machine.detail !== summary.status
+          ? [el('p', { class: 'field-hint machine-connection-status' }, machine.detail)]
+          : []),
         el('label', { hidden: !next.featureEnabled }, 'Shared model', choose),
         el('div', { class: 'provider-actions' }, use, remove),
       )
