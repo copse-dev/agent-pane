@@ -12,6 +12,11 @@ export function isIsolatedDesktopGuest(): boolean {
   return process.platform === 'linux' && process.env['COPSE_DESKTOP_INFERENCE'] === '1'
 }
 
+/** All provider roles in a desktop share this link's single host inference slot. */
+export function buildDesktopGuestProvider(link: EgressLink): LLMProvider {
+  return serialDesktopProvider(buildHostInferenceProvider(link))
+}
+
 let provider: LLMProvider | undefined
 export function desktopGuestProvider(): LLMProvider {
   if (!isIsolatedDesktopGuest())
@@ -20,7 +25,7 @@ export function desktopGuestProvider(): LLMProvider {
     const socket = createConnection(DESKTOP_INFERENCE_SOCKET)
     const link = new EgressLink(socket, socket)
     // The link handles errors and revocation; no fallback or automatic reconnection.
-    provider = serialDesktopProvider(buildHostInferenceProvider(link))
+    provider = buildDesktopGuestProvider(link)
   }
   return provider
 }

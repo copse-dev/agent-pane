@@ -5,7 +5,7 @@ import { basename, join } from 'node:path'
 import { buildSync } from 'esbuild'
 import { z } from 'zod'
 import { safeJsonParse, decodeWithSchema } from '@copse/std/safe-json.ts'
-import { copseDataRoot } from '@copse/store-kit/copse-paths.ts'
+import { copseDataRoot, copseUserDataDir } from '@copse/store-kit/copse-paths.ts'
 import { readAppleDesktopPin } from '../../scripts/lib/apple-desktop-pin.mts'
 import { $, browser, expect } from '@wdio/globals'
 import { setComposerValue, submitComposer } from './helpers/composer.ts'
@@ -26,6 +26,7 @@ import {
   writeSettings,
 } from './helpers/seed-config.ts'
 import { E2E_SCREENSHOT_DIR, saveAppScreenshot } from './helpers/screenshot.ts'
+import { turnHostPids } from './helpers/turn-host-processes.ts'
 
 // Apple container is a native Apple-silicon feature; Linux has no host fallback.
 const supported = process.platform === 'darwin' && process.arch === 'arm64'
@@ -397,5 +398,43 @@ async function prepareTrustedDesktopPin(): Promise<void> {
       timeout: 130_000,
       timeoutMsg: 'Archiving left the isolated desktop VM behind',
     })
+  })
+
+  it('refuses an isolated desktop in the background turn host before asking for consent', async () => {
+    resetUserData()
+    removeAllProjectStoresOnRelaunch()
+    seedEmptyProject(seedStableWorkspace(), 'e2e-hosted-desktop', {
+      subagentsEnabled: false,
+      model: 'claude-sonnet-4-6',
+      turnsRunInHost: true,
+    })
+    await browser.reloadSession()
+    await $('.prompt-input').waitForExist({ timeout: 30_000 })
+    const reply = 'I could not start an isolated desktop in this background turn.'
+    const scenario = await prepareMockTurn('Start an isolated desktop in this background turn.', [
+      {
+        toolCalls: [
+          { name: 'isolated_copse', args: { action: 'start', model: 'isolated-approval:demo' } },
+        ],
+      },
+      {
+        expectToolResults: [
+          { name: 'isolated_copse', includes: 'cannot start in a background turn' },
+        ],
+        text: reply,
+      },
+    ])
+    await submitComposer()
+    await scenario.waitForComplete()
+    await scenario.assertComplete()
+    await expectAssistantReply(reply)
+    await waitForAgentIdle()
+    expect(turnHostPids(copseUserDataDir()).length).toBeGreaterThan(0)
+    await expect($('#approval-dialog')).not.toBeDisplayed()
+    await expect($('.messages-list')).toHaveText(
+      expect.stringContaining('in Settings → Agent and restart Copse'),
+    )
+    expect(isolatedDesktopVms()).toEqual([])
+    await saveAppScreenshot('isolated-desktop-background-turn.png')
   })
 })

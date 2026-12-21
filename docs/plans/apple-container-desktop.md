@@ -157,6 +157,12 @@ background waits, Codex's turn ends, idle deadlines). Binding to the ACP session
 also be wrong: the idle reaper can evict a warm session after a one-minute grace and resume it
 later, so a guest would still vanish while its controller waits.
 
+Only a turn in the desktop app's main process can start a guest. Archive and deletion
+consult that process's session map. A background turn host or a detached worker has a
+separate map, so it refuses startup before looking up the provider or asking for consent.
+To use an isolated desktop, turn off **Run each turn in a background process** in Settings
+→ Agent and restart Copse.
+
 The grant now ends only on:
 
 - the `stop` action;
@@ -219,8 +225,9 @@ reaches the tool. `isolated-desktop-tool.test.ts` checks that a bridged start mu
 consent and reported as `isolatedDesktop`, deletes the VM with consent, and keeps the chat with
 the cause in the message when deletion fails. `projects-pane-rename-archive.test.ts` checks the
 VM-only dialog wording. `desktop-recovery.test.ts` checks the deletion retry and `notFound`
-rules. `isolated-desktop-approval.e2e.ts` asserts the new consent
-line in its non-VM consent case and saves `isolated-desktop-approval.png`.
+rules. `isolated-desktop-approval.e2e.ts` checks both the consent line and refusal in the
+resident turn host, saving `isolated-desktop-approval.png` and
+`isolated-desktop-background-turn.png`.
 
 ## Build and run
 

@@ -4,6 +4,8 @@ import type { DesktopTransport } from './desktop-session.ts'
 import {
   admitIsolatedDesktop,
   controlIsolatedDesktop,
+  hasIsolatedDesktop,
+  startIsolatedDesktop,
   stopAllIsolatedDesktops,
   stopIsolatedDesktopsForThread,
 } from './desktop-service.ts'
@@ -45,6 +47,15 @@ const owner = { projectId: 'project', threadId: 'thread' }
 describe('isolated desktop grant lifetime', () => {
   afterEach(async () => {
     await stopAllIsolatedDesktops()
+  })
+
+  it('refuses a Node turn host before resolving a model or creating a process-local grant', async () => {
+    // Like this test, workers and the resident turn host run outside Electron main.
+    await assert.rejects(
+      startIsolatedDesktop(owner, 'unconfigured:guest', new AbortController().signal),
+      /cannot start in a background turn/,
+    )
+    assert.equal(hasIsolatedDesktop(owner), false)
   })
 
   it('outlives the starting call and its turn until the thread is stopped', async () => {

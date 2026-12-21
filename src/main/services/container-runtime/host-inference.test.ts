@@ -1,7 +1,7 @@
 import { describe, it, afterEach, type TestContext } from 'node:test'
 import { z } from 'zod'
 import assert from 'node:assert/strict'
-import { PassThrough } from 'node:stream'
+import { Duplex, PassThrough } from 'node:stream'
 import { EventEmitter, once } from 'node:events'
 import type {
   LLMMessage,
@@ -14,6 +14,7 @@ import { EgressBroker } from './egress-broker.ts'
 import { EgressLink } from './egress-link.ts'
 import { parseEgressRule } from './egress-rules.ts'
 import { buildHostInferenceProvider } from './guest-host-provider.ts'
+import { buildDesktopGuestProvider } from '../isolated-desktop/guest-provider.ts'
 import { HOST_INFERENCE_TARGET, INFERENCE_MESSAGE_LIMIT } from './host-inference-wire.ts'
 import { ChatGptPlanService } from '../providers/chatgpt-plan-service.ts'
 import { createChatGptPlanProvider } from '../providers/chatgpt-plan-provider.ts'
@@ -129,6 +130,63 @@ async function raw(link: EgressLink, body: string): Promise<string> {
   return result
 }
 describe('run-scoped host inference', () => {
+  it('admits the next request as soon as the terminal frame reaches the guest', async (t) => {
+    const { host } = fixture(t, {
+      async *stream() {
+        yield { type: 'done' }
+      },
+    })
+    const request = (receive: (line: string) => void): Duplex =>
+      new Duplex({
+        read(): void {
+          this.push(JSON.stringify({ messages: [], tools: [] }))
+          this.push(null)
+        },
+        write(chunk: Buffer, _encoding, written): void {
+          // The guest sees the frame before the transport confirms its write.
+          receive(chunk.toString())
+          written()
+        },
+      })
+    const frames: string[] = []
+    let next: Promise<void> | undefined
+    const end = JSON.stringify({ end: true }) + '\n'
+    await host.serve(
+      request((frame) => {
+        if (frame === end) next = host.serve(request((line) => frames.push(line)))
+      }),
+    )
+    assert.ok(next)
+    await next
+    assert.deepEqual(frames, [JSON.stringify({ chunk: { type: 'done' } }) + '\n', end])
+  })
+
+  it('queues concurrent desktop guest requests before they reach the shared link', async (t) => {
+    const started = Promise.withResolvers<undefined>()
+    const finish = Promise.withResolvers<undefined>()
+    t.after(() => {
+      finish.resolve(undefined)
+    })
+    const f = fixture(t, {
+      async *stream() {
+        started.resolve(undefined)
+        await finish.promise
+        yield { type: 'done' }
+      },
+    })
+    const desktop = buildDesktopGuestProvider(f.link)
+    const chat = collect(desktop)
+    await started.promise
+    const both = Promise.allSettled([chat, collect(desktop)])
+    // Let any second OPEN reach the host while the chat still holds its slot.
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(f.served.length, 1)
+    finish.resolve(undefined)
+    const done = { status: 'fulfilled', value: [{ type: 'done' }] }
+    assert.deepEqual(await both, [done, done])
+    assert.equal(f.served.length, 2)
+  })
+
   it('finishes the host stream before a consumer stops at done and starts its next turn', async (t) => {
     let settled = 0
     let cancelled = 0

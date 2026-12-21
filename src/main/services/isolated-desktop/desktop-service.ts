@@ -29,6 +29,13 @@ export async function startIsolatedDesktop(
 ): Promise<string> {
   await rejectExternalAutomationBudget(owner.projectId, owner.threadId)
   signal.throwIfAborted()
+  // Archive and deletion inspect this process's sessions in Electron main.
+  // A turn host or worker runs as Node and cannot hand a grant back to main.
+  if (process.type !== 'browser')
+    throw new Error(
+      'An isolated Copse desktop cannot start in a background turn. ' +
+        'Turn off “Run each turn in a background process” in Settings → Agent and restart Copse.',
+    )
   if (
     isIsolatedDesktopGuest() ||
     process.platform !== 'darwin' ||
