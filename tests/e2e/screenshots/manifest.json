@@ -910,8 +910,8 @@
       "bytes": 83329
     },
     "automation-model-allowance-exhausted.png": {
-      "sha256": "f798e1a67a73aa5b0284a6acfe4d15673ea1130bdb5f4bd43d956ffc803a483d",
-      "bytes": 31615
+      "sha256": "18db4d819f58d98da8798e5461b857a7d8dfbc1ab3e968ec80dbea04eb44225e",
+      "bytes": 31620
     },
     "automation-model-allowance.png": {
       "sha256": "ec965dc1a6e59c461874ff453533d780b4407d487c808303df60a613cf0c56ee",
@@ -1890,8 +1890,8 @@
       "bytes": 316735
     },
     "copse-machine-limits.png": {
-      "sha256": "9e41afb81557a5760ac5ef8d742e7b80b22d806715802931a1ed86d03f84100c",
-      "bytes": 144188
+      "sha256": "ed32e63db03fc90a8dbbd533588e486a50e4f28ed4ae80709fd2c1e50d67d20d",
+      "bytes": 144275
     },
     "create-pr-completed.png": {
       "sha256": "9d35849d227fd9e7aecfc51a075041b6eaf399f33937059a3babd49e64bbef94",
@@ -6114,12 +6114,12 @@
       "bytes": 277503
     },
     "streamed-reply-mid-stream.png": {
-      "sha256": "7963b7ff3fe19a2bb15e05c96c879e5434d427245e51ae5c299ab23c6526f844",
-      "bytes": 179438
+      "sha256": "5ea4dfe25c5fee111dbcddc12e435a562bbefbe045252255f7ed5daa95bb6e10",
+      "bytes": 162994
     },
     "streamed-reply-settled.png": {
-      "sha256": "3492eb424a986b743066ef8c4cfe88bc7195ff5918434b85fb3fccb87d6f70a8",
-      "bytes": 163005
+      "sha256": "d94ec4ec9eedb36fb795f3c19a3d66502cd9fd44bc7d349f737c0d5c0736389a",
+      "bytes": 202459
     },
     "subagent-badge-cloud.png": {
       "sha256": "51e26ac99fc2d10080a7000f262a3721ca6a6200880e75c3bbc92ff00e10ff46",
