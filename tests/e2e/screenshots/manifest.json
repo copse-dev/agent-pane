@@ -4574,32 +4574,44 @@
       "bytes": 276278
     },
     "session-backup-after-followup.png": {
-      "sha256": "12c2d432f327fb91cb932d468183db9d9b8d5728e0b3c97bf998745dbf0bf1d0",
-      "bytes": 328260
+      "sha256": "92bb65c8a82f2f9d5b059b756c1e3aa0d91672d269027aada2c2428c1d04551e",
+      "bytes": 328466
     },
     "session-backup-after-restart.png": {
-      "sha256": "61425f823977d274b5b1ba6f8f51a761dec4dcbc5856205bfabdfbc859a97356",
-      "bytes": 328402
+      "sha256": "99aeb36a155e559c55f9b5b11ff2b20777af3eeed872f8b80cc089e38512930d",
+      "bytes": 329360
     },
     "session-backup-clean-baseline-after-restart.png": {
-      "sha256": "57ab2a3c4f278100c166f724e93aef6ef3a80f4ea720e7d9fb070a4f7bc13c65",
-      "bytes": 334305
+      "sha256": "1ba8844bb92e1917de8f035614c40ca048ec8c9c5545960ae46a8ef557841b3b",
+      "bytes": 339277
+    },
+    "session-backup-committed-before-next-edit.png": {
+      "sha256": "9d2163270d2e48928b75de68f26ad85bc0f2764594359251c6454fff34099561",
+      "bytes": 258440
+    },
+    "session-backup-confirm-restore.png": {
+      "sha256": "3c6175a4252301bbed1dfecb912cdfc374a9e2ee482e20755c16ac80cd25533e",
+      "bytes": 296764
+    },
+    "session-backup-expired-after-restart.png": {
+      "sha256": "09d37e9f5a75b5ff12225f13a3a083a274a89f0ce687a68bb46985a031398aca",
+      "bytes": 288597
     },
     "session-backup-latest-edit-restored.png": {
-      "sha256": "3e98807cdca88eafdac0894ba50e50111aa95874ed4ec47673f20275947225bf",
-      "bytes": 350699
+      "sha256": "ad127e4305c44ef613fd5b9b152fdb6b0cf9831a0b47474b7f0cedac6256c622",
+      "bytes": 329187
     },
     "session-backup-proposal-restored-after-restart.png": {
-      "sha256": "f2ca3fe0f2f3fef65bafbeb190615b65e61d6377e540fb8f2ebf82483c9cf863",
-      "bytes": 373693
+      "sha256": "c06a6588f4dad6afb3fe8fbfbca38d4bc3194e09058db2756e8de80d810b8a96",
+      "bytes": 337844
     },
     "session-backup-proposal-retains-point.png": {
-      "sha256": "343a15d155fe94eb5b6225d9964512937aa845111b0129de6e8e8d7cd4f0d0c6",
-      "bytes": 372197
+      "sha256": "77997a13de36eb27599161adda4d673fd7f75ddd0b481079e4ff6ef4bb2f6e1b",
+      "bytes": 340751
     },
     "session-backup-restored.png": {
-      "sha256": "b1c64264f4ebb4ce528d7a4b3815c5baa80aaf3d626f0473a461cda4f0468bea",
-      "bytes": 340838
+      "sha256": "adc8159d0f0271b90fec171bdc5011b4b7023390dfaa7ad1b0c91baeea341f66",
+      "bytes": 331841
     },
     "settings-about-update-channel.png": {
       "sha256": "a496ae588294386496cd3dfe5961b6854c68dc89628eb55ca22342a0dfee7fc4",
@@ -5710,8 +5722,8 @@
       "bytes": 53100
     },
     "settings-worktree-edits.png": {
-      "sha256": "2cb43f7e0410ed0a391776d84d3a0cf4bd5cd66de4c9072a809b9fe50830524f",
-      "bytes": 370478
+      "sha256": "7acea01807aaa87e734adac9557c28f65c5dd102f93eb095ec38f1f077a6291b",
+      "bytes": 370114
     },
     "settings-zdr-provider-presets.png": {
       "sha256": "b3c16d1c51cea4b899d32297d845c6c352ae8ceff89717c369ec79fbd658eb71",
