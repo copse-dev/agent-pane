@@ -75,8 +75,10 @@ interface LicenseOverride {
   declared: string
   /** Reported instead of `declared`, only for a package that declares none. */
   license?: string
-  /** Repo-relative text for a package that ships none; omitted when only `license` is fixed. */
+  /** Repo-relative text for a package that omits its own licence. */
   licenseFile?: string
+  /** The sole permitted additional notice when supplying the package's own text. */
+  bundledNotice?: string
   /** Where the text came from. */
   origin: string
 }
@@ -84,7 +86,9 @@ interface LicenseOverride {
 const KEYRING_BINARY_LICENSE_OVERRIDE: LicenseOverride = {
   declared: 'MIT',
   licenseFile: 'vendor/licenses/npm/@napi-rs/keyring/LICENSE',
-  origin: 'Brooooooklyn/keyring-node LICENSE (the platform binary packages ship none)',
+  // The 2.1.2 binaries include Rust crate notices but omit the package's MIT text.
+  bundledNotice: 'LICENSE.third-party.md',
+  origin: 'Brooooooklyn/keyring-node LICENSE',
 }
 
 /**
@@ -341,7 +345,19 @@ export function applyLicenseOverrides(
           'recheck its entry in LICENSE_OVERRIDES (scripts/third-party-vendored.mts)',
       )
     }
-    if (override.licenseFile && component.files.length > 0) {
+    if (override.bundledNotice) {
+      const [notice] = component.files
+      if (
+        component.files.length !== 1 ||
+        notice?.name !== override.bundledNotice ||
+        !notice.text.trim()
+      ) {
+        throw new Error(
+          `[licenses] ${component.name}@${component.version} expected only ${override.bundledNotice}. ` +
+            'Recheck its entry in LICENSE_OVERRIDES (scripts/third-party-vendored.mts)',
+        )
+      }
+    } else if (override.licenseFile && component.files.length > 0) {
       throw new Error(
         `[licenses] ${component.name}@${component.version} ships a licence file now; ` +
           'drop its LICENSE_OVERRIDES entry',
@@ -353,7 +369,9 @@ export function applyLicenseOverrides(
       note: override.licenseFile
         ? `The published package omits its licence file; this text is from ${override.origin}.`
         : `The published package declares no licence; ${override.origin}.`,
-      files: override.licenseFile ? [readRepoFile(rootDir, override.licenseFile)] : component.files,
+      files: override.licenseFile
+        ? [readRepoFile(rootDir, override.licenseFile), ...component.files]
+        : component.files,
     }
   })
 }
