@@ -112,6 +112,7 @@ import {
 import {
   isAutomationPendingStart,
   sidebarPrRefs,
+  sidebarHasDraft,
   type SidebarThread,
 } from '../controller/sidebar-thread.ts'
 import {
@@ -491,6 +492,17 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
   )
   const header = el('div', { class: 'pane-projects-header' }, searchBox, activityBtn, addBtn)
 
+  let previousScroll = 0
+  function visibleTitles(): HTMLElement[] {
+    return [...list.querySelectorAll<HTMLElement>('.chat-title[role="button"]')]
+  }
+  function exitSearch(): void {
+    closeThreadFilter()
+    render()
+    list.scrollTop = previousScroll
+    searchInput.focus({ preventScroll: true })
+  }
+
   const closeThreadFilter = (): void => {
     contentFilter.cancel()
     searchInput.value = ''
@@ -584,16 +596,22 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
   }
 
   searchInput.addEventListener('input', () => {
+    if (!threadFilter) previousScroll = list.scrollTop
     threadFilter = filterText(searchInput.value.trim())
     filteredProjectId = store.getState().activeProjectId
     if (!archivedOnly) contentFilter.search(threadFilter)
     renderFromTop()
   })
   searchInput.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
+    if (e.isComposing) return
+    if (e.key === 'ArrowDown' && visibleTitles().length) {
+      e.preventDefault()
       e.stopPropagation()
-      closeThreadFilter()
-      renderFromTop()
+      visibleTitles()[0]?.focus()
+    } else if (e.key === 'Escape') {
+      e.stopPropagation()
+      if (threadFilter) exitSearch()
+      else closeThreadFilter()
     }
   })
 
@@ -1700,7 +1718,24 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
     prBackfillObserver = null
     const fresh: Element[] = []
     const commit = (): void => {
+      const focused = document.activeElement
+      const target =
+        focused instanceof HTMLElement &&
+        list.contains(focused) &&
+        focused.matches('.chat-title[role="button"]')
+          ? focused.closest<HTMLElement>('.chat-row')
+          : null
       reconcileChildren(list, fresh, { transientClasses: ['is-dragging', ...DROP_CLASSES] })
+      if (target && document.activeElement !== focused) {
+        const replacement = visibleTitles().find((title) => {
+          const row = title.closest<HTMLElement>('.chat-row')
+          return (
+            row?.dataset['threadId'] === target.dataset['threadId'] &&
+            row?.dataset['owner'] === target.dataset['owner']
+          )
+        })
+        ;(replacement ?? searchInput).focus({ preventScroll: true })
+      }
       // The drag source changed and was replaced, so Chromium has nowhere to
       // send its dragend. Clear the gesture rather than leave it stuck.
       if (activeDragSource && !activeDragSource.isConnected) endDrag()
@@ -1758,6 +1793,23 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       return
     }
 
+    // Number untitled drafts in creation order so simultaneous edits are
+    // distinguishable even if the clock only shows minutes.
+    const hasDraft = (row: SidebarThread): boolean =>
+      sidebarHasDraft(row) || store.getState().attachmentDraftThreadIds.includes(row.id)
+    const draftNumbers = new Map<string, Map<string, number>>()
+    function draftNumber(project: Project, thread: SidebarThread): number | undefined {
+      let numbers = draftNumbers.get(project.id)
+      if (!numbers) {
+        const drafts = getSidebarThreads(store, project.id)
+          .filter((row) => hasDraft(row) && (!row.title || row.title === 'New Thread'))
+          .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.id.localeCompare(b.id))
+        numbers = new Map(drafts.map((row, index) => [row.id, index + 1]))
+        draftNumbers.set(project.id, numbers)
+      }
+      return numbers.size > 1 ? numbers.get(thread.id) : undefined
+    }
+
     /**
      * One sidebar thread row, owned by `project` (not necessarily the active
      * one — the workspace-level Automations section below renders rows for
@@ -1772,6 +1824,17 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
     ): HTMLElement {
       const activeId = project.id === activeProjectId ? activeThreadId : null
       const displayTitle = (options.displayTitle ?? thread.title) || 'New Thread'
+      const draft = hasDraft(thread)
+      const draftTime =
+        draft && displayTitle === 'New Thread' && thread.updatedAt
+          ? new Date(thread.updatedAt).toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+            })
+          : ''
+      const number =
+        draft && displayTitle === 'New Thread' ? draftNumber(project, thread) : undefined
+      const draftLabel = draft ? ['Draft', number, draftTime].filter(Boolean).join(' ') : ''
       const canMutate = project.id === activeProjectId
       const allowRename = (options.allowRename ?? true) && canMutate
       const scheduleId = thread.automation?.scheduleId
@@ -1809,7 +1872,38 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         }
         title = input
       } else {
-        title = el('span', { class: 'chat-title' }, displayTitle)
+        const action = draft ? 'Resume ' + draftLabel : 'Open'
+        const status = isThreadAwaitingAttention(thread.id) ? 'Needs attention' : thread.status
+        title = el(
+          'span',
+          {
+            class: 'chat-title',
+            role: 'button',
+            tabindex: '0',
+            'aria-current': activeId === thread.id ? 'true' : undefined,
+            'aria-label': [action, displayTitle, projectDisplayName(project), status].join(', '),
+          },
+          displayTitle,
+        )
+        title.addEventListener('keydown', (event) => {
+          if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            event.stopPropagation()
+            if (!event.repeat) title.click()
+          } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault()
+            event.stopPropagation()
+            const titles = visibleTitles()
+            const next = titles.indexOf(title) + (event.key === 'ArrowDown' ? 1 : -1)
+            if (next < 0) searchInput.focus()
+            else titles[next]?.focus()
+          } else if (event.key === 'Escape' && threadFilter) {
+            event.stopPropagation()
+            event.preventDefault()
+            exitSearch()
+          }
+        })
         if (allowRename) {
           title.addEventListener('dblclick', (e) => {
             e.stopPropagation()
@@ -1846,9 +1940,12 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         {
           class: `chat-row${thread.automation ? ' is-automation' : ''}${thread.id === activeThreadId && project.id === activeProjectId ? ' selected' : ''}`,
           'data-thread-id': thread.id,
+          'data-owner': project.id,
         },
         content,
       )
+      if (draft)
+        chatRow.append(el('span', { class: 'chat-draft', title: 'Resume draft' }, draftLabel))
       const placement = threadPlacementOf(project.id, thread.id)
       if (placement !== null) {
         const labels = placementLabels(placement)
@@ -2131,6 +2228,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         options.displayTitle,
         options.allowRename,
         options.statusDetails,
+        draftLabel,
       ])
     }
 
@@ -2717,92 +2815,37 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
 
       if (!isExpanded) return entry
 
-      const isFiltering = threadFilter.length > 0 && project.id === activeProjectId
-      const sidebarThreads = isFiltering
-        ? withoutSideChats(sortThreadsNewestFirst(store.getState().threads)).filter(
-            (thread) => thread.archivedAt == null,
-          )
-        : getSidebarThreads(store, project.id)
-      // Title matches appear immediately; user-request matches arrive in date
-      // order. Search is scoped to the open workspace and bypasses pagination.
-      const matchingThreads = isFiltering
-        ? sidebarThreads.filter(
-            (t) =>
-              filterText(t.title || 'New Thread').includes(threadFilter) ||
-              contentFilter.matches.has(t.id) ||
-              residentRequestMatches(t.messages ?? [], threadFilter),
-          )
-        : sidebarThreads
+      const sidebarThreads = getSidebarThreads(store, project.id)
       // Automation runs are collated in the workspace-level Automations section
       // (#2511) instead of rendering inside their project by default.
       const conversationThreads = orderSidebarThreads(
-        matchingThreads.filter(
+        sidebarThreads.filter(
           (thread) =>
             thread.automation === undefined &&
             (!needsCleanupOnly || matchesCleanupFilter(project, thread)),
         ),
-        // A filter's matches stay newest first; the chosen order is for the browse list.
-        isFiltering ? 'activity' : store.getState().sidebarThreadSort,
-        !isFiltering && store.getState().sidebarThreadSortReverse,
+        store.getState().sidebarThreadSort,
+        store.getState().sidebarThreadSortReverse,
         (thread) => actionRank(project.id, thread),
       )
       const visibleLimit = visibleThreadCounts.get(project.id) ?? SIDEBAR_THREADS_PAGE_SIZE
       const activeId = project.id === activeProjectId ? activeThreadId : null
-      let visibleThreads: SidebarThread[]
-      let visibleCount: number
-      let hasMore: boolean
-      if (isFiltering) {
-        visibleThreads = conversationThreads
-        visibleCount = conversationThreads.length
-        hasMore = false
-      } else {
-        const activeConversationId = conversationThreads.some((thread) => thread.id === activeId)
-          ? activeId
-          : null
-        const paged = paginateSidebarThreads(
-          conversationThreads,
-          visibleLimit,
-          activeConversationId,
-        )
-        visibleThreads = paged.visibleThreads
-        visibleCount = paged.visibleCount
-        hasMore = paged.hasMore
-        // Only remember a window that had to GROW to reveal the active thread.
-        // `paginateSidebarThreads` also clamps the count down to the thread total,
-        // and caching that shrunken value would stick: a project showing 1 thread
-        // would pin the window at 1, so the next thread it gains (a new chat, a
-        // fork) lands behind "Show more" instead of appearing in the sidebar.
-        // The filtering branch above deliberately caches nothing, since a filtered
-        // view shows every match and must not resize the saved window.
-        if (paged.visibleCount > visibleLimit) {
-          visibleThreadCounts.set(project.id, paged.visibleCount)
-        }
-      }
+      const activeConversationId = conversationThreads.some((thread) => thread.id === activeId)
+        ? activeId
+        : null
+      const paged = paginateSidebarThreads(conversationThreads, visibleLimit, activeConversationId)
+      const { visibleThreads, visibleCount, hasMore } = paged
+      // Only remember a window that had to GROW to reveal the active thread.
+      // `paginateSidebarThreads` also clamps the count down to the thread total,
+      // and caching that shrunken value would stick: a project showing 1 thread
+      // would pin the window at 1, so the next thread it gains (a new chat, a
+      // fork) lands behind "Show more" instead of appearing in the sidebar.
+      if (paged.visibleCount > visibleLimit) visibleThreadCounts.set(project.id, paged.visibleCount)
 
       const chats = keyedContainer(el('div', { class: 'chats-list' }), 'chats')
       if (sidebarThreads.length === 0 && isProjectSwitchInFlight(store, project.id)) {
         chats.append(el('div', { class: 'sidebar-empty chats-loading' }, 'Loading…'))
-      } else if (isFiltering && contentFilter.pending) {
-        chats.append(
-          el(
-            'div',
-            { class: 'sidebar-empty thread-filter-status', role: 'status' },
-            'Searching user requests…',
-          ),
-        )
-      } else if (isFiltering && contentFilter.failed) {
-        chats.append(
-          el(
-            'div',
-            { class: 'sidebar-empty thread-filter-status', role: 'status' },
-            'Some threads could not be searched',
-          ),
-        )
-      } else if (isFiltering && !contentFilter.waiting && matchingThreads.length === 0) {
-        chats.append(el('div', { class: 'sidebar-empty' }, 'No matching threads'))
-      } else if (isFiltering && !contentFilter.waiting && conversationThreads.length === 0) {
-        chats.append(el('div', { class: 'sidebar-empty' }, 'No matching threads need cleanup'))
-      } else if (!isFiltering && visibleThreads.length === 0) {
+      } else if (visibleThreads.length === 0) {
         chats.append(
           el(
             'div',
@@ -2853,14 +2896,13 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
     // Directly under the workspace, above every project — see
     // `renderAutomationsSection` for why this collates across projects rather
     // than living inside each one (#2511).
-    const automationsSection = renderAutomationsSection()
+    const automationsSection = threadFilter ? null : renderAutomationsSection()
     if (automationsSection) fresh.push(automationsSection)
 
     /**
      * Threads from every project with loaded data, laid out without the project tree:
      * sections by status, or one flat list. Each row names its project, since
-     * the tree that used to say so is gone. A search filter is scoped to the
-     * open project, so it keeps the tree.
+     * the tree that used to say so is gone.
      */
     function renderThreadSections(mode: Exclude<ThreadGroupMode, 'project'>): HTMLElement[] {
       const owners = new Map<string, Project>()
@@ -2984,7 +3026,65 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
     }
 
     const groupMode = store.getState().sidebarThreadGroup
-    if (groupMode !== 'project' && threadFilter.length === 0) {
+    if (threadFilter) {
+      // Use existing catalog rows for titles. Only the open project can search
+      // user requests. Do not fetch other projects' transcripts on a keystroke.
+      const matches = keyedContainer(
+        el('div', { class: 'chats-list thread-filter-results' }),
+        'search',
+      )
+      const owner = visibleProjects.find(
+        (project) => project.id === activeProjectId && !project.missing,
+      )
+      let found = 0
+      for (const project of visibleProjects) {
+        if (project.missing) continue
+        const rows =
+          project === owner
+            ? withoutSideChats(sortThreadsNewestFirst(store.getState().threads)).filter(
+                (t) => t.archivedAt == null,
+              )
+            : getSidebarThreads(store, project.id)
+        for (const thread of rows) {
+          if (thread.automation) continue
+          const byTitle = filterText(thread.title || 'New Thread').includes(threadFilter)
+          if (
+            !byTitle &&
+            !(
+              project === owner &&
+              (contentFilter.matches.has(thread.id) ||
+                residentRequestMatches(thread.messages ?? [], threadFilter))
+            )
+          )
+            continue
+          if (needsCleanupOnly && !matchesCleanupFilter(project, thread)) continue
+          matches.append(renderThreadRow(project, thread, { statusDetails: true }))
+          found++
+        }
+      }
+      const scope = owner ? 'Titles · Requests in ' + projectDisplayName(owner) : 'Thread titles'
+      matches.prepend(el('div', { class: 'thread-filter-scope' }, scope))
+      if (owner && (contentFilter.pending || contentFilter.failed)) {
+        matches.append(
+          el(
+            'div',
+            { class: 'sidebar-empty thread-filter-status', role: 'status' },
+            contentFilter.failed
+              ? 'Some threads could not be searched'
+              : 'Searching user requests…',
+          ),
+        )
+      } else if (!found && (!owner || !contentFilter.waiting)) {
+        matches.append(
+          el(
+            'div',
+            { class: 'sidebar-empty', role: 'status' },
+            needsCleanupOnly ? 'No matching threads need cleanup' : 'No matching threads',
+          ),
+        )
+      }
+      fresh.push(matches)
+    } else if (groupMode !== 'project') {
       fresh.push(...renderThreadSections(groupMode))
     } else {
       for (const node of buildProjectTree(visibleProjects, projectGroups)) {
@@ -3000,7 +3100,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       }
     }
 
-    if (orphans.length > 0) fresh.push(renderOrphansSection())
+    if (!threadFilter && orphans.length > 0) fresh.push(renderOrphansSection())
 
     commit()
 
@@ -3154,6 +3254,23 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
     store.on('threads_changed', () => {
       archivedThreads.invalidate()
       render()
+    }),
+    store.select((state) => state.attachmentDraftThreadIds, render),
+    store.on('thread_draft_changed', (id) => {
+      // A draft update fires on each keystroke. Only redraw on a badge transition.
+      const row = [...list.querySelectorAll<HTMLElement>('.chat-row')].find(
+        (item) =>
+          item.dataset['threadId'] === id &&
+          item.dataset['owner'] === store.getState().activeProjectId,
+      )
+      const thread = store.getState().threads.find((t) => t.id === id)
+      if (
+        row &&
+        thread &&
+        Boolean(row.querySelector('.chat-draft')) !==
+          (sidebarHasDraft(thread) || store.getState().attachmentDraftThreadIds.includes(id))
+      )
+        render()
     }),
     store.on('sidebar_threads_loaded', render),
     store.on('automation_schedules_loaded', render),

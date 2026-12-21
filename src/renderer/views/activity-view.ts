@@ -140,7 +140,7 @@ export interface ActivityViewHost {
    * Called after each draw with whether no thread anywhere has anything to list
    * (before any project filter). The screen uses it to step aside for the composer.
    */
-  onIdle?: (idle: boolean) => void
+  onIdle?: (idle: boolean, filter: string | null) => void
   /** Group headers fold their rows (Working starts folded); the overlay keeps them static. */
   collapsibleGroups?: boolean
   /** Keep a per-project strip current and let it filter the list; the overlay has none. */
@@ -324,6 +324,40 @@ export function createActivityView(
     scheduleRender()
   }
 
+  function nextMissing(): HTMLTextAreaElement | undefined {
+    return [...detail.querySelectorAll<HTMLTextAreaElement>('.activity-answer-input')].find(
+      (field) => !field.value.trim(),
+    )
+  }
+
+  function focusMissing(): void {
+    const field = nextMissing()
+    field?.focus({ preventScroll: true })
+    if (field && typeof field.scrollIntoView === 'function')
+      field.scrollIntoView({ block: 'center' })
+  }
+
+  function updateAnswerActions(row: ActivityRow): void {
+    const send = detail.querySelector<HTMLButtonElement>('.activity-answer')
+    if (!send || send.dataset['answered']) return
+    const fields = [...detail.querySelectorAll<HTMLTextAreaElement>('.activity-answer-input')]
+    const count = fields.filter((field) => field.value.trim()).length
+    const partial = count > 0 && count < fields.length
+    const label = partial
+      ? 'Send ' + String(count) + (count === 1 ? ' answer' : ' answers')
+      : 'Send answer'
+    if (send.textContent !== label) send.textContent = label
+    send.disabled = settling || count === 0
+    send.setAttribute('aria-label', label + ': ' + row.want + ' (' + row.threadTitle + ')')
+    send.classList.toggle('ui-btn-primary', !partial)
+    send.classList.toggle('ui-btn-secondary', partial)
+    const progress = detail.querySelector('.activity-answer-progress')
+    const next = detail.querySelector<HTMLButtonElement>('.activity-next-question')
+    const message = String(count) + ' of ' + String(fields.length) + ' answered'
+    if (progress && progress.textContent !== message) progress.textContent = message
+    if (next) next.hidden = !partial
+  }
+
   function hasAnswer(requestId: string): boolean {
     return (drafts.get(requestId) ?? []).some((text) => text.trim() !== '')
   }
@@ -342,7 +376,7 @@ export function createActivityView(
     if (!asked) return
     const typed = drafts.get(requestId) ?? []
     for (const control of detail.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>(
-      '.activity-answer, .activity-option, .activity-answer-input',
+      '.activity-answer, .activity-option, .activity-answer-input, .activity-next-question',
     )) {
       control.disabled = true
       control.dataset['answered'] = 'true'
@@ -385,10 +419,7 @@ export function createActivityView(
       const next = [...(drafts.get(requestId) ?? [])]
       next[index] = input.value
       drafts.set(requestId, next)
-      const send = detail.querySelector<HTMLButtonElement>('.activity-answer')
-      // A keystroke must not light up Send while the pane settles: it would look
-      // live but `sendAnswer` drops the click. The settle timer turns it back on.
-      if (send) send.disabled = settling || !hasAnswer(requestId)
+      updateAnswerActions(row)
     }
     input.addEventListener('input', sync)
     // Cmd/Ctrl+Enter sends, as in the ask dialog; plain Enter stays a newline.
@@ -397,7 +428,8 @@ export function createActivityView(
       event.stopPropagation()
       if (event.isComposing || event.repeat) return
       event.preventDefault()
-      sendAnswer(row)
+      if (nextMissing()) focusMissing()
+      else sendAnswer(row)
     })
     // Questions are agent-authored, so they get the same sanitized Markdown as the
     // dialog and chat: a command reads as a command, not as backticks.
@@ -637,6 +669,18 @@ export function createActivityView(
       )
       answer.dataset['requestId'] = requestId
       answer.disabled = settling || !hasAnswer(requestId)
+      const pending = sources.questions.pending().find((request) => request.id === requestId)
+      if (pending && pending.questions.length > 1) {
+        actions.push(el('span', { class: 'activity-answer-progress', role: 'status' }))
+        decide.push(
+          button(
+            'ui-btn-primary activity-next-question',
+            'next-question',
+            'Next unanswered',
+            focusMissing,
+          ),
+        )
+      }
       decide.push(answer)
     }
     if (decide.length > 0) actions.push(el('span', { class: 'activity-decide' }, ...decide))
@@ -695,9 +739,7 @@ export function createActivityView(
       const header = detail.querySelector('.activity-detail-header')
       const nextHeader = detailHeader(row, at)
       if (header?.textContent !== nextHeader.textContent) header?.replaceWith(nextHeader)
-      detail
-        .querySelector('.activity-answer')
-        ?.setAttribute('aria-label', `Send answer: ${row.want} (${row.threadTitle})`)
+      updateAnswerActions(row)
       return
     }
     shownQuestionSignature = questionSignature
@@ -709,6 +751,7 @@ export function createActivityView(
       el('div', { class: 'activity-detail-body' }, ...detailContent(row)),
       detailActions(row),
     )
+    if (row.state === 'needs-answer') updateAnswerActions(row)
   }
 
   /** The rows a group draws: each fold, followed by its runs while it is opened out. */
@@ -1337,7 +1380,10 @@ export function createActivityView(
       renderDetail(selected, at)
     }
     host.onNeedsYou?.(needCount)
-    host.onIdle?.(everything.every((group) => group.rows.length === 0))
+    host.onIdle?.(
+      everything.every((group) => group.rows.length === 0),
+      projectFilter,
+    )
     restoreFocus(focus)
   }
 

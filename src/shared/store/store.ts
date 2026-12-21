@@ -42,6 +42,7 @@ export function createStore(initial?: Partial<AppState>): AppStore {
     backgroundThreads: [],
     activeThreadId: null,
     pendingSubmissionThreadIds: [],
+    attachmentDraftThreadIds: [],
     panelTab: 'file',
     openFile: null,
     activeDiff: null,

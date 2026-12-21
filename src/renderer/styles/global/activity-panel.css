@@ -334,7 +334,15 @@ dialog.activity-panel-overlay {
   font-size: var(--font-size-sm);
 }
 /* One bar for every answer: open the thread on the left, decide on the right. */
+.activity-answer-progress {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+}
+.activity-detail-actions .activity-next-question[hidden] {
+  display: none;
+}
 .activity-detail-actions {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: var(--spacing-sm);
@@ -343,6 +351,7 @@ dialog.activity-panel-overlay {
   background: var(--bg-subtle);
 }
 .activity-decide {
+  flex-wrap: wrap;
   display: flex;
   gap: var(--spacing-sm);
   margin-inline-start: auto;
@@ -383,7 +392,10 @@ dialog.activity-panel-overlay {
      the chat-pane container, so cqw is the pane's own width. */
   width: min(1050px, calc(100cqw - 2 * clamp(22px, 5.4cqw, 76px)));
   margin-inline: auto;
-  padding: 26px 0 calc(var(--chat-composer-height) + var(--spacing-md));
+  padding-top: 26px;
+  /* Keep the scrollport itself clear of the composer, including when focusing
+     an answer scrolls a narrow window at a large interface scale. */
+  margin-bottom: calc(var(--chat-composer-height) + var(--spacing-md));
   /* A pane too short for the card scrolls above the composer's reserved space
      rather than running under it. */
   overflow-y: auto;
@@ -392,7 +404,7 @@ dialog.activity-panel-overlay {
    conversation reserves the same extra room (input-bar.css); without it the
    caption and the card's foot ran under the composer. */
 #app.is-portrait-chrome .activity-home {
-  padding-bottom: calc(
+  margin-bottom: calc(
     var(--chat-composer-height) + var(--chrome-action-band-height) + var(--spacing-md)
   );
 }
@@ -414,12 +426,59 @@ dialog.activity-panel-overlay {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+.pane-chat.is-activity-idle > .activity-home-caption {
+  position: absolute;
+  bottom: calc(50% + var(--chat-composer-height) / 2);
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+}
+.activity-filter-label {
+  font-size: var(--font-size-xs);
+  color: var(--text-secondary);
+  margin-bottom: var(--spacing-xs);
+}
+.activity-destination,
+.activity-switch-project,
+.activity-destination-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.activity-destination,
+.activity-switch-project {
+  font: inherit;
+  color: var(--text-secondary);
+  padding: var(--spacing-xs);
+  cursor: pointer;
+}
+.activity-destination {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+}
+.activity-switch-project {
+  color: var(--accent);
+}
+.activity-destination:hover,
+.activity-switch-project:hover {
+  text-decoration: underline;
+}
+.activity-home-caption:has(.activity-switch-project:not([hidden])) {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg-base);
+}
 .activity-home-caption {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
   box-sizing: border-box;
   flex: none;
   width: var(--chat-composer-width);
   max-width: 100%;
-  margin: 14px auto 7px;
+  margin: var(--spacing-sm) auto var(--spacing-xs);
   padding-left: 2px;
   color: var(--text-muted);
   font-size: var(--font-size-xs);
@@ -645,7 +704,8 @@ dialog.activity-panel-overlay {
   .activity-home .activity-panel-body {
     min-height: 200px;
   }
-  .activity-home-caption {
+  .activity-filter-label,
+  .activity-home-caption:has(.activity-switch-project[hidden]) {
     /* The composer already identifies the new-thread action. Give the request
        and its decisions the space in short windows instead of covering a hint. */
     display: none;

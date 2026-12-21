@@ -120,6 +120,7 @@ export function mountFooterBranchStatus(
 ): {
   destroy: () => void
   refresh: () => void
+  setSharedCheckout: (shared: boolean) => void
   /** Resolve first-send intent independently of the supplementary footer refresh. */
   resolveBaseBranch: (projectId: string, threadId: string) => Promise<string | undefined>
 } {
@@ -136,7 +137,9 @@ export function mountFooterBranchStatus(
     { class: 'branch-picker-chevron', 'aria-hidden': 'true' },
     chevronDownIcon('ui-icon ui-icon-sm ui-picker-chevron'),
   )
-  trigger.append(label, chevron)
+  let sharedCheckout = false
+  const intent = el('span', { class: 'branch-intent', 'aria-hidden': 'true' })
+  trigger.append(intent, label, chevron)
   const reattachButton = el(
     'button',
     { type: 'button', class: 'branch-reattach-button', hidden: '' },
@@ -368,6 +371,19 @@ export function mountFooterBranchStatus(
     wrap.hidden = false
     wrap.classList.toggle('is-picker-mode', pickerMode)
     trigger.classList.toggle('is-mismatch', mismatch)
+    intent.hidden = !pickerMode || !displayBranch || !!pr
+    const switching =
+      sharedCheckout &&
+      displayBranch &&
+      activeBaseBranch() &&
+      (projectCheckoutDetached() || (currentBranch && currentBranch !== displayBranch))
+    intent.textContent = switching ? 'Switches to' : 'Starts from'
+    if (switching)
+      trigger.setAttribute(
+        'aria-description',
+        'Sending will switch the shared checkout to this branch.',
+      )
+    else trigger.removeAttribute('aria-description')
     chevron.hidden = !pickerMode
     if (pickerMode) {
       trigger.setAttribute('aria-haspopup', 'listbox')
@@ -1042,6 +1058,11 @@ export function mountFooterBranchStatus(
   void refresh()
 
   return {
+    setSharedCheckout(shared): void {
+      if (shared === sharedCheckout) return
+      sharedCheckout = shared
+      renderTrigger()
+    },
     refresh: refreshNow,
     resolveBaseBranch: async (projectId: string, threadId: string): Promise<string | undefined> => {
       const thread = getThreadById(store, threadId)

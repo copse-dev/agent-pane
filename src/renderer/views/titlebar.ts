@@ -23,20 +23,11 @@ function basename(p: string): string {
   return p.split('/').pop() ?? p
 }
 
-export function mountTitlebar(root: HTMLElement, store: AppStore, api: ApiClient): () => void {
-  // The structural #titlebar div needs the .titlebar class for its flex layout,
-  // height, and traffic-light clearance to apply. Without it the controls
-  // collapse and hide under the macOS window buttons.
-  root.classList.add('titlebar')
-
-  const leftCluster = el('div', { class: 'titlebar-left' })
-  const workspaceLabel = el('span', { class: 'workspace-name-label' }, 'No folder')
-  const workspaceName = el(
-    'button',
-    { type: 'button', class: 'workspace-name', 'aria-haspopup': 'menu' },
-    workspaceLabel,
-    chevronDownIcon('ui-icon ui-icon-sm ui-picker-chevron workspace-name-chevron'),
-  )
+export function bindProjectPicker(
+  workspaceName: HTMLButtonElement,
+  store: AppStore,
+  api: ApiClient,
+): void {
   workspaceName.addEventListener('click', (event) => {
     if (workspaceName.disabled || contextMenuClosedByPressOn(workspaceName)) return
     const rect = workspaceName.getBoundingClientRect()
@@ -57,6 +48,23 @@ export function mountTitlebar(root: HTMLElement, store: AppStore, api: ApiClient
       document.querySelector<HTMLButtonElement>('.context-menu-item.is-checked')?.focus()
     }
   })
+}
+
+export function mountTitlebar(root: HTMLElement, store: AppStore, api: ApiClient): () => void {
+  // The structural #titlebar div needs the .titlebar class for its flex layout,
+  // height, and traffic-light clearance to apply. Without it the controls
+  // collapse and hide under the macOS window buttons.
+  root.classList.add('titlebar')
+
+  const leftCluster = el('div', { class: 'titlebar-left' })
+  const workspaceLabel = el('span', { class: 'workspace-name-label' }, 'No folder')
+  const workspaceName = el(
+    'button',
+    { type: 'button', class: 'workspace-name', 'aria-haspopup': 'menu' },
+    workspaceLabel,
+    chevronDownIcon('ui-icon ui-icon-sm ui-picker-chevron workspace-name-chevron'),
+  )
+  bindProjectPicker(workspaceName, store, api)
   const sshTarget = el('span', { class: 'workspace-ssh-target', hidden: true })
   const workspaceBranch = el('span', { class: 'workspace-branch', hidden: true })
   // Hides or shows the projects sidebar (Cmd/Ctrl+B). Sits right after the

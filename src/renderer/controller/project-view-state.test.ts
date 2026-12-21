@@ -22,6 +22,7 @@ function stateWith(partial: Partial<AppState>): AppState {
     backgroundThreads: [],
     activeThreadId: null,
     pendingSubmissionThreadIds: [],
+    attachmentDraftThreadIds: [],
     panelTab: 'file',
     openFile: null,
     activeDiff: null,

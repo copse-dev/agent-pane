@@ -268,6 +268,20 @@ describe('panel persistence on new thread', () => {
 })
 
 describe('blank thread reuse', () => {
+  it('reserves an attachment-only draft across new thread and blank cleanup', () => {
+    const store = createStore()
+    const original = createThread(store)
+    store.setState({ attachmentDraftThreadIds: [original] })
+    const next = openNewThread(store)
+    assert.notEqual(next, original)
+    normalizeBlankThreads(store)
+    assert.ok(getThreadById(store, original))
+    assert.equal(openNewThread(store), next)
+    store.setState({ attachmentDraftThreadIds: [] })
+    normalizeBlankThreads(store)
+    assert.equal(getThreadById(store, original), undefined)
+  })
+
   it('openNewThread reuses an existing blank thread instead of creating another', () => {
     const store = createStore()
     const firstId = createThread(store)

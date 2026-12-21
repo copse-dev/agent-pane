@@ -18,6 +18,8 @@ import { automationRunBlock } from '@shared/automation-run-state.ts'
  * drops the messages.
  */
 export interface SidebarThread {
+  /** A compact row never retains the contents of a draft. */
+  hasDraft?: boolean
   id: string
   title: string
   /** For the sidebar's Created sort. A compacted entry keeps it. */
@@ -140,6 +142,12 @@ export function sidebarHasRun(thread: RunSignals): boolean {
   return (thread.usage?.inputTokens ?? 0) + (thread.usage?.outputTokens ?? 0) > 0
 }
 
+export function sidebarHasDraft(
+  thread: SidebarThread & Partial<Pick<Thread, 'draftPrompt'>>,
+): boolean {
+  return !thread.automation && (thread.hasDraft ?? Boolean(thread.draftPrompt?.trim()))
+}
+
 /**
  * Snapshot a thread down to its sidebar row, releasing the transcript. Idempotent
  * — compacting an already-compacted entry returns the same fields.
@@ -149,6 +157,7 @@ export function compactSidebarThread(thread: RunSignals): SidebarThread {
   return {
     id: thread.id,
     title: thread.title,
+    ...(sidebarHasDraft(thread) ? { hasDraft: true } : {}),
     ...(thread.createdAt !== undefined ? { createdAt: thread.createdAt } : {}),
     ...(thread.updatedAt !== undefined ? { updatedAt: thread.updatedAt } : {}),
     ...(thread.lastSettledAt !== undefined ? { lastSettledAt: thread.lastSettledAt } : {}),
