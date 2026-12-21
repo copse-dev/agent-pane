@@ -1253,8 +1253,9 @@ export function mountInputBar(
       return
     }
     checkoutBtn.disabled = checkoutPreparationInProgress
-    const choice = checkoutChoice(thread.id)
-    const deferred = !checkoutPreparationInProgress && choice === 'automatic' && automaticMayDefer
+    const selectedCheckout = checkoutChoice(thread.id)
+    const deferred =
+      !checkoutPreparationInProgress && selectedCheckout === 'automatic' && automaticMayDefer
     const description = deferred
       ? 'Copse can start by reading your checkout. It creates an isolated worktree for edits, or sooner if the base branch needs updating.'
       : null
@@ -1265,7 +1266,7 @@ export function mountInputBar(
       ? 'Preparing checkout…'
       : deferred
         ? 'Worktree as needed'
-        : checkoutLabel(choice)
+        : checkoutLabel(selectedCheckout)
   }
 
   function hideCheckoutError(): void {
