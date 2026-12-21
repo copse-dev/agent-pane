@@ -205,6 +205,7 @@
     "tests/e2e/markdown-tool-interruption.e2e.ts": 11.9,
     "tests/e2e/markdown-workspace-links.e2e.ts": 4.7,
     "tests/e2e/mcp-add-server.e2e.ts": 7.6,
+    "tests/e2e/mcp-project-navigation.e2e.ts": 14,
     "tests/e2e/mcp-tool-labels.e2e.ts": 6.4,
     "tests/e2e/mcp-validate.e2e.ts": 28.6,
     "tests/e2e/memories-pane-popout.e2e.ts": 5.2,
