@@ -28,6 +28,7 @@ const BIN = join(WORK, 'bin')
 const LOG = join(WORK, 'calls.log')
 const KEYS = [
   'PATH',
+  'COPSE_PRESERVE_PATH',
   'COPSE_CLASSIFIER_CACHE',
   'FAKE_LOG',
   'FAKE_GIT_MODE',
@@ -51,8 +52,8 @@ describe('Download and run a local classifier', function () {
   }
 
   const base = {
-    // The app prepends /usr/bin and /bin to a PATH that lacks them, which would put the
-    // real tools ahead of the fakes. Listing them after the fakes leaves nothing to prepend.
+    // A GUI launch can otherwise prepend Homebrew or /usr/local/bin ahead of the fakes.
+    COPSE_PRESERVE_PATH: '1',
     PATH: `${BIN}:/usr/bin:/bin`,
     COPSE_CLASSIFIER_CACHE: CACHE,
     FAKE_LOG: LOG,
@@ -65,7 +66,6 @@ describe('Download and run a local classifier', function () {
     mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
     removeE2eTree(CACHE)
     writeFakeClassifierTools(BIN)
-    writeFileSync(LOG, '')
   })
 
   after(async () => {
@@ -82,6 +82,7 @@ describe('Download and run a local classifier', function () {
 
   async function open(env: Record<string, string | undefined>): Promise<void> {
     resetUserData()
+    writeFileSync(LOG, '')
     seedEmptyProject(process.cwd(), 'e2e-classifier-install')
     await restartWith({ ...base, ...env })
     await $('.prompt-input').waitForExist({ timeout: 30_000 })
@@ -89,6 +90,10 @@ describe('Download and run a local classifier', function () {
     await $('#settings-dialog button[data-section="classifiers"]').click()
     await $('#settings-classifiers-host').waitForDisplayed()
     await $('[data-local-id="winnow"]').waitForDisplayed({ timeout: 10_000 })
+    // Check this launch before confirming a download, including in the failure cases.
+    const calls = readFileSync(LOG, 'utf8')
+    assert.match(calls, /^git --version$/m)
+    assert.match(calls, /^python3 --version$/m)
   }
 
   async function phase(): Promise<string> {
@@ -129,11 +134,18 @@ describe('Download and run a local classifier', function () {
     await saveElementScreenshot('#confirm-dialog', 'settings-classifiers-install-confirm.png')
     // Declining downloads nothing.
     await $('#confirm-dialog .confirm-dialog-cancel').click()
-    // Detection only asks each tool for its version; nothing is cloned or set up until confirmed.
+    // The workspace also checks its Git root and origin with the same fake binary.
+    // Allow only those reads and version probes before confirming the installation.
+    const workspaceRead =
+      /^git --no-pager(?: -c [^ ]+)* (?:remote get-url origin|rev-parse --is-inside-work-tree)$/
+    assert.equal(existsSync(join(CACHE, 'winnow')), false)
     assert.deepEqual(
       readFileSync(LOG, 'utf8')
         .split('\n')
-        .filter((line) => line && !line.endsWith('--version')),
+        .filter(
+          (line) =>
+            line && !/^(?:git|uv|python3) --version$/.test(line) && !workspaceRead.test(line),
+        ),
       [],
       'nothing was downloaded before the person confirmed',
     )
