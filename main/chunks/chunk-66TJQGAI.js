@@ -31616,14 +31616,13 @@ function createMachinesOverview(options) {
     { class: "machines-overview" },
     el("legend", {}, "Your machines"),
     el(
-      "p",
-      { class: "settings-fieldset-desc" },
-      "Saved SSH machines and paired Copse machines, their connection status, and what you can use them for. ",
-      "Machines reached over SSH use your own SSH setup; paired Copse machines share their models."
+      "div",
+      { class: "machines-overview-header" },
+      el("p", { class: "settings-fieldset-desc" }, "Saved SSH hosts and paired devices."),
+      add
     ),
     sshRows,
-    pairedRows,
-    el("div", { class: "provider-actions" }, add)
+    pairedRows
   );
   return { root, sshRows, pairedRows };
 }
@@ -31676,24 +31675,25 @@ function describeSshMachine(host, context) {
   if (context.agentsOnRemote) capabilities.push("Agents");
   if (context.desktop) capabilities.push("Desktop");
   const target = normalizeSshHost(host.host.slice(host.host.lastIndexOf("@") + 1));
+  const access = { capabilities };
   if (context.trustedHosts.some((trusted) => normalizeSshHost(trusted) === target)) {
-    capabilities.push("Trusted for ssh in Guarded YOLO");
+    access.trustedSsh = true;
   }
   switch (state?.status) {
     case "connected":
-      return { status: "Connected", tone: "ok", capabilities };
+      return { status: "Connected", tone: "ok", ...access };
     case "connecting":
-      return { status: "Connecting\u2026", tone: "idle", capabilities };
+      return { status: "Connecting\u2026", tone: "idle", ...access };
     case "disconnected":
-      return { status: "Connection lost", tone: "warn", capabilities };
+      return { status: "Connection lost", tone: "warn", ...access };
     case "error":
       return {
         status: state.lastError ? `Could not connect: ${state.lastError}` : "Could not connect",
         tone: "warn",
-        capabilities
+        ...access
       };
     default:
-      return { status: "Not connected", tone: "idle", capabilities };
+      return { status: "Not connected", tone: "idle", ...access };
   }
 }
 function describePairedMachine(machine) {
@@ -31708,16 +31708,38 @@ function describePairedMachine(machine) {
       return { status: "Unavailable", tone: "warn", capabilities };
   }
 }
-function machineSummaryElement(summary) {
+function machineSummaryElement(summary, identity) {
+  const status = el(
+    "span",
+    { class: `machine-summary-status machine-summary-${summary.tone}` },
+    summary.status
+  );
+  const uses = el(
+    "ul",
+    { class: "machine-uses", "aria-label": "Can be used for" },
+    ...summary.capabilities.map((label) => el("li", { class: "machine-use" }, label))
+  );
   return el(
     "div",
     { class: "machine-summary" },
-    el("span", { class: `machine-summary-status machine-summary-${summary.tone}` }, summary.status),
-    el(
-      "ul",
-      { class: "machine-uses", "aria-label": "Can be used for" },
-      ...summary.capabilities.map((label) => el("li", { class: "machine-use" }, label))
-    )
+    identity ? el(
+      "div",
+      { class: "machine-summary-title" },
+      el(identity.heading ? "h4" : "strong", {}, identity.name),
+      status
+    ) : status,
+    identity ? el(
+      "div",
+      { class: "machine-summary-meta" },
+      el("span", { class: "machine-summary-address" }, identity.address),
+      el(
+        "span",
+        { class: `machine-summary-kind ${identity.kindClass ?? ""}`.trim() },
+        identity.kind
+      ),
+      uses
+    ) : uses,
+    ...summary.trustedSsh ? [el("span", { class: "machine-summary-trust" }, "Trusted for ssh in Guarded YOLO")] : []
   );
 }
 var init_machine_capabilities = __esm({
@@ -31899,8 +31921,10 @@ function createMachinesSection(api, options = {}) {
         "aria-label": `Model on ${machine.name}`,
         disabled: machine.status !== "connected"
       });
-      for (const model of machine.models)
-        choose.append(el("option", { value: model.id }, `${model.label} \xB7 ${model.model}`));
+      for (const model of machine.models) {
+        const label = model.label === model.model ? model.label : `${model.label} (${model.model})`;
+        choose.append(el("option", { value: model.id }, label));
+      }
       choose.value = selectedModels.get(machine.id) ?? machine.models[0]?.id ?? "";
       choose.addEventListener("change", () => selectedModels.set(machine.id, choose.value));
       const use = el(
@@ -31915,19 +31939,23 @@ function createMachinesSection(api, options = {}) {
       );
       const remove = el(
         "button",
-        { type: "button", class: "ui-btn ui-btn-secondary machine-remove" },
+        {
+          type: "button",
+          class: `ui-btn ${options.list ? "ui-btn-ghost" : "ui-btn-secondary"} machine-remove`
+        },
         "Disconnect"
       );
+      const summary = describePairedMachine(machine);
       const row = el(
         "div",
         { class: "machine-row", "data-machine-id": machine.id },
-        el("h4", {}, machine.name),
-        machineSummaryElement(describePairedMachine(machine)),
-        el(
-          "p",
-          { class: "field-hint machine-connection-status" },
-          `${machine.address} \xB7 ${machine.detail}`
-        ),
+        machineSummaryElement(summary, {
+          name: machine.name,
+          address: machine.address,
+          kind: "Paired",
+          heading: true
+        }),
+        ...machine.detail && machine.detail !== summary.status ? [el("p", { class: "field-hint machine-connection-status" }, machine.detail)] : [],
         el("label", { hidden: !next.featureEnabled }, "Shared model", choose),
         el("div", { class: "provider-actions" }, use, remove)
       );
@@ -47984,7 +48012,7 @@ function createSshWorkspaceSection(api, opts = {}) {
         el(
           "p",
           { class: "field-hint ssh-host-empty" },
-          "No SSH machines yet. Add one below, or open a remote project."
+          opts.hostList ? "No SSH hosts saved." : "No SSH machines yet. Add one below, or open a remote project."
         )
       );
       return;
@@ -47993,24 +48021,23 @@ function createSshWorkspaceSection(api, opts = {}) {
       const row = el("div", { class: "ssh-host-row" });
       const target = host.user ? `${host.user}@${host.host}` : host.host;
       const hasSavedAuthentication = credentialHosts.has(host.id);
+      const machine = describeSshMachine(host, context);
+      const auth = el(
+        "div",
+        { class: hasSavedAuthentication ? "ssh-host-auth ssh-host-auth-saved" : "ssh-host-auth" },
+        hasSavedAuthentication ? "Authentication encrypted by OS keychain" : "Authentication will be requested when you connect"
+      );
+      const showAuth = !opts.hostList || machine.tone === "warn" && !hasSavedAuthentication;
       const summary = el(
         "div",
         { class: "ssh-host-summary" },
-        el(
-          "div",
-          {},
-          el("strong", {}, host.label),
-          `: ${target}`,
-          ...host.copseMachineId ? [el("span", { class: "ssh-host-machine-badge" }, " \xB7 Copse machine")] : []
-        ),
-        machineSummaryElement(describeSshMachine(host, context)),
-        el(
-          "div",
-          {
-            class: hasSavedAuthentication ? "ssh-host-auth ssh-host-auth-saved" : "ssh-host-auth"
-          },
-          hasSavedAuthentication ? "Authentication encrypted by OS keychain" : "Authentication will be requested when you connect"
-        )
+        machineSummaryElement(machine, {
+          name: host.label,
+          address: target,
+          kind: host.copseMachineId ? "Copse machine (SSH)" : "SSH",
+          ...host.copseMachineId ? { kindClass: "ssh-host-machine-badge" } : {}
+        }),
+        ...showAuth ? [auth] : []
       );
       const actions = el(
         "div",
