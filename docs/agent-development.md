@@ -28,9 +28,9 @@ see [backlog snapshot](backlog-snapshot.md) for the groups it reports and how it
 
 Keep a small active queue with an accountable owner for each commitment. Historical plans remain
 design references. The [Shipping quality roadmap](plans/sdlc-improvement-roadmap.md) is tracked in
-[#1373](https://github.com/copse-dev/agent-pane/issues/1373); task-evidence adoption remains open in
-[#2718](https://github.com/copse-dev/agent-pane/issues/2718) until five completed changes demonstrate
-the convention. These records do not establish or change branch-review requirements.
+[#1373](https://github.com/copse-dev/agent-pane/issues/1373).
+The [task-evidence issue](https://github.com/copse-dev/agent-pane/issues/2718) is closed
+and includes a review of the first five hand-offs. Branch review requirements are unchanged.
 
 ### Coordinating two workers
 

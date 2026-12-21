@@ -1,29 +1,25 @@
 # Release-readiness milestone 2
 
-**Status:** Active portfolio; original plan audited on 2026-07-21, tracker consolidated on
-2026-08-26 and owner-triaged on 2026-08-27.
+**Active portfolio.** [Milestone 2](https://github.com/copse-dev/agent-pane/milestone/2)
+is the live release-readiness tracker. On 21 December 2026 it held 45 closed and nine open
+issues. The three originally designated blockers
+[#507](https://github.com/copse-dev/agent-pane/issues/507),
+[#802](https://github.com/copse-dev/agent-pane/issues/802) and
+[#1153](https://github.com/copse-dev/agent-pane/issues/1153) are closed. Check the
+[release runbook](../releasing-macos.md#stable-promotion) and the candidate's own evidence
+before drawing conclusions about distribution or readiness.
 
-**Tracking:** [Milestone 2 — Release readiness](https://github.com/copse-dev/agent-pane/milestone/2)
+The remaining issues at that date cover ACP evaluation (#832), aged profiles (#994), prompt
+caching (#1286), accessibility (#1369), production boundary tests (#1370), task quality
+(#1371), stability disclosure (#1372), the quality roadmap (#1373) and excluded tests (#2719).
 
-This plan covers the milestone's original release-readiness portfolio. The milestone is the
-canonical GA view. After owner triage on 2026-08-27, the live `ga-blocker` set was #507 (signed,
-notarized prerelease evidence), #802 (public distribution/update channel), and #1153
-(append-oriented thread-store writes and benchmark). #507 and #1153 closed on 2026-08-28, so as of
-the 2026-10-30 audit **#802 is the only remaining GA blocker**; its repository side (stable
-candidate, in-place promotion and halting) is described in
-[releasing-macos.md](../releasing-macos.md#stable-promotion), and what remains is the first stable
-release and its rehearsals. #998 and #1728 closed with measured/observed
-performance evidence; #1154 and #1286 remain open milestone follow-ups without the blocker label;
-umbrella #1872 closed as superseded by #1153 and #994. Live issue bodies own the current acceptance
-criteria; the item plans below remain the design record for the original portfolio. The work ranges
-from issue closure to security boundaries and persistent-data migration. Each independently
-releasable phase should be its own pull request, with the issue number in the title and acceptance
-evidence in the description.
+### Reading the original plan
 
-The five macOS signing/notarization secret names were confirmed present in repository Actions
-settings by the release owner on 2026-08-27. Their values remain unverified until the first fresh
-`Release (macOS)` run reaches signing and notarization. The draft `0.1.0-beta.2` candidate checklist
-is [`docs/releases/0.1.0-beta.2.md`](../releases/0.1.0-beta.2.md).
+The August plan below records dependencies and the initial scope. Use live issue bodies for
+acceptance criteria and link each independently releasable change to its own evidence.
+For #994, use the current thread store for the aged profile. The one-time history migration
+was removed in [#1219](https://github.com/copse-dev/agent-pane/pull/1219). A fresh install
+and an upgrade from a supported version need separate evidence.
 
 ## Portfolio decision
 

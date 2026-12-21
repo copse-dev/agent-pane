@@ -1,10 +1,12 @@
 # Local turn worker: turns that outlive the app
 
-**Status: Proposed (25 November 2026). Slice W1 in progress.** Step 2 of the plan that
-[`cross-device-harness-offload.md`](cross-device-harness-offload.md) and
-[`client-server-split.md`](client-server-split.md) step 4 share. It assumes two pieces that
-are already in review: the automatic restart continuation (`interrupted-turn-resume.ts`) and
-the per-thread writer lease (O1, `writer-lease.ts`).
+**Active.** Quit hand-off and desktop reattachment shipped in
+[#4489](https://github.com/copse-dev/agent-pane/pull/4489) and
+[#4492](https://github.com/copse-dev/agent-pane/pull/4492). The resident host became the
+default in [#4673](https://github.com/copse-dev/agent-pane/pull/4673), followed by
+[host-owned background tasks](https://github.com/copse-dev/agent-pane/pull/4681).
+The early slices below describe the route to that deployment. See the
+[worker roadmap](harness-worker-roadmap.md) for the current protocol and lease limits.
 
 ## The problem left after the restart continuation
 

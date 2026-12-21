@@ -1,10 +1,9 @@
 # MCP Apps host support
 
-Status: **Proposed** (2026-10-09). Implementation plan for the full MCP Apps
-enhancement tracked by [#611](https://github.com/copse-dev/agent-pane/issues/611). The docs-only PR
-that added this plan ([#3607](https://github.com/copse-dev/agent-pane/pull/3607)) auto-closed #611 by
-mistake; no MCP Apps host code exists, so #611 remains the owner of this work.
-This document changes no runtime behavior or plugin defaults.
+**Proposed.** [#611](https://github.com/copse-dev/agent-pane/issues/611) is open and
+tracks the full MCP Apps host. The existing HTML canvas became a default plugin in
+[#4082](https://github.com/copse-dev/agent-pane/pull/4082). Its compatibility path and
+the standards-based host have separate acceptance criteria.
 
 Here, “full MCP UI support” means a complete host for the pinned MCP Apps
 standard, including interactive server and conversation actions. Preserve the
