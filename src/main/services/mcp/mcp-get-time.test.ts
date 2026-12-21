@@ -5,13 +5,8 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { Server } from '@modelcontextprotocol/sdk/server/index.js'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-  ReadResourceRequestSchema,
-} from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import { mcpToolVisibleTo } from '@copse/plugin-sdk/mcp-apps-schema.ts'
 import { ToolRegistry, setPermissionGateForTests } from '../tool-registry.ts'
@@ -52,40 +47,33 @@ it('Get Time discovery, text fallback and refresh use the owning thread and ordi
   const path = process.env['COPSE_GET_TIME_HTML']
   const html = path ? await readFile(path, 'utf8') : '<p>Inert fixture</p>'
   if (path) assert.equal(createHash('sha256').update(html).digest('hex'), digest)
-  const server = new Server(
-    { name: 'fixture', version: '1' },
-    { capabilities: { tools: {}, resources: {} } },
-  )
+  const server = new McpServer({ name: 'fixture', version: '1' })
   const client = new Client(
     { name: 'probe', version: '1' },
     { capabilities: { extensions: { 'io.modelcontextprotocol/ui': { mimeTypes: [mimeType] } } } },
   )
   const [left, right] = InMemoryTransport.createLinkedPair()
   let reads = 0
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [
-      {
-        name,
-        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-        annotations: { readOnlyHint: true },
-        _meta: { ui: { resourceUri } },
-      },
-    ],
-  }))
-  server.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => {
-    assert.equal(params.uri, resourceUri)
+  server.registerResource('view', resourceUri, { mimeType }, async (uri) => {
+    assert.equal(uri.href, resourceUri)
     return { contents: [{ uri: resourceUri, mimeType, text: html }] }
   })
-  server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
-    assert.equal(params.name, name)
-    assert.deepEqual(params.arguments, {})
-    const time = reads++ === 0 ? initial : updated
-    return { content: [{ type: 'text', text: time }], structuredContent: { time } }
-  })
+  server.registerTool(
+    name,
+    {
+      inputSchema: z.strictObject({}),
+      annotations: { readOnlyHint: true },
+      _meta: { ui: { resourceUri } },
+    },
+    async () => {
+      const time = reads++ === 0 ? initial : updated
+      return { content: [{ type: 'text', text: time }], structuredContent: { time } }
+    },
+  )
   await server.connect(right)
   try {
     await connectMcpClient(client, left, 2000, 'fixture')
-    assert.deepEqual(server.getClientCapabilities()?.extensions, {
+    assert.deepEqual(server.server.getClientCapabilities()?.extensions, {
       'io.modelcontextprotocol/ui': { mimeTypes: [mimeType] },
     })
     const { tools } = await client.listTools()
@@ -127,7 +115,7 @@ it('Get Time discovery, text fallback and refresh use the owning thread and ordi
         return text
       },
     })
-    const invoke = () =>
+    const invoke = (): ReturnType<ToolRegistry['execute']> =>
       runWithThreadExecutionContext(owner, () =>
         registry.execute(fullName, {}, new AbortController().signal),
       )
@@ -139,17 +127,18 @@ it('Get Time discovery, text fallback and refresh use the owning thread and ordi
     const resource = await client.readResource({ uri: ui.resourceUri })
     assert.deepEqual(resource.contents, [{ uri: resourceUri, mimeType, text: html }])
     assert.deepEqual(extractUiResources([{ type: 'resource', resource: resource.contents[0] }]), [])
-    const refresh = async (attempt: number) => {
+    const refresh = async (attempt: number): Promise<unknown> => {
       const response = await runWithThreadExecutionContext(
         { ...owner, threadId: 'background' },
         invoke,
       )
       if (attempt === 1) {
-        assert.match(String(response), /User rejected/)
+        assert.ok(typeof response === 'string')
+        assert.match(response, /User rejected/)
         assert.equal(reads, 1)
         return { error: { code: -32000, message: 'Refresh declined' } }
       }
-      assert.equal(response, String(fallback).replace(initial, updated))
+      assert.equal(response, fallback.replace(initial, updated))
       return { result: results[1] }
     }
     if (path) {
@@ -159,11 +148,12 @@ it('Get Time discovery, text fallback and refresh use the owning thread and ordi
       })
       const exited = new Promise<void>((resolve, reject) => {
         child.once('error', reject)
-        child.once('close', (code) =>
-          code === 0 ? resolve() : reject(new Error('Get Time browser failed')),
-        )
+        child.once('close', (code) => {
+          if (code === 0) resolve()
+          else reject(new Error('Get Time browser failed'))
+        })
       })
-      const exchange = async () => {
+      const exchange = async (): Promise<void> => {
         child.stdin.write(JSON.stringify({ html, result: results[0] }) + '\n')
         let attempt = 0
         for await (const line of createInterface({ input: child.stdout })) {
