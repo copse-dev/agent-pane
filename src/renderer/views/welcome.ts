@@ -2,6 +2,7 @@ import { el } from '../dom/helpers.ts'
 import type { AppStore } from '@shared/store/store.ts'
 import type { ApiClient } from '../../preload/api.d.ts'
 import { addProject, addRemoteProject, createNewProject } from '../controller/projects.ts'
+import { openSettingsDialog } from './settings/navigation.ts'
 import { showErrorToast } from './toast.ts'
 
 export function mountWelcome(root: HTMLElement, store: AppStore, api: ApiClient): () => void {
@@ -14,11 +15,10 @@ export function mountWelcome(root: HTMLElement, store: AppStore, api: ApiClient)
     { class: 'welcome-open-btn welcome-open-remote-btn' },
     'Open Remote Folder',
   )
-  const keyHint = el(
-    'p',
-    { class: 'welcome-hint' },
-    'Configure cloud API keys and local models in Settings, or complete the setup guide when Copse opens.',
-  )
+  const connect = el('button', { class: 'welcome-open-btn', type: 'button' }, 'Connect a model')
+  connect.addEventListener('click', () => {
+    openSettingsDialog('general')
+  })
   const agentHint = el(
     'p',
     { class: 'welcome-hint' },
@@ -33,7 +33,7 @@ export function mountWelcome(root: HTMLElement, store: AppStore, api: ApiClient)
     newBtn,
     openBtn,
     openRemoteBtn,
-    keyHint,
+    connect,
     agentHint,
   )
   root.append(card)

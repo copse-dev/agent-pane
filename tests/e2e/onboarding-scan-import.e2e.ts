@@ -145,11 +145,21 @@ describe('onboarding: scan finds keys and local servers', () => {
     await browser.waitUntil(
       async () =>
         browser.execute(
-          () => document.querySelector<HTMLDialogElement>('#onboarding-dialog')?.open === false,
+          () =>
+            document.querySelector<HTMLDialogElement>('#onboarding-dialog')?.open === false ||
+            document.querySelector<HTMLElement>('#onboarding-save-error')?.hidden === false,
         ),
       { timeout: 30_000, timeoutMsg: 'onboarding did not close after finish' },
     )
 
+    if (await $('#onboarding-save-error').isDisplayed()) {
+      // A runner without secure storage keeps the refused key visible. The
+      // successfully imported server still supplies the local defaults.
+      await expect($('#onboarding-save-error')).toHaveText(expect.stringContaining('anthropic'))
+      await expect($('#onboarding-skip')).toHaveText('Continue with saved connections')
+      await $('#onboarding-skip').click()
+      await $('#onboarding-dialog').waitForDisplayed({ reverse: true })
+    }
     const settings = readSeededSettings()
     expect(settings['onboardingCompleted']).toBe(true)
     expect(settings['envKeyAutoDetectEnabled']).toBe(true)

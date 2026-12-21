@@ -1327,20 +1327,9 @@ const NEW_PROJECT_STARTER_PROMPT =
 export async function createNewProject(store: AppStore, api: ApiClient): Promise<boolean> {
   const { openNewProjectDialog } = await import('../views/new-project-dialog.ts')
   const inferred = lastProjectDirectory(store)
-  const home = await api.workspace.getHomeDirectory()
-  const parentDir = inferred !== '' ? inferred : home
-  const picked = await openNewProjectDialog(api, parentDir)
-  if (!picked) return false
-  // Scaffolding rejects on ordinary user mistakes ("Folder already exists and is
-  // not empty", an unwritable parent), and every call site fires this as a
-  // floating promise — without this the dialog just closes and nothing happens.
-  let root: string
-  try {
-    root = await api.workspace.createNewProject(picked.name, picked.parentDir)
-  } catch (err: unknown) {
-    showErrorToast('Could not create project', err)
-    return false
-  }
+  const parentDir = inferred || (await api.workspace.getHomeDirectory().catch(() => ''))
+  const root = await openNewProjectDialog(api, parentDir)
+  if (!root) return false
   await addProjectFromPath(store, api, root)
   // Activation creates a blank thread when the project has none; seed that new
   // thread (or, if one already existed, the active one) with the starter prompt.

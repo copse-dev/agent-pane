@@ -111,7 +111,10 @@ function stubApi(state: StubState): ApiClient {
       }> => {
         state.ops.push('importEnvKeys')
         state.importedProviders.push(providers ?? [])
-        return { imported: [], skipped: [] }
+        return {
+          imported: (providers ?? []).map((provider) => ({ provider, source: 'environment' })),
+          skipped: [],
+        }
       },
       extraProviders: async (): Promise<ExtraProvider[]> => {
         state.ops.push('extraProviders')
