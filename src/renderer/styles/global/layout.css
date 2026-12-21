@@ -193,6 +193,9 @@
   color: var(--text-secondary);
   font-size: var(--font-size-xs);
 }
+.projects-sort-btn[hidden] {
+  display: none;
+}
 .projects-filter-btn:hover,
 .projects-filter-btn.is-filtering {
   color: var(--text-primary);
