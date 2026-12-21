@@ -559,25 +559,32 @@ describe('restore user work after a follow-up and restart', function () {
     await $('.git-changes-restore-btn').click()
     await expect($('#confirm-dialog')).toBeDisplayed()
     await $('.confirm-dialog-confirm').click()
-    await browser.waitUntil(
-      async () => readFileSync(join(root, 'draft.txt'), 'utf8') === userDraft,
-      { timeout: 10_000, timeoutMsg: 'the expiration fixture did not restore the user draft' },
-    )
-    await expect($('.git-changes-restore-btn')).toBeDisplayed()
+    // The first file can be back while later restores still have Linux
+    // sandbox mount points in the checkout. Wait for the whole operation.
+    await expect($('.toast')).toHaveText('Restored 3 files.')
+    await expect($('.git-changes-restore-btn')).toBeEnabled()
     const bindingPath = await currentRestoreBindingPath()
     assert.ok(existsSync(bindingPath))
-    const draft = readFileSync(join(root, 'draft.txt'), 'utf8')
+    assert.equal(readFileSync(join(root, 'draft.txt'), 'utf8'), userDraft)
     const index = git('ls-files', '--stage')
-    const status = git('status', '--porcelain')
+    const status = 'M draft.txt\n?? new-file.txt\n?? new-user-note.txt'
+    assert.equal(git('status', '--porcelain'), status)
     // Reproduce expiration at the Git boundary. Retention ordering and the
     // ten-ref cap are exercised by the service tests with real repositories.
-    for (const ref of git('for-each-ref', '--format=%(refname)', 'refs/copse/backups/').split('\n'))
-      if (ref) git('update-ref', '-d', ref)
+    for (const ref of git('for-each-ref', '--format=%(refname)', 'refs/copse/backups/').split(
+      '\n',
+    )) {
+      assert.equal(
+        git('ls-tree', '-r', '--name-only', ref),
+        'draft.txt\nnew-file.txt\nnew-user-note.txt\nnotes.txt\nuntracked.txt',
+      )
+      git('update-ref', '-d', ref)
+    }
     await browser.reloadSession()
     await $('.prompt-input').waitForExist({ timeout: 30_000 })
     await openLocalReview()
     await waitForRetiredRestorePoint(bindingPath)
-    assert.equal(readFileSync(join(root, 'draft.txt'), 'utf8'), draft)
+    assert.equal(readFileSync(join(root, 'draft.txt'), 'utf8'), userDraft)
     assert.equal(git('ls-files', '--stage'), index)
     assert.equal(git('status', '--porcelain'), status)
     await saveSettledChangesScreenshot(
