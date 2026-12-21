@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { $, browser, expect } from '@wdio/globals'
+import { assertSettingsControlsVisible } from './helpers/settings-geometry.ts'
 import {
   classify,
   CLASSIFIER_TEST_REQUEST,
@@ -127,6 +128,17 @@ describe('Machines settings', function () {
     await button.scrollIntoView({ block: 'center' })
     await button.click()
   }
+  async function captureLockedPairing(): Promise<void> {
+    // Both paths can show the Network list. Keep the runner's LAN address out of the capture.
+    await $('[name="machineSharingAddress"]').selectByAttribute('value', '127.0.0.1')
+    await $('.machine-pair-controls').scrollIntoView({ block: 'center' })
+    await assertSettingsControlsVisible(
+      '[name="machineInvitation"]',
+      '.machine-pair',
+      '.machine-secure-storage',
+    )
+    await saveElementScreenshot('#settings-dialog', 'settings-machines-locked.png')
+  }
   async function setExperiment(enabled: boolean, capture = false): Promise<void> {
     await $('#settings-dialog button[data-section="experimental"]').click()
     const toggle = $('[name="remoteSystemOneModelsEnabled"]')
@@ -170,13 +182,18 @@ describe('Machines settings', function () {
       ),
       /Enable Remote System One/,
     )
+    await expect($('.machine-feature-hint')).toHaveText(
+      expect.stringContaining('SSH workspaces are still available.'),
+    )
+    await $('.machine-feature-hint').scrollIntoView({ block: 'center' })
+    await assertSettingsControlsVisible('.machine-feature-hint')
     await saveElementScreenshot('#settings-dialog', 'settings-machines-disabled.png')
     await setExperiment(true, true)
     if (!state.secureStorage) {
       // A headless Linux runner without a keyring must refuse pairing, not use a test-only bypass.
       await expect($('.machine-pair')).toBeDisabled()
       await expect($('.machine-secure-storage')).toHaveText(expect.stringContaining('Unlock'))
-      await saveElementScreenshot('#settings-dialog', 'settings-machines-locked.png')
+      await captureLockedPairing()
       return
     }
     await $('[name="machineInvitation"]').setValue('invalid')
@@ -383,13 +400,6 @@ describe('Machines settings', function () {
     )
     await click('[name="machineSharingEnabled"]')
     await expect($('.machine-sharing-save')).toBeDisabled()
-    // The Network list defaults to this host's LAN address, visible at the
-    // foot of the capture and different on every runner.
-    await $('[name="machineSharingAddress"]').selectByAttribute('value', '127.0.0.1')
-    await browser.execute(() => {
-      const content = document.querySelector('#settings-dialog .settings-content')
-      if (content) content.scrollTop = 0
-    })
-    await saveElementScreenshot('#settings-dialog', 'settings-machines-locked.png')
+    await captureLockedPairing()
   })
 })
