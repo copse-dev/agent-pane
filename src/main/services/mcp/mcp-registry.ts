@@ -3,8 +3,11 @@ import { readPluginSettingValue } from '../plugins/plugin-settings-read.ts'
 import { errorMessage } from '@shared/errors.ts'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js'
+import {
+  Client as HttpClient,
+  StreamableHTTPClientTransport,
+  type OAuthClientProvider,
+} from '@modelcontextprotocol/client'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import * as fs from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -37,7 +40,6 @@ import {
   type FlattenOptions,
 } from './mcp-schema.ts'
 import { isMcpSignInRequiredError, storedMcpOAuthProvider } from './mcp-oauth.ts'
-import { asProtocolTransport } from './streamable-http-transport.ts'
 import { createBundledMcpServers, CANVAS_SERVER_NAME } from './bundled-mcp-server.ts'
 import { dispatchCanvasArtefacts } from '../canvas-dispatch.ts'
 import { getActiveRunThread } from '../thread-models.ts'
@@ -108,9 +110,12 @@ export function setMcpServerUserEnabled(name: string, enabled: boolean): Promise
   })
 }
 
+type ToolClient = Client | HttpClient
+type ToolResult = Awaited<ReturnType<ToolClient['callTool']>>
+
 interface ActiveServer {
   config: McpServerConfig
-  client: Client
+  client: ToolClient
 }
 
 interface McpToolMeta {
@@ -429,9 +434,9 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
  * background and a stdio server's process outlives the attempt (one orphan per
  * reload of a server that is slow to start).
  */
-export async function connectMcpClient(
-  client: Client,
-  transport: Transport,
+export async function connectMcpClient<T>(
+  client: { connect(transport: T): Promise<void>; close(): Promise<void> },
+  transport: T,
   ms: number,
   label: string,
 ): Promise<void> {
@@ -496,28 +501,10 @@ function markSignInRequired(serverName: string): void {
   for (const listener of statusListeners) listener(snapshot)
 }
 
-async function createTransport(
+async function createStdioTransport(
   cfg: McpServerConfig,
-  authProvider: OAuthClientProvider | undefined,
   projectWorkspace: string | null,
 ): Promise<CreatedTransport> {
-  if (cfg.transport === 'http') {
-    if (cfg.url === undefined) {
-      throw new Error(`MCP server "${cfg.name}" uses http transport but has no url`)
-    }
-    const agentPluginSource = agentPluginIdForMcpSource(cfg.source) !== undefined
-    const transport = new StreamableHTTPClientTransport(new URL(cfg.url), {
-      ...(authProvider ? { authProvider } : {}),
-      requestInit: {
-        ...(cfg.headers ? { headers: cfg.headers } : {}),
-        // Configured Agent Plugin headers are scoped to the declared origin.
-        // Refusing redirects prevents fetch from forwarding them to another
-        // origin without the explicit authorization §7.2.1 requires.
-        ...(agentPluginSource ? { redirect: 'error' as const } : {}),
-      },
-    })
-    return { transport: asProtocolTransport(transport), stderrOutput: () => '' }
-  }
   if (cfg.command === undefined) {
     throw new Error(`MCP server "${cfg.name}" uses stdio transport but has no command`)
   }
@@ -584,19 +571,19 @@ export function mcpToolResultText(content: unknown, options: FlattenOptions): st
  */
 async function registerClientTools(
   registry: ToolRegistry,
-  client: Client,
+  client: ToolClient,
   server: Omit<McpPermissionTarget, 'toolName'>,
 ): Promise<string[]> {
   const { tools } = await client.listTools()
   return registerListedTools(registry, client, server, tools, false)
 }
 
-type ListedTools = Awaited<ReturnType<Client['listTools']>>['tools']
+type ListedTools = Awaited<ReturnType<ToolClient['listTools']>>['tools']
 
 /** Register tools already listed from a client; synchronous so callers can check staleness first. */
 function registerListedTools(
   registry: ToolRegistry,
-  client: Client,
+  client: ToolClient,
   server: Omit<McpPermissionTarget, 'toolName'>,
   tools: ListedTools,
   bundled: boolean,
@@ -644,19 +631,17 @@ function registerListedTools(
           server.serverName === XCODEBUILD_MCP_SERVER_NAME
             ? xcodeBuildMcpToolTimeoutMs(tool.name)
             : undefined
-        let result: Awaited<ReturnType<Client['callTool']>>
+        let result: ToolResult
         try {
           // An MCP server is its own process and may write anywhere, so the
           // call holds an unscoped worktree writer lease for its duration.
-          result = await withWorktreeWriter(null, () =>
-            client.callTool(
-              {
-                name: tool.name,
-                arguments: isRecord(preparedArgs) ? preparedArgs : {},
-              },
-              undefined,
-              { signal, ...(timeout === undefined ? {} : { timeout }) },
-            ),
+          const params = { name: tool.name, arguments: isRecord(preparedArgs) ? preparedArgs : {} }
+          const options = { signal, ...(timeout === undefined ? {} : { timeout }) }
+          // SDK v1 takes a result schema before options. v2 takes options directly.
+          result = await withWorktreeWriter<ToolResult>(null, () =>
+            client instanceof HttpClient
+              ? client.callTool(params, options)
+              : client.callTool(params, undefined, options),
           )
         } catch (error) {
           if (signInTargets.has(server.serverName) && isMcpSignInRequiredError(error)) {
@@ -810,15 +795,32 @@ async function connectServer(
     // Inside the try: a config that names an unusable URL is this server's
     // error, not a rejection that stops every other server's status.
     authProvider = oauthProviderFor(cfg)
-    const created = await createTransport(cfg, authProvider, projectWorkspace)
-    stderrOutput = created.stderrOutput
-    const client = new Client({ name: 'copse-panel', version: '0.1.0' }, { capabilities: {} })
-    await connectMcpClient(
-      client,
-      created.transport,
-      CONNECT_TIMEOUT_MS,
-      `Connecting to "${cfg.name}"`,
-    )
+    const info = { name: 'copse-panel', version: '0.1.0' }
+    const label = `Connecting to "${cfg.name}"`
+    let client: ToolClient
+    if (cfg.transport === 'http') {
+      if (cfg.url === undefined)
+        throw new Error(`MCP server "${cfg.name}" uses http transport but has no url`)
+      const plugin = agentPluginIdForMcpSource(cfg.source) !== undefined
+      const transport = new StreamableHTTPClientTransport(new URL(cfg.url), {
+        ...(authProvider ? { authProvider } : {}),
+        redirectPolicy: 'same-origin',
+        requestInit: {
+          ...(cfg.headers ? { headers: cfg.headers } : {}),
+          // Agent Plugin headers are scoped to the declared endpoint (§7.2.1).
+          ...(plugin ? { redirect: 'error' } : {}),
+        },
+      })
+      // Probe server/discover once and let the SDK fall back to initialize
+      // before listing tools. Never retry a tool invocation to negotiate.
+      client = new HttpClient(info, { capabilities: {}, versionNegotiation: { mode: 'auto' } })
+      await connectMcpClient(client, transport, CONNECT_TIMEOUT_MS, label)
+    } else {
+      const created = await createStdioTransport(cfg, projectWorkspace)
+      stderrOutput = created.stderrOutput
+      client = new Client(info, { capabilities: {} })
+      await connectMcpClient(client, created.transport, CONNECT_TIMEOUT_MS, label)
+    }
 
     // A newer load/teardown superseded us while connecting — close this client
     // instead of pushing it (and its child process) into the live set.

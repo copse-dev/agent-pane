@@ -326,6 +326,7 @@
     "@eslint/js": "^10.0.1",
     "@grpc/grpc-js": "^1.14.6",
     "@lmstudio/sdk": "^2.0.0",
+    "@modelcontextprotocol/client": "2.6.0",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@novnc/novnc": "1.7.0",
     "@resvg/resvg-js": "^2.6.2",

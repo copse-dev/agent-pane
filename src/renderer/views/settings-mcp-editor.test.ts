@@ -154,6 +154,31 @@ describe('settings → MCP server editor', () => {
     assert.equal(qsRequired(document, '#mcp-server-editor').hidden, true)
   })
 
+  it('saves HTTP headers from the active transport fields', async () => {
+    const calls = await openMcp()
+    qsRequired<HTMLButtonElement>(document, '#mcp-add-btn').click()
+    const transport = qsRequired<HTMLSelectElement>(document, '#mcp-editor-transport')
+    transport.value = 'http'
+    transport.dispatchEvent(new Event('change', { bubbles: true }))
+    type('#mcp-editor-name', 'remote')
+    type('#mcp-editor-url', 'https://example.test/mcp')
+    const http = qsRequired(document, '[data-transport="http"]')
+    qsRequired<HTMLButtonElement>(
+      http,
+      '.mcp-editor-secrets button:not(.mcp-editor-secret-remove)',
+    ).click()
+    type('[data-transport="http"] .mcp-editor-secret-key', 'X-Fixture')
+    type('[data-transport="http"] .mcp-editor-secret-value', 'local')
+    qsRequired<HTMLButtonElement>(document, '#mcp-editor-save').click()
+    await flush()
+    assert.deepEqual(calls.saves.at(0)?.input, {
+      transport: 'http',
+      name: 'remote',
+      url: 'https://example.test/mcp',
+      headers: [{ key: 'X-Fixture', value: 'local' }],
+    })
+  })
+
   it('edits without resending a stored secret it was never given', async () => {
     const calls = await openMcp()
     qsRequired<HTMLButtonElement>(

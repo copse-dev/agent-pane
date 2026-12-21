@@ -31,7 +31,11 @@ import {
   UnauthorizedError,
   type OAuthClientProvider,
 } from '@modelcontextprotocol/sdk/client/auth.js'
-import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import {
+  SdkHttpError,
+  UnauthorizedError as HttpUnauthorizedError,
+  type OAuthClientProvider as HttpOAuthProvider,
+} from '@modelcontextprotocol/client'
 import type {
   OAuthClientInformationMixed,
   OAuthClientMetadata,
@@ -79,7 +83,8 @@ export function isMcpSignInRequiredError(error: unknown): boolean {
   return (
     error instanceof McpSignInRequiredError ||
     error instanceof UnauthorizedError ||
-    (error instanceof StreamableHTTPError && error.code === 401)
+    error instanceof HttpUnauthorizedError ||
+    (error instanceof SdkHttpError && error.status === 401)
   )
 }
 
@@ -127,7 +132,7 @@ function toRecordClient(
 export function storedMcpOAuthProvider(
   serverUrl: string,
   store?: McpOAuthStoreDependencies,
-): OAuthClientProvider | undefined {
+): HttpOAuthProvider | undefined {
   const initial = readMcpOAuthRecord(serverUrl, store)
   if (!initial?.tokens) return undefined
   const identity = initial.serverUrl
