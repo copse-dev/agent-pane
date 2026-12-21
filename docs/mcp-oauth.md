@@ -77,8 +77,14 @@ An admitted agent turn keeps its originating MCP connection, tool definitions,
 read-only hints and exact permission identities until its work ends. Changing
 the project shown in the window connects that project's servers for new turns;
 it does not interrupt another project's pending call or route that turn's next
-call through the newly selected project. A background turn starting offscreen
-uses its own project's approved configuration and sandbox for project servers.
+call through the newly selected project.
+
+Each top-level turn that starts offscreen opens its own connections using its
+project's approved configuration and sandbox for project servers. Concurrent
+offscreen turns in the same project can start separate server processes.
+Configured servers connect in parallel. The turn waits for discovery, with
+a 30-second connection timeout per server.
+
 User and plugin stdio servers keep their explicit working directory or default
 to the account home, regardless of the selected project.
 Ordinary Copse tools and saved allow/ask/block policy remain live.
