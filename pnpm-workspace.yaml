@@ -51,6 +51,8 @@ overrides:
   body-parser@2: 2.4.0
   node-forge: 1.4.2
   cross-spawn@7: 7.1.2
+  # electron-builder and its macOS packaging helpers still request plist 3.
+  plist@3: 5.0.1
 
 # Dependabot's `cooldown.default-days: 7` (.github/dependabot.yml) runs pnpm
 # with --config.minimumReleaseAge=10080, which makes pnpm refuse to resolve
@@ -83,6 +85,7 @@ minimumReleaseAgeExclude:
   - body-parser
   - node-forge
   - cross-spawn
+  - plist
 
 # adm-zip 0.6.1 fixes the declared-size allocation advisory and includes the
 # destination-symlink protections previously carried as a local patch. The
