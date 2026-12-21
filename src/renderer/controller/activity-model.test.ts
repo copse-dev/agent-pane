@@ -87,6 +87,36 @@ function metadataOnly(id: string, patch: Partial<Thread> = {}): Thread {
 }
 
 describe('deriveActivity', () => {
+  it('searches names before the recent cap without searching commands or transcripts', () => {
+    const threads = Array.from({ length: RECENT_ROW_LIMIT + 2 }, (_, i) =>
+      info(String(i), { title: i === 0 ? 'Refresh docs' : 'Release', unreadAt: i + 1 }),
+    )
+    const state = input({ threads, approvals: [approval('approval', '1', 100)] })
+    assert.equal(
+      group(deriveActivity(state), 'recent').rows.some((row) => row.threadId === '0'),
+      false,
+    )
+    const result = deriveActivity({ ...state, query: '  DOCS  alpha ' })
+    assert.deepEqual(
+      group(result, 'recent').rows.map((row) => row.threadId),
+      ['0'],
+    )
+    assert.equal(group(result, 'needs-you').total, 0)
+    assert.equal(group(deriveActivity({ ...state, query: 'printf' }), 'needs-you').total, 0)
+    assert.deepEqual(deriveActivity({ ...state, query: '  ' }), deriveActivity(state))
+  })
+
+  it('includes matching schedule names and requests without a known thread', () => {
+    const state = input({
+      threads: [
+        info('job', { schedule: { id: 'build', name: 'Nightly build' }, status: 'running' }),
+      ],
+      approvals: [approval('orphan', undefined, 100)],
+    })
+    assert.equal(group(deriveActivity({ ...state, query: 'nightly' }), 'working').total, 1)
+    assert.equal(group(deriveActivity({ ...state, query: 'no thread' }), 'needs-you').total, 1)
+  })
+
   it('keeps normal run states while an interruption is shown honestly', () => {
     const groups = deriveActivity(
       input({

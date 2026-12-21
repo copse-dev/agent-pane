@@ -240,6 +240,90 @@ describe('activity home', () => {
   })
 })
 
+describe('activity search', () => {
+  it('keeps the project scope and caret while work changes and restores folds on clear', () => {
+    const { pane, home, setApprovals } = mount(
+      [thread('local', { title: 'Audit copy', status: 'running' }), thread('review')],
+      {
+        background: [
+          { projectId: 'p2', thread: thread('other', { title: 'Audit docs', status: 'running' }) },
+        ],
+      },
+    )
+    home.setShown(true)
+    const field = pane.querySelector<HTMLInputElement>('.activity-search input')
+    assert.ok(field)
+    field.focus()
+    field.value = 'audit'
+    field.dispatchEvent(new window.Event('input'))
+    assert.deepEqual(rows(pane).sort(), ['Audit copy', 'Audit docs'])
+    field.setSelectionRange(2, 2)
+    setApprovals([approval('r1', 'review')])
+    assert.equal(document.activeElement, field)
+    assert.equal(field.selectionStart, 2)
+    assert.match(
+      pane.querySelector('.activity-search-feedback')?.textContent ?? '',
+      /1 request outside/,
+    )
+    assert.equal(pane.querySelector('.activity-quiet'), null)
+    assert.match(card(pane, 'all').textContent, /1 need/)
+    card(pane, 'p2').click()
+    assert.deepEqual(rows(pane), ['Audit docs'])
+    const clear = pane.querySelector<HTMLButtonElement>('.activity-search-clear')
+    assert.ok(clear)
+    clear.click()
+    assert.equal(document.activeElement, field)
+    assert.equal(field.value, '')
+    assert.equal(toggle(pane, 'working').getAttribute('aria-expanded'), 'false')
+    assert.equal(card(pane, 'p2').getAttribute('aria-pressed'), 'true')
+  })
+
+  it('preserves a folded request through a search but reveals a new matching request', () => {
+    const first = approval('first', 'build')
+    const { pane, home, setApprovals } = mount([thread('build'), thread('review')], {
+      approvals: [first],
+    })
+    home.setShown(true)
+    const field = pane.querySelector<HTMLInputElement>('.activity-search input')
+    assert.ok(field)
+    function filter(value: string): void {
+      assert.ok(field)
+      field.value = value
+      field.dispatchEvent(new window.Event('input'))
+    }
+
+    toggle(pane, 'needs-you').click()
+    filter('review')
+    filter('')
+    assert.deepEqual(rows(pane), [], 'hiding an existing request does not make it new')
+
+    filter('review')
+    setApprovals([first, approval('second', 'review')])
+    assert.deepEqual(rows(pane), ['review'])
+    filter('')
+    assert.deepEqual(rows(pane).sort(), ['build', 'review'])
+  })
+
+  it('shows zero matches without switching to an idle composer or persisting a query', () => {
+    const { pane, home } = mount([thread('build', { status: 'running' })])
+    home.setShown(true)
+    const field = pane.querySelector<HTMLInputElement>('.activity-search input')
+    assert.ok(field)
+    field.value = 'not here'
+    field.dispatchEvent(new window.Event('input'))
+    assert.match(
+      pane.querySelector('.activity-search-empty')?.textContent ?? '',
+      /No matching activity/,
+    )
+    assert.equal(pane.classList.contains('is-activity-idle'), false)
+    assert.equal(pane.querySelector('.activity-empty'), null)
+    home.setShown(false)
+    home.setShown(true)
+    assert.equal(field.value, '')
+    assert.ok(toggle(pane, 'working'))
+  })
+})
+
 describe('activity home groups', () => {
   it('starts with Working folded, naming how many it holds, and unfolds on a click', () => {
     const { pane, home } = mount([
@@ -468,7 +552,7 @@ describe('activity home project strip', () => {
       (node) => node.textContent,
     )
     assert.deepEqual(names, ['All projects', 'workspace', 'docs-site'], 'attention first')
-    assert.match(card(pane, 'all').textContent, /1 need you/)
+    assert.match(card(pane, 'all').textContent, /1 needs you/)
     assert.match(card(pane, 'all').textContent, /2 working/)
     assert.equal(card(pane, 'all').getAttribute('aria-pressed'), 'true')
   })
@@ -542,7 +626,7 @@ describe('activity home project strip', () => {
     })
     home.setShown(true)
     assert.equal(pane.querySelectorAll('.activity-row[data-state="needs-approval"]').length, 1)
-    assert.match(card(pane, 'all').textContent, /1 need you/)
+    assert.match(card(pane, 'all').textContent, /1 needs you/)
     assert.doesNotMatch(card(pane, 'all').textContent, /All clear/)
   })
 
