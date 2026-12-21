@@ -51,6 +51,15 @@ overrides:
   body-parser@2: 2.4.0
   node-forge: 1.4.2
   cross-spawn@7: 7.1.2
+  # GHSA-rwwr-mcmf-whxp: plist <5.0.1. electron-builder (app-builder-lib),
+  # @electron/osx-sign and @electron/universal still request plist 3.1.0 to
+  # read and write Info.plist and entitlements while packaging for macOS. plist
+  # 5 is ESM-only; those CommonJS callers load it through Node 24's
+  # require(esm) and use only its named parse and build exports. build output
+  # is unchanged; parse returns <data> as a Uint8Array instead of a Buffer, and
+  # none of those callers reads <data> values. Remove when they request
+  # plist >=5.0.1 themselves.
+  plist@<5.0.1: 5.2.2
 
 # Dependabot's `cooldown.default-days: 7` (.github/dependabot.yml) runs pnpm
 # with --config.minimumReleaseAge=10080, which makes pnpm refuse to resolve
@@ -83,6 +92,7 @@ minimumReleaseAgeExclude:
   - body-parser
   - node-forge
   - cross-spawn
+  - plist
 
 # adm-zip 0.6.1 fixes the declared-size allocation advisory and includes the
 # destination-symlink protections previously carried as a local patch. The
