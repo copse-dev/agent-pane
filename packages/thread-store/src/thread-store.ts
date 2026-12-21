@@ -3930,10 +3930,19 @@ export function discardPristineProjectThread(
   threadId: string,
   stillInactive: () => boolean,
 ): Promise<boolean> {
-  return runStoreWrite(projectId, () => {
+  return runStoreWrite(projectId, async () => {
     const dir = threadDir(projectId, threadId)
     assertStorePath(dir)
-    if (!existsSync(dir)) return true
+    // A child may still point to an apparently empty parent. Inspect sibling
+    // metadata (including archived chats) under the same serialized write as
+    // deletion. Unreadable metadata cannot establish that the parent is unused.
+    const siblings = listThreadIds(projectId).filter((id) => id !== threadId)
+    const safe = await mapConcurrent(siblings, async (id) => {
+      const meta = parseMeta(await readOrNull(join(threadDir(projectId, id), META_FILE)))
+      return meta !== null && meta.id === id && meta.sideChat?.parentThreadId !== threadId
+    })
+    if (!safe.every(Boolean)) return false
+    if (!existsSync(dir)) return stillInactive()
     const files = readdirSync(dir, { withFileTypes: true })
     if (
       files.length !== 2 ||

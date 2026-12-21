@@ -386,7 +386,7 @@ export function registerThreadHandlers(
           !hasTerminalSessions(tid) &&
           !hasThreadBackgroundProcesses(owner) &&
           !hasBackgroundProcessRecord(owner) &&
-          threadDeletionRuntime.hasExternalWork?.(pid, tid) !== true &&
+          threadDeletionRuntime.hasExternalWork?.(pid, tid) === false &&
           !getAutomationService()
             .list(pid)
             .some((schedule) => schedule.lastCreatedThreadId === tid) &&

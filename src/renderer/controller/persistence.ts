@@ -346,7 +346,9 @@ function metaPatch(prev: ThreadMeta, next: ThreadMeta): Partial<ThreadMeta> {
 // never mistakes the other project's threads for deletions.
 const persistedMeta = new Map<string, Map<string, ThreadMeta>>()
 
-type PendingThreadWrite = { kind: 'save'; thread: Thread; meta: ThreadMeta } | { kind: 'delete' }
+type PendingThreadWrite =
+  | { kind: 'save'; thread: Thread; meta: ThreadMeta }
+  | { kind: 'delete'; store?: AppStore }
 
 // These are targets, not acknowledgements. Comparing against the latest queued
 // target coalesces repeated autosave events, while executing against persistedMeta
@@ -463,6 +465,13 @@ export function acceptRuntimeThreadMeta(
   }
 }
 
+export function isBlankDiscardRefusal(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.message.endsWith('The conversation is not an unused new thread.')
+  )
+}
+
 /** Queue one target, updating the acknowledged baseline only after success. */
 function queueThreadWrite(
   api: Pick<ApiClient, 'threads'>,
@@ -492,13 +501,27 @@ function queueThreadWrite(
           try {
             await api.threads.delete(projectId, threadId, 'blank-only')
           } catch (error) {
-            // A stale renderer may have pruned a row main knows is occupied.
-            // Leave its durable data alone. It returns on the next reload.
-            if (
-              !(error instanceof Error) ||
-              !error.message.includes('The conversation is not an unused new thread.')
-            )
-              throw error
+            if (!isBlankDiscardRefusal(error)) throw error
+            // A switch optimistically pruned a row that main still owns.
+            // Restore its durable metadata without switching focus or retrying
+            // a destructive operation. Never write an empty transcript over it.
+            const store = target.store
+            if (store && store.getState().activeProjectId === projectId) {
+              const saved = (await api.threads.loadProject(projectId)).find(
+                (row) => row.id === threadId,
+              )
+              const state = store.getState()
+              if (
+                saved &&
+                state.activeProjectId === projectId &&
+                !state.threads.some((row) => row.id === threadId)
+              ) {
+                acknowledgeMetadata(projectId, threadId, metaOf(saved))
+                store.setState({ threads: [...state.threads, { ...saved, messagesLoaded: false }] })
+                store.emit('threads_changed')
+                return
+              }
+            }
           }
         }
         acknowledgeMetadata(projectId, threadId, null)
@@ -578,7 +601,12 @@ export function persistThreadMetadataNow(
  * when it runs: a failed create must not turn the next save into an update of a
  * thread that does not exist. Rejected targets stay dirty for an unchanged flush.
  */
-function reconcileThreads(api: ApiClient, projectId: string, threads: Thread[]): Promise<void> {
+function reconcileThreads(
+  api: ApiClient,
+  projectId: string,
+  threads: Thread[],
+  store?: AppStore,
+): Promise<void> {
   const previous = new Map(persistedMeta.get(projectId))
   for (const [id, queue] of pendingThreadWrites.get(projectId) ?? []) {
     const target = queue.at(-1)
@@ -603,7 +631,9 @@ function reconcileThreads(api: ApiClient, projectId: string, threads: Thread[]):
   for (const id of potentiallyCreated) {
     const pending = pendingThreadWrites.get(projectId)?.get(id)?.at(-1)
     if (!next.has(id) && pending?.kind !== 'delete') {
-      writes.push(queueThreadWrite(api, projectId, id, { kind: 'delete' }))
+      writes.push(
+        queueThreadWrite(api, projectId, id, { kind: 'delete', ...(store ? { store } : {}) }),
+      )
     }
   }
   // A flush is a durability barrier even when its target was already queued.
@@ -1022,7 +1052,7 @@ export function attachAutosave(store: AppStore, api: ApiClient): Autosave {
   let inflightFlush: Promise<void> = Promise.resolve()
 
   const reconcile = (projectId: string): Promise<void> =>
-    reconcileThreads(api, projectId, store.getState().threads)
+    reconcileThreads(api, projectId, store.getState().threads, store)
 
   // A thread copied from another (a fork, a promoted side chat) starts with that
   // thread's stored-image references. Creating it copies those images into its

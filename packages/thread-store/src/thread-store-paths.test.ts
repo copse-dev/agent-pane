@@ -230,6 +230,28 @@ describe('thread-store paths', () => {
     )
   })
 
+  it('checks side-chat ownership inside the serialized discard, even with an empty parent', async () => {
+    const parent = { ...thread('parent', []), title: 'New Thread' }
+    await createThread('proj', parent, { source: 'renderer' })
+    const queued = createThread('proj', {
+      ...thread('child', []),
+      sideChat: { parentThreadId: 'parent', anchorMessageId: 'old' },
+    })
+    const discard = discardPristineProjectThread('proj', 'parent', () => true)
+    await queued
+    assert.equal(await discard, false)
+    assert.ok(await getProjectThread('proj', 'parent'))
+    assert.ok(await getProjectThread('proj', 'child'))
+  })
+
+  it('refuses a blank discard when a sibling relationship cannot be checked', async () => {
+    await createThread('proj', { ...thread('parent', []), title: 'New Thread' })
+    await createThread('proj', thread('sibling', []))
+    writeFileSync(join(workspace, 'proj', 'sibling', 'meta.json'), '{')
+    assert.equal(await discardPristineProjectThread('proj', 'parent', () => true), false)
+    assert.ok(await getProjectThread('proj', 'parent'))
+  })
+
   it('preserves drafts, any history or sidecar, runs, and worktree hints', async () => {
     const empty = { ...thread('protected', []), title: 'New Thread' }
     for (const change of [
