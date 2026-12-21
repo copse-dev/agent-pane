@@ -13,6 +13,10 @@
  *     whether this run rendered it. The output is validated by the same decoder
  *     a reader uses before it is written.
  *
+ *   screenshot-identity.mts measure <shard.json> …
+ *     Read downloaded records locally, summarizing verified repeat renders
+ *     as JSON on stdout. The current checkout is not a reporting input.
+ *
  * Observe-only. No gate, status, label or acceptance path reads the output; it
  * is uploaded as a CI artifact so docs/plans/screenshot-evidence-reuse.md can be
  * measured before any reuse is proposed. See that plan before extending this.
@@ -34,6 +38,7 @@ import { isRecord } from '../src/shared/unknown-value.mts'
 import { resolveElectronBrowserVersion } from './lib/electron-browser-version.mts'
 import { isDirectExecution } from './lib/direct-execution.mts'
 import { safeJsonParse } from './lib/safe-json.mts'
+import { measureScreenshotIdentities } from './lib/screenshot-identity-report.mts'
 import { hydrateScreenshots } from './lib/screenshot-hydration.mts'
 import {
   buildIdentityRecords,
@@ -221,11 +226,22 @@ function record(argv: string[]): void {
   )
 }
 
+function* readShards(paths: string[]): Generator<string> {
+  for (const path of paths) {
+    const stat = lstatSync(path)
+    if (!stat.isFile() || stat.size > 64 * 1024 * 1024)
+      throw new Error('Expected a regular identity file up to 64 MiB')
+    yield readFileSync(path, 'utf8')
+  }
+}
+
 export async function screenshotIdentity(argv: string[]): Promise<void> {
   const [command, ...rest] = argv
   if (command === 'prepare') await prepare()
   else if (command === 'record') record(rest)
-  else throw new Error('Usage: screenshot-identity.mts <prepare|record> …')
+  else if (command === 'measure')
+    console.log(JSON.stringify(measureScreenshotIdentities(readShards(rest)), null, 2))
+  else throw new Error('Usage: screenshot-identity.mts <prepare|record|measure> …')
 }
 
 if (isDirectExecution(import.meta.url, 'screenshot-identity'))

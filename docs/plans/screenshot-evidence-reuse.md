@@ -1,6 +1,6 @@
 # Screenshot evidence reuse: rendering-input identity
 
-Status: **Active — shadow instrument landed, measurement pending.** The rendering-input identity
+Status: **Active. Local measurement is available. Reuse remains on hold.** The rendering-input identity
 (`scripts/screenshot-identity.mts`) is wired into `ci.yml` as an observe-only artifact
 ([#3783](https://github.com/copse-dev/agent-pane/pull/3783)). Compiled 15 October 2026 against main
 `82d60dc`. Item 3 of the [recovery throughput plan](recovery-throughput.md)
@@ -182,11 +182,11 @@ like this one and asserts, for one screenshot:
   Electron/Chromium versions still discriminate most of what an image changes.
   Stamping an image digest into the runner image is a follow-up before any
   cross-runner reuse.
-- **Dynamic screenshot names and skipped specs.** The spec → screenshot map is
-  the oracle's regex over `save*Screenshot(...)` calls. A spec that skips its
-  capture in CI leaves the baseline in place; the marker then reports it as
-  not rendered, which is correct, but a spec that computes a name the regex
-  cannot see has no record. `check:oracle` liveness does not cover this case.
+- **Dynamic screenshot names and skipped specs.** The native output map reads
+  literal capture arguments and audited filenames tied to the producer's source
+  hash. A skipped capture can leave the hydrated baseline in place. A write to
+  an unrecognized baseline filename can invalidate the marker for a whole shard.
+  A new filename outside the manifest can escape the control set entirely.
 - **Hidden inputs.** Chromium's rendering also depends on GPU/software
   rasteriser flags, locale and the virtual display depth. The flags live in
   `wdio.conf.ts` and `scripts/run-e2e.mts` (hashed), but a runner-level change
@@ -195,9 +195,37 @@ like this one and asserts, for one screenshot:
 
 ## Part 3: measuring before deciding
 
-Records accumulate at 14-day retention on every pull request, merge-group and
-nightly e2e run. The measurement is a read-only script over downloaded artifacts
-(a follow-up, not in this change) that groups records by `identity` and reports:
+The workflow requests 14 days of retention for `screenshot-identity-shard-*`
+on successful e2e shards. Check the actual expiry of each upload. Repository
+limits can shorten it. Keep the run ID, attempt and shard with each download
+and verify the archive digest and head against the provider. To measure a
+collection of extracted JSON files locally, run the following from the trusted
+checkout.
+
+```sh
+node scripts/screenshot-identity.mts measure /path/to/records/*.json > report.json
+```
+
+The reader validates one file at a time with `parseIdentityRecords`, including
+recomputing identities. It accepts one repository per report. Byte-identical
+copies of a shard count once. Conflicting copies, duplicate names within one
+run attempt, unknown runner classes and invalid records stop the report. Vet
+the source of the downloads independently. A consistent record cannot prove
+which job produced it.
+
+`overall`, `within`, `mixed` and `byName` give the exact statistics described
+below. `within` also scores the hosted and self-hosted subsets of a mixed
+group independently. The image string is hashed into version 1 identities,
+so a mixed group can span runner classes only with the same image string.
+`rate` is a fraction and is null when no group can be scored. Inspect
+`disagreements` for the per-render hashes and run locations.
+`unreliableRecordShare` uses records as its denominator. `shards` separately
+counts the effect on whole uploads. A missing PNG is absent even when its marker
+is invalid. This inventory alone cannot give pixel distances, coverage against
+an independent list of captures, or weekly churn on main. Those need the
+corresponding PNGs, capture logs or dated main snapshots.
+
+The five questions for a reuse decision remain as follows.
 
 1. **Determinism rate per identity**: among records with `marker: valid` and
    `rendered: true`, the share of identity groups with two or more renders whose
