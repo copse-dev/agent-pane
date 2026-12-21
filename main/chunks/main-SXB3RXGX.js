@@ -13917,6 +13917,7 @@ function settlePacedMarkdown(el2, markdown, host) {
   }
 }
 function paintAssistantMarkdown(el2, display, streaming, host = {}, onSettled) {
+  el2.classList.toggle("assistant-markdown", display.length > 0);
   if (streaming) {
     el2.classList.add("is-streaming");
     streamSmootherFor(el2, display, host).push(display);

@@ -6739,6 +6739,18 @@ span.acp-resource-title {
 .streaming-markdown {
   text-wrap: pretty;
 }
+.streaming-markdown.assistant-markdown {
+  text-wrap-style: auto;
+  text-wrap-style: stable;
+}
+.streaming-markdown > :where(.stream-complete) > :first-child {
+  margin-top: 0;
+}
+.streaming-markdown .stream-complete > :not(.stream-pending-block),
+.streaming-markdown .stream-complete li:not(.stream-pending-block),
+.streaming-markdown .stream-complete tbody tr:not(.stream-pending-row) {
+  animation: none;
+}
 .streaming-markdown {
   --sm-space-xs: var(--spacing-xs);
   --sm-space-sm: var(--spacing-sm);
