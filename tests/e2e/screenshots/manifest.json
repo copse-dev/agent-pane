@@ -4910,8 +4910,8 @@
       "bytes": 172387
     },
     "settings-copse-machines-ssh-hosts.png": {
-      "sha256": "13bf781e4eaaf36bc577a38e15140d4a109a5e8074af9eee4e46ae26d9bb1ab3",
-      "bytes": 73162
+      "sha256": "940c39e36940ce54a694cd5ba1bee5b1009e39e1e66c8d2bfbf9a36a7a780c64",
+      "bytes": 87906
     },
     "settings-cursor-agents-hint.png": {
       "sha256": "cc1b843dc719034faba2aa638600a82b6825211e5189dcd949dcd4c259fc818d",
@@ -5062,28 +5062,32 @@
       "bytes": 223192
     },
     "settings-machines-connected.png": {
-      "sha256": "92cbb6ca187e225ba8be87e738fa7473ca325dc53b40bedbb4601192d58ae82c",
-      "bytes": 250526
+      "sha256": "6fc0c89e00114daabe0874eb029595d437f6548a4de6539c9ade449f15cd3b39",
+      "bytes": 323774
     },
     "settings-machines-disabled.png": {
-      "sha256": "7e11b5c3c878150b25d91cfb4b88eb83c128319ca6281ade837f5fe7348a2771",
-      "bytes": 240199
+      "sha256": "d440d2e1ead91caf40c4c6b1d9105a238a54527bd717d52073ee9d35adc99c94",
+      "bytes": 183768
     },
     "settings-machines-experimental.png": {
       "sha256": "658133b351cde4e3d5f5949b031b00a47d348ca995959e6bbbcf9fa476c7ab12",
       "bytes": 43754
     },
+    "settings-machines-list.png": {
+      "sha256": "262b1b2e73b61c733b798124e484c7a7e056295181cfa41a9dd74c052361f36c",
+      "bytes": 121031
+    },
     "settings-machines-locked.png": {
-      "sha256": "600fee6c5269e59eba0ec0b91759af898429d61c2359eaeac20017d562a57d3e",
-      "bytes": 258129
+      "sha256": "325cc1606152966ee0a5043dbc27e29e2e2485ccc416bca9b9998c94a02cead5",
+      "bytes": 276491
     },
     "settings-machines-offline.png": {
-      "sha256": "75117868ba9a3ba86ede65b69f6e08fb22298428633cbd4993328e7070d9efae",
-      "bytes": 243516
+      "sha256": "68979a5937c5a20cb09e7e839126ef7be819ea522f55a44610658532d9f22b8c",
+      "bytes": 328144
     },
     "settings-machines-paused.png": {
-      "sha256": "1e133c069177b80917ec628ef0363ba29fc3d94ffc67b2ed3acef2629b3491bf",
-      "bytes": 275792
+      "sha256": "46e4056e4a992c49be545bff6b422b99d14c340053cc58eb6d6a37f4a81b7c8d",
+      "bytes": 282506
     },
     "settings-machines-sharing.png": {
       "sha256": "f03a8c1c870fe7cb91a0d2cae09a70aac50f7dbe3e0bf75f395874897f98c629",
@@ -5426,24 +5430,24 @@
       "bytes": 45659
     },
     "settings-ssh-host-key.png": {
-      "sha256": "8913360cf73359197d3d277c3b341464b2279cdf6628ed2982c1a19a100597e4",
-      "bytes": 162254
+      "sha256": "f1a69edfcd842ad24d4ebc4ef9f6419f526f1b11e847e6f1fdc51c6056b1edbc",
+      "bytes": 169982
     },
     "settings-ssh-invalid-port.png": {
-      "sha256": "1c49dd379e36c9b741242d81f8e04de1f9d13d4fea01d59bd6ceddf5f0033b3b",
-      "bytes": 179936
+      "sha256": "99f43b17650874d8a86257958110b1681084bf15cec1e8beb4df443282eff309",
+      "bytes": 196324
     },
     "settings-ssh-option-host.png": {
-      "sha256": "b5468ce1e59e454a3a52d7630fd4d6b440d65b558ea4c6150534800ff850aca7",
-      "bytes": 189691
+      "sha256": "f8abcfde5e3f35030ed8635149a3a100c47af420d10d8e63abe1ef8c12e6e17c",
+      "bytes": 182569
     },
     "settings-ssh-remote-agent-copy.png": {
       "sha256": "8d69b004b933c0c31c0c3c6d0761d09be4dcf17c35ac53653d51137c51bdfba0",
       "bytes": 20359
     },
     "settings-ssh-workspace.png": {
-      "sha256": "cede9501164ac1511129711403ca8d587c5d1d84fb73422068ac2a13d3f05cb4",
-      "bytes": 179295
+      "sha256": "97319383a36626ef8b7c9daf8c9d07d724fbc3d5f2e80efa4547af2c5b74afd3",
+      "bytes": 172834
     },
     "settings-storage-maintenance-cleaned.png": {
       "sha256": "9d9a0463f1a34846857d9fe80309b9a67138c0f97caee7f604fe412db2d583d3",
@@ -6026,8 +6030,8 @@
       "bytes": 24786
     },
     "ssh-config-alias-collision.png": {
-      "sha256": "2f30d23930b58624bb67958adfb62dfb71dc21d058571a4e9f699984f908ec10",
-      "bytes": 271083
+      "sha256": "30fc70e4189b831db2f414fef78d4b56e1882148b5ed8626d2b2375717cd5e99",
+      "bytes": 280835
     },
     "ssh-project-add-menu.png": {
       "sha256": "55edda2ae8d24f8068ddfb0d2dabc2c004e1df8329c16396acc5006f5891145e",
