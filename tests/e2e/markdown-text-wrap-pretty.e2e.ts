@@ -2,13 +2,8 @@ import { $, browser, expect } from '@wdio/globals'
 import { resetUserData, writeSeedConfig } from './helpers/seed-config.ts'
 import { saveAppScreenshot } from './helpers/screenshot.ts'
 
-// Regression fixture for issue #2461: `.streaming-markdown` sets
-// `text-wrap: pretty` so a wrapped prose paragraph or list item does not
-// strand a single short "orphan" word on its own last line, while `pre`,
-// `code`, and `table` are reset back to the initial `wrap` value because
-// `pretty`'s look-ahead is wrong for monospace/tabular content. Kept
-// spec-local (not in helpers/seed-config.ts) since no exported fixture
-// already seeds a plain multi-paragraph-plus-list assistant message.
+// Static prose keeps pretty wrapping (#2461). A reply restored from history
+// must wrap like the live reply, including its lists. Code stays literal.
 function seedMarkdownTextWrapPrettyFixture(workspaceRoot: string): void {
   const projectId = 'e2e-markdown-text-wrap-pretty-project'
   const threadId = 'e2e-markdown-text-wrap-pretty-thread'
@@ -38,6 +33,12 @@ function seedMarkdownTextWrapPrettyFixture(workspaceRoot: string): void {
         status: 'idle',
         messages: [
           {
+            id: 'msg-user-text-wrap-pretty',
+            role: 'user',
+            content: 'Summarise the rollout and explain how to roll it back.',
+            createdAt: Date.now(),
+          },
+          {
             id: 'msg-assistant-text-wrap-pretty',
             role: 'assistant',
             content,
@@ -64,36 +65,39 @@ describe('markdown prose text-wrap: pretty', () => {
     resetUserData()
   })
 
-  it('balances prose wrapping while leaving code blocks literal', async () => {
-    await $('.message-text p').waitForExist({ timeout: 30_000 })
+  it('balances prompts and restores stable reply wrapping while leaving code literal', async () => {
+    await $('.msg-user .message-text p').waitForExist({ timeout: 30_000 })
     await $('.message-text pre code').waitForExist({ timeout: 30_000 })
 
     const style = await browser.execute(() => {
-      const messageText = document.querySelector('.message-text')
-      const paragraphs = [...document.querySelectorAll('.message-text p')]
+      const prompt = document.querySelector('.msg-user .message-text p')
+      const messageText = document.querySelector('.msg-assistant .message-text')
+      const paragraphs = [...document.querySelectorAll('.msg-assistant .message-text p')]
       const listItem = document.querySelector('.message-text li')
       const pre = document.querySelector('.message-text pre')
       const code = document.querySelector('.message-text pre code')
-      if (!messageText || paragraphs.length < 2 || !listItem || !pre || !code) {
+      if (!prompt || !messageText || paragraphs.length < 2 || !listItem || !pre || !code) {
         throw new Error('missing fixture element')
       }
       return {
-        hostTextWrap: getComputedStyle(messageText).textWrap,
-        paragraphTextWrap: paragraphs.map((p) => getComputedStyle(p).textWrap),
-        listItemTextWrap: getComputedStyle(listItem).textWrap,
-        preTextWrap: getComputedStyle(pre).textWrap,
-        codeTextWrap: getComputedStyle(code).textWrap,
+        promptTextWrap: getComputedStyle(prompt).textWrapStyle,
+        hostTextWrap: getComputedStyle(messageText).textWrapStyle,
+        paragraphTextWrap: paragraphs.map((p) => getComputedStyle(p).textWrapStyle),
+        listItemTextWrap: getComputedStyle(listItem).textWrapStyle,
+        preTextWrap: getComputedStyle(pre).textWrapStyle,
+        codeTextWrap: getComputedStyle(code).textWrapStyle,
       }
     })
 
     expect(style).not.toHaveProperty('error')
-    expect(style.hostTextWrap).toBe('pretty')
+    expect(style.promptTextWrap).toBe('pretty')
+    expect(style.hostTextWrap).toBe('stable')
     for (const value of style.paragraphTextWrap) {
-      expect(value).toBe('pretty')
+      expect(value).toBe('stable')
     }
-    expect(style.listItemTextWrap).toBe('pretty')
-    expect(style.preTextWrap).not.toBe('pretty')
-    expect(style.codeTextWrap).not.toBe('pretty')
+    expect(style.listItemTextWrap).toBe('stable')
+    expect(style.preTextWrap).toBe('auto')
+    expect(style.codeTextWrap).toBe('auto')
 
     await saveAppScreenshot('markdown-text-wrap-pretty.png')
   })
