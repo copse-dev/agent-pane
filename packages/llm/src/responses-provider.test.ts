@@ -9,6 +9,7 @@ interface CapturedRequest {
   model: string
   input: unknown
   stream: boolean
+  background?: boolean
   tools: Array<Record<string, unknown>>
   max_output_tokens?: number
   reasoning?: { summary?: string; effort?: string }
@@ -692,6 +693,29 @@ describe('ResponsesProvider reasoning', () => {
     assert.ok(request)
     assert.deepEqual(request.reasoning, { summary: 'auto' })
   })
+
+  for (const reasoning of ['low', 'max'] as const) {
+    it('keeps ordinary background Astra requests at ' + reasoning, async () => {
+      const provider = new ResponsesProvider('gpt-6.3-astra', {
+        apiKey: 'synthetic',
+        params: { reasoning },
+        extraBody: { background: true },
+      })
+      let request: CapturedRequest | undefined
+      withFakeStream(
+        provider,
+        (captured) => {
+          request = captured
+        },
+        [],
+      )
+      await collect(provider)
+      assert.ok(request)
+      assert.equal(request.background, true)
+      assert.deepEqual(request.reasoning, { effort: reasoning })
+      assert.ok(request.tools.every((tool) => tool['type'] !== 'clock'))
+    })
+  }
 
   it('sends only the tuned effort when summaries are not requested', async () => {
     const provider = new ResponsesProvider('gpt-5.6-sol', {
