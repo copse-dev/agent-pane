@@ -3956,6 +3956,8 @@ export function discardPristineProjectThread(
       'usage',
       'model',
       'draftPrompt',
+      'prRefs',
+      'links',
     ])
     if (
       !Object.keys(candidate).every((key) => plainFields.has(key)) ||
@@ -3966,6 +3968,8 @@ export function discardPristineProjectThread(
       typeof candidate['updatedAt'] !== 'number' ||
       (candidate['draftPrompt'] !== undefined && candidate['draftPrompt'] !== '') ||
       (candidate['model'] !== undefined && typeof candidate['model'] !== 'string') ||
+      (candidate['prRefs'] !== undefined && !isDeepStrictEqual(candidate['prRefs'], [])) ||
+      (candidate['links'] !== undefined && !isDeepStrictEqual(candidate['links'], [])) ||
       !isDeepStrictEqual(candidate['usage'], { inputTokens: 0, outputTokens: 0 }) ||
       !stillInactive()
     )

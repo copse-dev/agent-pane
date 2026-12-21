@@ -27,6 +27,7 @@ import {
 import { serializeOkfMessage } from './okf-message.ts'
 import {
   appendHookRun,
+  backfillThreadPrRefs,
   appendMessage,
   createThread,
   createThreadWithResult,
@@ -212,6 +213,10 @@ describe('thread-store paths', () => {
   it('only discards an unused on-disk composer with no resources or files', async () => {
     const empty = { ...thread('blank', []), title: 'New Thread' }
     await createThread('proj', empty, { source: 'renderer' })
+    // The visible sidebar may scan a new row before the user closes it. Its
+    // derived empty PR cache is not evidence that the conversation was used.
+    await backfillThreadPrRefs('proj', ['blank'], () => {})
+    assert.deepEqual((await getProjectThread('proj', 'blank'))?.prRefs, [])
     assert.equal(await discardPristineProjectThread('proj', 'blank', () => false), false)
     assert.ok(await getProjectThread('proj', 'blank'))
     assert.equal(await discardPristineProjectThread('proj', 'blank', () => true), true)
