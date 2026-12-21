@@ -1882,8 +1882,8 @@
       "bytes": 316735
     },
     "copse-machine-limits.png": {
-      "sha256": "9e41afb81557a5760ac5ef8d742e7b80b22d806715802931a1ed86d03f84100c",
-      "bytes": 144188
+      "sha256": "ed32e63db03fc90a8dbbd533588e486a50e4f28ed4ae80709fd2c1e50d67d20d",
+      "bytes": 144275
     },
     "create-pr-completed.png": {
       "sha256": "9d35849d227fd9e7aecfc51a075041b6eaf399f33937059a3babd49e64bbef94",
@@ -4850,8 +4850,8 @@
       "bytes": 307380
     },
     "settings-composition-source-folders.png": {
-      "sha256": "f58e7748a5aea96b8e6338649b0e7cf6d45d378cf935c63f489a636fb8f56e5b",
-      "bytes": 329672
+      "sha256": "9673678e26aad72ac3312fe9989e60a7038cea871ba26ac0fb39166c1cfb2b58",
+      "bytes": 330047
     },
     "settings-composition-sources.png": {
       "sha256": "683db7b61bd9bbed6292ea29f85acaf86f1d572b005fd05d3f3004c51669dfbf",
@@ -4918,8 +4918,8 @@
       "bytes": 270784
     },
     "settings-custom-provider-api-format.png": {
-      "sha256": "647ad9b9e67acd6a91cae2e9ddcb01691a54f20bd97095b52f2a15021390f32c",
-      "bytes": 198127
+      "sha256": "3be99ff187078b7ef04a07c11f07e21ba313e1396c024fb21da3a19363bc86ff",
+      "bytes": 209693
     },
     "settings-customise-copy.png": {
       "sha256": "2748dfb69deff41f08fcf4568d62d69988c2b69c929c0532a81cd2e99d885a58",
@@ -5582,8 +5582,8 @@
       "bytes": 257706
     },
     "settings-usage-plan-limits.png": {
-      "sha256": "e87c8a239949b49d52f5376a56417c61df7c6de8177a2266bfba03515ffafd55",
-      "bytes": 265805
+      "sha256": "ae073a284adb56e4d3cc32df055a02f56a9548e9473cb878ab44d0b83b6b5e09",
+      "bytes": 289185
     },
     "settings-usage-plan-token-expired.png": {
       "sha256": "a00946bd64e9f7fb36168fb4ed81207fa891a6e586e1be9f4830537d62c6a2d3",
