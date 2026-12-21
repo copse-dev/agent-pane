@@ -4,21 +4,28 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
-import { getGhPrViewText, getGhRunListText } from '../services/github/gh-service.ts'
-import { getCiStatus } from '../services/github/github-ci-service.ts'
+import {
+  getGhPrViewText,
+  getGhRunListText,
+  getGhRunLogText,
+  runGh,
+} from '../services/github/gh-service.ts'
+import { COMMAND_OUTPUT_MAX_BYTES } from '../services/exec/subprocess-output-cap.ts'
+import { getCiFailureLogs, getCiStatus } from '../services/github/github-ci-service.ts'
 import {
   runWithThreadExecutionContext,
   type ThreadExecutionContext,
 } from '../services/thread-execution-context.ts'
 import { setGhAvailableForTest } from '../services/tool-availability.ts'
 import { setWorkspaceRootForTest } from '../services/workspace.ts'
-import { ghPrViewTool, ghRunListTool } from './gh-tools.ts'
+import { ghPrViewTool, ghRunListTool, ghRunViewTool } from './gh-tools.ts'
+import { getCiFailureLogsTool } from './github-ci-tools.ts'
 
 const gitOk = spawnSync('git', ['--version']).status === 0
 
 /**
  * A stand-in `gh` that answers from the checkout it was started in: `pr view`
- * returns that checkout's PR as JSON, anything else echoes the PR marker and
+ * returns its PR, run view reads its log and other commands echo its PR marker and
  * arguments. It sleeps first so two concurrent calls overlap.
  */
 const FAKE_GH = `#!/bin/sh
@@ -26,6 +33,10 @@ case "$1" in auth) exit 0 ;; esac
 case "$*" in *"--workflow missing.yml"*) printf '[]\\n'; exit 0 ;; esac
 sleep 0.05
 n=$(cat .pr-number)
+if [ "$1 $2" = "run view" ]; then
+  cat ".run-$3$4"
+  exit $?
+fi
 if [ "$1 $2" = "pr view" ]; then
   if [ -f .no-pr ]; then
     printf 'no pull requests found for branch "main"\\n' >&2
@@ -164,6 +175,59 @@ describe(
       } finally {
         await rm(marker)
       }
+    })
+
+    for (const reader of ['failed steps', 'all steps', 'CI failures'] as const) {
+      it('retains the diagnostic and actual end of the run for ' + reader, async () => {
+        const padding = 'compiling résumé 🧪\n'.repeat(6000)
+        const log = padding + 'Error: missing file in checkout alpha\n' + padding + 'Done in alpha'
+        const mode = reader === 'all steps' ? '--log' : '--log-failed'
+        await writeFile(join(repos.alpha, '.run-50' + mode), log)
+        const signal = new AbortController().signal
+        const text = await runWithThreadExecutionContext(turn('alpha', repos.alpha), async () =>
+          reader === 'CI failures'
+            ? getCiFailureLogsTool.execute({ run_id: 50 }, signal)
+            : ghRunViewTool.execute({ run_id: 50, failed_only: reader === 'failed steps' }, signal),
+        )
+        assert.ok(typeof text === 'string')
+        const result = text
+        assert.ok(result.endsWith('Done in alpha'), 'lost the end of the run')
+        assert.ok(!result.includes('\uFFFD'))
+        assert.ok(Buffer.byteLength(result) <= COMMAND_OUTPUT_MAX_BYTES)
+        if (reader !== 'CI failures') assert.ok(result.length <= 20_000)
+        assert.equal(result.split('Error: missing file in checkout alpha').length - 1, 1)
+        assert.equal(result.split('[dropped ').length - 1, 1, 'only one dropped-span summary')
+      })
+    }
+
+    it('preserves the prefix and tail contracts for tiny previews', async () => {
+      await writeFile(join(repos.beta, '.run-19--log-failed'), 'prefix log line and TAIL_ERROR')
+      const prefix = await getCiFailureLogs({ runId: 19, cwd: repos.beta, maxBytes: 6 })
+      const tail = await getGhRunLogText(
+        { runId: 19, maxChars: 10 },
+        { root: repos.beta, projectId: null },
+      )
+      assert.equal(prefix, 'prefix')
+      assert.ok(tail.endsWith('TAIL_ERROR'))
+    })
+
+    it('keeps Unicode text that fits the character limit', async () => {
+      const short = 'first\n' + '🧪'.repeat(8000) + '\nlast'
+      await writeFile(join(repos.beta, '.run-18--log-failed'), short)
+      const signal = new AbortController().signal
+      const text = await runWithThreadExecutionContext(turn('beta', repos.beta), async () =>
+        ghRunViewTool.execute({ run_id: 18, failed_only: true }, signal),
+      )
+      assert.equal(text, short)
+    })
+
+    it('keeps earlier parser output for ordinary gh commands', async () => {
+      const padding = 'ok\n'.repeat(50_000)
+      await writeFile(join(repos.beta, '.run-18--json'), padding + 'Error: hidden\n' + padding)
+      const result = await runGh(['run', 'view', '18', '--json'], { cwd: repos.beta })
+      assert.equal(result.code, 0)
+      assert.ok(result.stdout.includes('[output truncated]'))
+      assert.ok(!result.stdout.includes('Error: hidden'))
     })
 
     it('the gh_* tools use each running turn’s checkout, not the window workspace', async () => {

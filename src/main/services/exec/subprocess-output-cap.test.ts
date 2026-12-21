@@ -4,6 +4,7 @@ import {
   appendFlatCapped,
   FlatCappedText,
   CappedOutputAccumulator,
+  commandStdout,
   COMMAND_OUTPUT_TRUNCATED_MARKER,
   evidenceRank,
   stripTerminalControlSequences,
@@ -286,5 +287,35 @@ describe('FlatCappedText', () => {
       }
       assert.equal(text.text(), flat, `cap ${String(cap)}`)
     }
+  })
+})
+
+describe('commandStdout', () => {
+  it('keeps text verbatim up to the character limit and honours the hard byte cap', () => {
+    const within = commandStdout(64_000, { maxChars: 20_000 })
+    within.append('日'.repeat(15_000))
+    within.append('🧪'.repeat(2500))
+    assert.equal(within.toString(), '日'.repeat(15_000) + '🧪'.repeat(2500))
+    assert.equal(within.isTruncated(), false)
+
+    const bounded = commandStdout(4096, { maxChars: 20_000 })
+    bounded.append('日'.repeat(1000))
+    bounded.append('火'.repeat(1000))
+    assert.equal(bounded.isTruncated(), true)
+    assert.ok(Buffer.byteLength(bounded.toString()) <= 4096)
+    assert.ok(bounded.toString().endsWith('火'))
+  })
+
+  it('keeps one error split across chunks before the log exceeds the character limit', () => {
+    const out = commandStdout(100_000, { maxChars: 4096 })
+    out.append('x'.repeat(2020) + '\nErr')
+    out.append('or: split diagnostic\n' + 'a'.repeat(2000))
+    out.append('\n' + 'b'.repeat(5000) + '\nLAST')
+    assert.equal(out.isTruncated(), true)
+    const text = out.toString()
+    assert.ok(text.length <= 4096)
+    assert.equal(text.split('Error: split diagnostic').length - 1, 1)
+    assert.equal(text.split('[dropped ').length - 1, 1)
+    assert.ok(text.endsWith('LAST'))
   })
 })

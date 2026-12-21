@@ -1,6 +1,7 @@
 import {
   COMMAND_OUTPUT_MAX_BYTES,
   COMMAND_RUNNER_LONG_TIMEOUT_MS,
+  OUTPUT_SUMMARY_MIN_CAP_BYTES,
   truncateCommandOutput,
 } from '../exec/subprocess-output-cap.ts'
 import { parseGhJson, runGh } from './gh-service.ts'
@@ -340,6 +341,10 @@ export async function getCiFailureLogs(opts: {
   }
 
   const result = await runGh(['run', 'view', String(runId), '--log-failed'], {
+    // Tiny previews retain the existing prefix/marker behavior below.
+    ...(maxBytes >= OUTPUT_SUMMARY_MIN_CAP_BYTES
+      ? { stdoutMaxBytes: Math.min(maxBytes, COMMAND_OUTPUT_MAX_BYTES), stdoutLog: true as const }
+      : {}),
     timeout_ms: COMMAND_RUNNER_LONG_TIMEOUT_MS,
     cwd: opts.cwd,
   })

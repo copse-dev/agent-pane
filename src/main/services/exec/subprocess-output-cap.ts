@@ -111,7 +111,7 @@ function utf8PrefixCovering(text: string, minBytes: number): { units: number; by
 }
 
 /** Output caps below this keep the bare head/tail marker with no summary or evidence. */
-const OUTPUT_SUMMARY_MIN_CAP_BYTES = 2048
+export const OUTPUT_SUMMARY_MIN_CAP_BYTES = 2048
 
 /** Room reserved for the dropped-span summary line and the closing evidence line. */
 const OUTPUT_SUMMARY_RESERVE_BYTES = 256
@@ -387,6 +387,45 @@ export class CappedOutputAccumulator {
     const evidence =
       kept.length > 0 ? kept.map((line) => `${line.text}\n`).join('') + OUTPUT_EVIDENCE_END : ''
     return this.head + COMMAND_OUTPUT_TRUNCATED_MARKER + summary + evidence + this.tail
+  }
+}
+
+export type CommandLogOptions = true | { readonly maxChars: number }
+
+/**
+ * Only log readers opt into diagnostic lines. A character-limited view can fit
+ * more UTF-8 bytes than characters. Keep its original text while it still fits
+ * both limits. On overflow, feed the original chunks to one bounded collector.
+ * Capping a second time would count the first summary as a diagnostic.
+ */
+export function commandStdout(
+  maxBytes: number,
+  log?: CommandLogOptions,
+): {
+  append(chunk: string): void
+  isTruncated(): boolean
+  toString(): string
+} {
+  if (!log || log === true) return new CappedOutputAccumulator(maxBytes, { evidence: log === true })
+  const maxChars = log.maxChars
+  const cap = new CappedOutputAccumulator(Math.min(maxBytes, maxChars), { evidence: true })
+  let whole: string | undefined = ''
+  let bytes = 0
+  return {
+    append(chunk: string): void {
+      if (whole !== undefined) {
+        bytes += utf8ByteLength(chunk)
+        if (bytes <= maxBytes && whole.length + chunk.length <= maxChars) {
+          whole += chunk
+          return
+        }
+        cap.append(whole)
+        whole = undefined
+      }
+      cap.append(chunk)
+    },
+    isTruncated: (): boolean => cap.isTruncated(),
+    toString: (): string => whole ?? cap.toString(),
   }
 }
 
