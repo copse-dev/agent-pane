@@ -858,12 +858,12 @@
       "bytes": 347444
     },
     "automation-headless-tool-completed.png": {
-      "sha256": "7f383bbed6044dd484dd6563885c98fd0d343c3237a57e2f003f2f2628d41ce9",
-      "bytes": 336170
+      "sha256": "3ad04331dec0c4f4c3ce3e0068ed966b8e5410473a0d809a654d23b4c871ebd4",
+      "bytes": 318052
     },
     "automation-headless-tool-pending.png": {
-      "sha256": "00f752473cc7b4b3d997bf0fb9bf3e1b7245255273d213e4cb8898f377205b11",
-      "bytes": 288602
+      "sha256": "ec5f8e213e2c0c5216e8b7e8ba9055835cba58b0fe28a6934e377a85e264a9f9",
+      "bytes": 274493
     },
     "automation-held-contrast-dark.png": {
       "sha256": "b18452ba1d0aab504d567a2173f110eeadde72506d96597868aec6097a32615a",
@@ -2878,12 +2878,12 @@
       "bytes": 341602
     },
     "mcp-navigation-original-project.png": {
-      "sha256": "4134af2e303f674d24bb8416911c00332db0874583f87cced9addd7d9a3febf4",
-      "bytes": 329793
+      "sha256": "de32279be4f26ae7d55d1911686867b44abeae8f9571393d17ff7da23c3e4021",
+      "bytes": 312642
     },
     "mcp-navigation-selected-project.png": {
-      "sha256": "5e942f2c19c6283810ff89adc30bc96cfb9d50936d948603a0161268e98ee81d",
-      "bytes": 316248
+      "sha256": "ed3820659b58c4029de1c045717916198a74a9a1e8f0c0adc5c7130186bdf35f",
+      "bytes": 301395
     },
     "mcp-settings-connected.png": {
       "sha256": "03e4d0e306ff490f400e45aef88b72fc391b5f4145d42a004e125664456edfb3",
