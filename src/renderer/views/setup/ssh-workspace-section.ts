@@ -10,6 +10,8 @@ import {
   upsertHost,
 } from './ssh-host-helpers.ts'
 import { createSshHostFields } from './ssh-host-fields.ts'
+import { describeSshMachine, machineSummaryElement } from './machine-capabilities.ts'
+import { sanitizeTrustedSshHosts } from '@shared/trusted-ssh-hosts.ts'
 
 export { slugifyHostId, upsertHost, removeHost } from './ssh-host-helpers.ts'
 
@@ -26,6 +28,8 @@ function providerLabel(provider: string): string {
 export interface SshWorkspaceSection {
   root: HTMLFieldSetElement
   refresh: (signal?: AbortSignal) => Promise<void>
+  /** Bring the empty host form into view, ready for a new machine. */
+  addHost: () => void
   load: (snapshot: SettingsSnapshot) => void
   collect: (data: FormData, dirty: ReadonlySet<string>) => SettingsUpdate
 }
@@ -34,13 +38,18 @@ export interface SshWorkspaceSectionOptions {
   /** Fired after a live-persisted setting change (enable toggle, host key policy). */
   onChanged?: () => void
   deferOrdinaryWrites?: boolean
+  /**
+   * Where the saved hosts are listed. Settings passes the shared Machines list,
+   * so each machine appears once; without it the section lists them itself.
+   */
+  hostList?: HTMLElement
 }
 
 export function createSshWorkspaceSection(
   api: ApiClient,
   opts: SshWorkspaceSectionOptions = {},
 ): SshWorkspaceSection {
-  const hostList = el('div', { class: 'ssh-host-list' })
+  const hostList = opts.hostList ?? el('div', { class: 'ssh-host-list' })
   const status = el('span', { class: 'ssh-host-status' })
   const enabledInput = el('input', { type: 'checkbox', name: 'sshWorkspaceEnabled' })
   const strictSelect = el('select', { name: 'sshStrictHostKeys' })
@@ -270,11 +279,15 @@ export function createSshWorkspaceSection(
   async function renderHosts(signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) return
     const generation = ++renderGeneration
-    clear(hostList)
-    const [rawHosts, credentialHostIds] = await Promise.all([
-      api.settings.get('sshWorkspaceHosts'),
-      api.sshWorkspace.listCredentialHostIds(),
-    ])
+    const [rawHosts, credentialHostIds, states, agentsOnRemote, desktop, trusted] =
+      await Promise.all([
+        api.settings.get('sshWorkspaceHosts'),
+        api.sshWorkspace.listCredentialHostIds(),
+        api.sshWorkspace.getStates().catch(() => []),
+        api.settings.get('acpOverSshEnabled'),
+        api.settings.get('vncEnabled'),
+        api.settings.get('trustedSshHosts'),
+      ])
     const list = parseSshWorkspaceHosts(rawHosts)
     const keyState = new Map(
       await Promise.all(
@@ -288,36 +301,51 @@ export function createSshWorkspaceSection(
       ),
     )
     if (signal?.aborted || generation !== renderGeneration) return
+    clear(hostList)
     const credentialHosts = new Set(credentialHostIds)
+    const context = {
+      states,
+      agentsOnRemote: agentsOnRemote === true,
+      desktop: desktop === true,
+      trustedHosts: sanitizeTrustedSshHosts(trusted),
+    }
     if (list.length === 0) {
-      hostList.append(el('p', { class: 'field-hint' }, 'No SSH hosts configured yet.'))
+      hostList.append(
+        el(
+          'p',
+          { class: 'field-hint ssh-host-empty' },
+          opts.hostList
+            ? 'No SSH hosts saved.'
+            : 'No SSH machines yet. Add one below, or open a remote project.',
+        ),
+      )
       return
     }
     for (const host of list) {
       const row = el('div', { class: 'ssh-host-row' })
       const target = host.user ? `${host.user}@${host.host}` : host.host
       const hasSavedAuthentication = credentialHosts.has(host.id)
+      const machine = describeSshMachine(host, context)
+      const auth = el(
+        'div',
+        { class: hasSavedAuthentication ? 'ssh-host-auth ssh-host-auth-saved' : 'ssh-host-auth' },
+        hasSavedAuthentication
+          ? 'Authentication encrypted by OS keychain'
+          : 'Authentication will be requested when you connect',
+      )
+      // Keep the overview quiet until a failed or lost connection makes
+      // authentication relevant. The host form still explains keychain storage.
+      const showAuth = !opts.hostList || (machine.tone === 'warn' && !hasSavedAuthentication)
       const summary = el(
         'div',
         { class: 'ssh-host-summary' },
-        el(
-          'div',
-          {},
-          el('strong', {}, host.label),
-          `: ${target}`,
-          ...(host.copseMachineId
-            ? [el('span', { class: 'ssh-host-machine-badge' }, ' · Copse machine')]
-            : []),
-        ),
-        el(
-          'div',
-          {
-            class: hasSavedAuthentication ? 'ssh-host-auth ssh-host-auth-saved' : 'ssh-host-auth',
-          },
-          hasSavedAuthentication
-            ? 'Authentication encrypted by OS keychain'
-            : 'Authentication will be requested when you connect',
-        ),
+        machineSummaryElement(machine, {
+          name: host.label,
+          address: target,
+          kind: host.copseMachineId ? 'Copse machine (SSH)' : 'SSH',
+          ...(host.copseMachineId ? { kindClass: 'ssh-host-machine-badge' } : {}),
+        }),
+        ...(showAuth ? [auth] : []),
       )
       const actions = el(
         'div',
@@ -375,6 +403,9 @@ export function createSshWorkspaceSection(
       const parsed = hostFields.parse(existing)
       if (!parsed.ok) {
         setInlineStatus(status, 'error', parsed.error)
+        // A focused Save host can clear the sticky footer while its new error
+        // still falls inside the fade. Keep focus and reveal just the message.
+        if (status.closest('.settings-content')) status.scrollIntoView({ block: 'nearest' })
         return
       }
       await persistHosts(upsertHost(existing, parsed.host))
@@ -458,15 +489,28 @@ export function createSshWorkspaceSection(
     ),
     el('label', { class: 'checkbox-label' }, enabledInput, ' Enable SSH workspaces (experimental)'),
     el('label', {}, 'Host key policy ', strictSelect),
-    hostList,
+    // A shared list lives elsewhere (Settings → Machines "Your machines");
+    // appending it here would move it out of that list.
+    ...(opts.hostList ? [] : [hostList]),
     importBtn,
     form,
     status,
   )
 
+  // Each row shows its live connection: pairing a machine over SSH, for one,
+  // connects a host while Settings is open.
+  api.sshWorkspace.onConnectionChanged(() => {
+    void renderHosts()
+  })
   return {
     root,
     refresh,
+    addHost: (): void => {
+      hostFields.reset()
+      status.replaceChildren()
+      form.scrollIntoView({ block: 'center' })
+      hostFields.focus()
+    },
     load,
     collect: (data, dirty): SettingsUpdate => ({
       ...(dirty.has('sshWorkspaceEnabled')

@@ -66,7 +66,8 @@ function main(): void {
     return
   }
 
-  const changed = changedFiles(base)
+  const baseSelectorHosts = new Map<string, string>()
+  const changed = changedFiles(base, baseSelectorHosts)
   if (changed === null) {
     // No merge-base: which shots the change affects is unknown. Say so rather
     // than report "none affected" from an empty diff; the hard gate fails closed.
@@ -79,7 +80,7 @@ function main(): void {
     console.error(`✗ ${why}. Fetch the base unshallowed or pass --base <ref>.`)
     process.exit(1)
   }
-  const gate = computeScreenshotGate(changed, labeled)
+  const gate = computeScreenshotGate(changed, labeled, baseSelectorHosts)
 
   // Regenerate when the change touches reference shots and they aren't already
   // all refreshed in the diff — or whenever the label forces a refresh.

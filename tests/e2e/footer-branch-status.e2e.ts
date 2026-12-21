@@ -343,9 +343,12 @@ describe('footer branch status for a detached thread worktree', function () {
         },
       ],
     })
+    const mainHandle = await browser.getWindowHandle()
+    const handlesBefore = await browser.getWindowHandles()
     await continueBtn.click()
+    await browser.switchToWindow(mainHandle)
     await approveUnsandboxedTerminalIfPrompted()
-    await acceptProtectedPrompt()
+    await acceptProtectedPrompt(mainHandle, handlesBefore)
     await expect($('.branch-reattach-button')).not.toBeDisplayed({ wait: 30_000 })
     await expect($('.msg-machine-origin')).toBeDisplayed({ wait: 30_000 })
     const machinePrompt = await $('.msg-machine-origin .message-text').getElement()
@@ -429,9 +432,12 @@ describe('footer branch status for a detached thread worktree', function () {
         },
       ],
     })
+    const mainHandle = await browser.getWindowHandle()
+    const handlesBefore = await browser.getWindowHandles()
     await button.click()
+    await browser.switchToWindow(mainHandle)
     await approveUnsandboxedTerminalIfPrompted()
-    await acceptProtectedPrompt()
+    await acceptProtectedPrompt(mainHandle, handlesBefore)
     await expect($('.branch-reattach-button')).not.toBeDisplayed({ wait: 30_000 })
     await expect($('.msg-machine-origin')).toBeDisplayed({ wait: 30_000 })
   })
