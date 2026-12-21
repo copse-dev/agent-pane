@@ -6,6 +6,15 @@ import { ensureTerminalPermitted } from '../services/security/permission-gate.ts
 import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
 import { unsandboxedTerminalConfirmation } from '../services/high-risk-confirmations.ts'
 import { resolveThreadTerminalExecutionContext } from '../services/thread-execution-context.ts'
+import {
+  confirmProtectedAction,
+  supportsProtectedActionConfirmation,
+} from '../windows/protected-confirmation-overlay.ts'
+import { confirmNativeAction } from '../services/native-human-confirmation.ts'
+import {
+  inspectThreadReadContext,
+  resolveThreadTerminalExecutionContext,
+} from '../services/thread-execution-context.ts'
 import { getProjectRoot, resolveSshHostForWorkspaceRoot } from '../services/workspace.ts'
 import { NativeTerminalIntent } from '../services/native-terminal-intent.ts'
 import { z } from 'zod'
@@ -133,19 +142,50 @@ export function initTerminal(win: BrowserWindow): () => void {
     return runWithRendererPromptTarget(event.sender, async () => {
       const projectRoot = getProjectRoot(meta.projectId)
       const explicitLocalRoot = meta.executionTarget === 'local' ? homedir() : null
-      // Switch only the presentation; each unconfined launch still needs consent.
+      const fullAccountAccessDetails = (
+        root: string,
+        warning?: string,
+      ): { title: string; detail: string; approveLabel: string } => ({
+        title: 'Open an unsandboxed terminal?',
+        detail: warning
+          ? `Open a terminal in ${JSON.stringify(root)}? ${warning}`
+          : `Open a terminal in ${JSON.stringify(root)}? Commands in this terminal run with your account’s filesystem and network access outside the project sandbox.`,
+        approveLabel: 'Open terminal',
+      })
       const confirmFullAccountAccess = (root: string, warning?: string): Promise<boolean> =>
-        confirmHighRiskAction(event.sender, unsandboxedTerminalConfirmation(root, warning))
-      const { execution, confined } = await authorizeTerminalOpening(
+        supportsProtectedActionConfirmation()
+          ? confirmHighRiskAction(event.sender, unsandboxedTerminalConfirmation(root, warning))
+          : confirmNativeAction(event.sender, fullAccountAccessDetails(root, warning))
+      const { execution, confined, revalidateProjectConsent } = await authorizeTerminalOpening(
         { projectRoot, explicitLocalRoot },
         {
           checkGate: ensureTerminalPermitted,
           confirmFullAccountAccess,
+          confirmUnconfinedProject: (root, warning) =>
+            supportsProtectedActionConfirmation()
+              ? confirmProtectedAction(event.sender, fullAccountAccessDetails(root, warning))
+              : confirmFullAccountAccess(root, warning),
           resolveExecution: () => resolveTerminalRoot(meta),
+          ...(meta.executionTarget !== 'local' &&
+          projectRoot &&
+          !resolveSshHostForWorkspaceRoot(projectRoot)
+            ? {
+                inspectLocalProjectExecution: async (): Promise<Awaited<
+                  ReturnType<typeof resolveTerminalRoot>
+                > | null> =>
+                  meta.threadId
+                    ? await inspectThreadReadContext(meta.projectId, meta.threadId)
+                    : { root: projectRoot, checkoutMode: 'shared' as const },
+                isLocalProjectExecution: (execution: { root: string }): boolean =>
+                  getProjectRoot(meta.projectId) === projectRoot &&
+                  !resolveSshHostForWorkspaceRoot(projectRoot) &&
+                  !spawnRunsOnSshTarget(execution.root),
+              }
+            : {}),
           isConfined: (execution): boolean => {
             // Renderer controls are not a trusted witness to a human gesture. A
             // regular local pane gets a confined project shell; full account access
-            // still needs the existing native confirmation.
+            // still needs a separate main-owned confirmation.
             const fromNativeMenu =
               meta.executionTarget !== 'local' &&
               !!projectRoot &&
@@ -179,6 +219,11 @@ export function initTerminal(win: BrowserWindow): () => void {
         // Every other terminal op is already keyed on `event.sender.id`; only the
         // output target was not, so a pane pop-out's shell wrote to the main window
         // — which had no tab for that session and dropped it (#1705).
+        // Recheck inside the thread fence, immediately before routing the PTY.
+        if (revalidateProjectConsent) {
+          await revalidateProjectConsent()
+          if (event.sender.isDestroyed()) throw new Error('The terminal window closed')
+        }
         trackOwnerTeardown(event.sender)
         const sessionId = await createTerminalSession(
           event.sender,

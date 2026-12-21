@@ -174,6 +174,7 @@ export interface SettingsValues {
   copseMachinesEnabled: boolean
   turnsRunInHost: boolean
   sshTurnsRunOnHost: boolean
+  codeModeEnabled: boolean
   planModeEnabled: boolean
   githubCredentialBrokerEnabled: boolean
   protectedConfirmationsEnabled: boolean

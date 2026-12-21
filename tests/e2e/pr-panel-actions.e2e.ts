@@ -65,9 +65,8 @@ describe('PR panel lifecycle actions (mock gh)', () => {
     const action = await $(`button.pr-action-btn*=${label}`).getElement()
     if (!(await action.isDisplayed())) await $('.pr-more-toggle').click()
     await action.click()
-    const confirm = await $('#confirm-dialog .confirm-dialog-confirm').getElement()
-    await confirm.waitForDisplayed({ timeout: 10_000 })
-    await confirm.click()
+    // Main's mandatory decision is simulated by the existing WDIO fixture.
+    await expect(await $('#confirm-dialog').getElement()).not.toBeDisplayed()
   }
 
   it('runs each PR lifecycle action against the mock backend', async function () {

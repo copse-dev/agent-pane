@@ -121,6 +121,56 @@ describe('annotation tool strip', () => {
     await expect($('.annotation-toolstrip .annotation-swatch')).not.toExist()
   })
 
+  it('keeps Send and Done inside the strip when a pane shrinks past the tight layout', async () => {
+    const selector = pane(3)
+    const readActions = async (): Promise<boolean> =>
+      await browser.execute((hostSelector) => {
+        const host = document.querySelector<HTMLElement>(hostSelector)
+        const strip = host?.querySelector<HTMLElement>('.annotation-toolstrip')
+        if (!host || !strip) throw new Error('Missing annotation toolbar')
+        const stripBounds = strip.getBoundingClientRect()
+        const hostBounds = host.getBoundingClientRect()
+        return ['.annotation-send', '[aria-label="Done"]'].every((controlSelector) => {
+          const button = strip.querySelector<HTMLButtonElement>(controlSelector)
+          const bounds = button?.getBoundingClientRect()
+          return (
+            bounds !== undefined &&
+            bounds.width >= 24 &&
+            bounds.height >= 24 &&
+            bounds.left >= Math.max(stripBounds.left, hostBounds.left) &&
+            bounds.right <= Math.min(stripBounds.right, hostBounds.right) &&
+            bounds.top >= Math.max(stripBounds.top, hostBounds.top) &&
+            bounds.bottom <= Math.min(stripBounds.bottom, hostBounds.bottom)
+          )
+        })
+      }, selector)
+
+    for (const scale of ['1', '1.25', '1.5', '1']) {
+      for (const width of [239, 279]) {
+        await browser.execute(
+          (hostSelector, hostWidth, interfaceScale) => {
+            const host = document.querySelector<HTMLElement>(hostSelector)
+            if (!host) throw new Error('Missing annotation fixture')
+            document.documentElement.style.setProperty('--ui-scale', interfaceScale)
+            host.style.width = String(hostWidth) + 'px'
+          },
+          selector,
+          width,
+          scale,
+        )
+        await browser.waitUntil(async () => (await readStrip(3)).overflow === 0, {
+          timeoutMsg: `Annotation tools overflow a ${String(width)}px pane at ${scale}x`,
+        })
+        const strip = await readStrip(3)
+        assert.equal(strip.rows, 1)
+        assert.equal(await readActions(), true)
+        if (width === 239 && scale === '1.5') {
+          await saveElementScreenshot(selector, 'annotation-toolstrip-compact-fit.png')
+        }
+      }
+    }
+  })
+
   it('opens the ink menu under the strip and recolours the ink button', async () => {
     const ink = $(`${pane(0)} .annotation-ink`)
     await expect(ink).toHaveAttribute('aria-label', 'Ink colour: Red')

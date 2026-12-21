@@ -104,6 +104,9 @@ describe('archiveStoredThread', () => {
       disposeAcp: async (): Promise<void> => {
         disposals++
       },
+      discardCodeCells: async (owner): Promise<void> => {
+        events.push(`code cells ${owner.projectId}/${owner.threadId}`)
+      },
       removeWorktree: archiveThreadWorktree,
     }
   })
@@ -390,6 +393,25 @@ describe('archiveStoredThread', () => {
     assert.equal(first.status, 'archived')
     assert.deepEqual(await archive(), first)
     assert.equal(await readFile(join(repo, 'README.md'), 'utf8'), 'base\n')
+  })
+
+  it("removes an idle chat's code container once it is archived, and not before", async () => {
+    const { worktree } = await seed()
+    assert.ok(worktree)
+    await writeFile(join(worktree.path, 'draft.txt'), 'draft\n')
+    const blocked = await archive()
+    assert.equal(blocked.status, 'blocked-dirty')
+    assert.deepEqual(events, [])
+    assert.equal((await archive(blocked.fingerprint)).status, 'archived')
+    assert.deepEqual(events, ['code cells project/thread'])
+  })
+
+  it('archives even when the code container cannot be removed', async () => {
+    await seed(false)
+    dependencies.discardCodeCells = (): Promise<void> =>
+      Promise.reject(new Error('the engine is not answering'))
+    assert.equal((await archive()).status, 'archived')
+    assert.ok((await getThreadMeta('project', 'thread'))?.archivedAt)
   })
 
   it('refuses running work without consent, even when discard is confirmed, and stops nothing', async () => {

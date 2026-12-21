@@ -156,3 +156,26 @@ it('only honours a visible compact window after its layout has settled', async (
     })().catch(error => { console.error(error); process.exitCode = 1 })
   `)
 })
+
+it('opens one compact review, never a native sheet, for cancel and abort', async () => {
+  await probe(`
+    void (async () => {
+      const first = confirmHighRiskAction(sender, compact)
+      const abort = new AbortController()
+      const second = confirmHighRiskAction(sender, compact, abort.signal)
+      await setImmediate()
+      assert.equal(fixture.children.length, 1)
+      assert.equal(fixture.native.length, 0)
+      abort.abort()
+      const child = fixture.children[0]
+      const event = { sender: child.webContents, senderFrame: child.webContents.mainFrame }
+      fixture.handlers.get('high-risk-confirm:answer')(event, false)
+      assert.equal(await first, false)
+      assert.equal(await second, false)
+      assert.equal(fixture.children.length, 1)
+      assert.equal(fixture.native.length, 0)
+      assert.equal(owner.listenerCount('closed'), 0)
+      assert.equal(child.isDestroyed(), true)
+    })().catch(error => { console.error(error); process.exitCode = 1 })
+  `)
+})
