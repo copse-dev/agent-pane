@@ -43,7 +43,9 @@ describe('browser-hosted thread hydration failure', () => {
 
   it('owns up when the transcript read fails instead of loading forever', async () => {
     const notice = $('.conversation-hydrating-failed')
-    await expect(notice).toHaveText('Couldn’t load the conversation.')
+    await expect(notice.$('.conversation-hydrating-label')).toHaveText(
+      'The agent is still working. We couldn’t load earlier messages.',
+    )
     const probe = await browser.execute(() => {
       const noticeEl = document.querySelector('.conversation-hydrating-failed')
       const activity = document.querySelector('.agent-activity')
@@ -60,5 +62,33 @@ describe('browser-hosted thread hydration failure', () => {
     // row — the agent may still be running even without a readable transcript.
     expect(probe.activityHidden).toBe(false)
     await saveAppScreenshot('thread-hydration-failed-notice.png')
+    await $('.prompt-input').setValue('Unsent note')
+    await browser.execute(() => {
+      let reads = 0
+      window.api.threads.loadMessages = async (): ReturnType<
+        typeof window.api.threads.loadMessages
+      > => {
+        document.body.dataset['reads'] = String(++reads)
+        if (reads === 1) throw new Error('Transient history failure')
+        return []
+      }
+      window.api.agent.run = async (): Promise<never> => {
+        document.body.dataset['run'] = 'unexpected'
+        throw new Error('Unexpected agent run')
+      }
+    })
+    await notice.$('button').click()
+    await browser.waitUntil(async () =>
+      browser.execute(
+        () =>
+          document.body.dataset['reads'] === '1' &&
+          document.activeElement?.matches('.conversation-hydrating-failed button') === true,
+      ),
+    )
+    await browser.keys('Enter')
+    await expect(notice).not.toExist()
+    expect(await browser.execute(() => document.body.dataset['reads'])).toBe('2')
+    await expect($('.prompt-input')).toHaveText('Unsent note')
+    expect(await browser.execute(() => document.body.dataset['run'] ?? 'none')).toBe('none')
   })
 })

@@ -64,6 +64,7 @@ export function resolveSideChatSelection(
   threads: readonly Thread[],
   activeThreadId: string | null,
   remembered: ReadonlyMap<string, string>,
+  openedArchive?: string,
 ): SideChatSelection {
   const active = threads.find((thread) => thread.id === activeThreadId)
   const mainId = active ? (active.sideChat?.parentThreadId ?? active.id) : null
@@ -72,7 +73,10 @@ export function resolveSideChatSelection(
     (a, b) => Number(a.archived) - Number(b.archived),
   )
   const choice = remembered.get(mainId)
-  const chosen = rows.find((row) => row.id === choice && !row.archived)
+  // An explicit request to read an archive takes precedence over the live default.
+  const chosen = rows.find(
+    (row) => row.id === choice && (!row.archived || row.id === openedArchive),
+  )
   const selected =
     chosen ?? rows.find((row) => !row.archived) ?? rows.find((row) => row.id === choice)
   // An active side chat (opened as the thread) is always the one shown.
@@ -160,6 +164,7 @@ export function renderSideChat(input: {
   onArchive: (archived: boolean) => void
   /** The transcript read failed; shown instead of a loading line that would never finish. */
   loadFailed?: boolean
+  onReload?: () => void
   /** What only this surface can add to a message (the pane passes the desktop host). */
   host?: MessageMarkdownHost
   /** The pane's mounted transcript, patched in place so unchanged messages stay mounted. */
@@ -223,6 +228,11 @@ export function renderSideChat(input: {
         ),
       ),
     )
+    if (input.loadFailed && input.onReload) {
+      const retry = el('button', { type: 'button', class: 'side-chat-action' }, 'Reload messages')
+      retry.addEventListener('click', input.onReload)
+      children[0]?.append(retry)
+    }
   } else if (side.messages.length === 0) {
     // An archived side chat takes no new questions until it is restored, so it
     // offers no suggestions either (the composer is disabled for the same reason).
@@ -342,6 +352,12 @@ export function mountSideChatPane(
     bindBrowserLinkClicks(bodyHost, store, api),
   ]
 
+  // A single input is reused across conversations. Park only inactive drafts,
+  // in this window, keyed by both project and recipient.
+  const drafts = new Map<string, string>()
+  const draftKey = (projectId: string | null, id: string): string => JSON.stringify([projectId, id])
+  let owner: string | null = null
+  let openedArchive: string | undefined
   let selectedId: string | null = null
   let frame = 0
 
@@ -349,11 +365,12 @@ export function mountSideChatPane(
     return rightPanelShows(store.getState(), 'side-chat')
   }
 
-  function ask(text: string): void {
-    if (selectedId === null) return
+  function ask(text: string): boolean {
+    if (!selectedId || owner !== draftKey(store.getState().activeProjectId, selectedId))
+      return false
     const side = store.getState().threads.find((thread) => thread.id === selectedId)
-    if (!side || needsHydration(side)) return
-    sendSideChatMessage(store, api, selectedId, text)
+    if (!side || needsHydration(side)) return false
+    return sendSideChatMessage(store, api, selectedId, text) !== null
   }
 
   function hydrate(threadId: string): void {
@@ -370,9 +387,19 @@ export function mountSideChatPane(
       showSideChatTranscript(null)
       return
     }
-    const { threads, activeThreadId } = store.getState()
-    const selection = resolveSideChatSelection(threads, activeThreadId, remembered)
+    const { threads, activeThreadId, activeProjectId } = store.getState()
+    const selection = resolveSideChatSelection(threads, activeThreadId, remembered, openedArchive)
     selectedId = selection.selectedId
+    if (!selection.rows.some((row) => row.id === selectedId && row.archived))
+      openedArchive = undefined
+    const next = selectedId ? draftKey(activeProjectId, selectedId) : null
+    const changed = next !== owner
+    if (changed) {
+      if (owner && input.value) drafts.set(owner, input.value)
+      input.value = next ? (drafts.get(next) ?? '') : ''
+      if (next) drafts.delete(next)
+      owner = next
+    }
     showSideChatTranscript(selectedId)
     if (selection.mainId !== null && selectedId !== null)
       remembered.set(selection.mainId, selectedId)
@@ -398,15 +425,22 @@ export function mountSideChatPane(
           el('span', { class: 'side-chat-row-title' }, row.title || 'Side chat'),
           row.model !== undefined ? el('span', { class: 'side-chat-row-sub' }, row.model) : '',
         ),
-        row.archived ? el('span', { class: 'side-chat-chip' }, 'Archived') : '',
+        row.archived
+          ? el('span', { class: 'side-chat-chip' }, 'Archived')
+          : drafts.has(draftKey(activeProjectId, row.id))
+            ? el('span', { class: 'side-chat-chip' }, 'Draft')
+            : '',
       )
       item.addEventListener('click', () => {
+        openedArchive = row.archived ? row.id : undefined
         if (selection.mainId !== null) remembered.set(selection.mainId, row.id)
         // A failed read is not retried by render() (it would loop on its own
         // failure announcement); choosing the chat again is the retry.
         showSideChatTranscript(row.id)
         hydrate(row.id)
         render()
+        if (!input.disabled) input.focus()
+        else headerHost.querySelector('button')?.focus()
       })
       list.append(item)
     }
@@ -418,6 +452,7 @@ export function mountSideChatPane(
     clear(headerHost)
     const bodyScroll = bodyHost
     const atBottom =
+      changed ||
       bodyScroll.scrollHeight - bodyScroll.scrollTop - bodyScroll.clientHeight < 32 ||
       bodyScroll.childElementCount === 0
     emptyState.hidden = side !== undefined
@@ -444,6 +479,10 @@ export function mountSideChatPane(
       body: bodyHost,
       messageNodes,
       onSuggestion: ask,
+      onReload: () => {
+        hydrate(side.id)
+        render()
+      },
       onArchive: (archived) => {
         if (archived) restoreThread(store, side.id)
         else archiveThread(store, side.id)
@@ -455,8 +494,12 @@ export function mountSideChatPane(
     input.disabled = side.archivedAt != null || unloaded
     send.disabled = side.archivedAt != null || side.status === 'running' || unloaded
     // A run's later output lands on the side chat's own id, so promote once it settles.
-    promote.disabled = side.status === 'running'
-    promote.title = promote.disabled ? 'Wait for the side chat to finish before promoting' : ''
+    promote.disabled = unloaded || side.status === 'running'
+    promote.title = unloaded
+      ? 'Load the conversation before promoting'
+      : promote.disabled
+        ? 'Wait for the side chat to finish before promoting'
+        : ''
     // Visible and selected means seen: a reply landing now is not "unread".
     if (side.unreadAt !== undefined) markThreadRead(store, side.id)
   }
@@ -475,8 +518,7 @@ export function mountSideChatPane(
     event.preventDefault()
     const text = input.value
     if (text.trim() === '') return
-    input.value = ''
-    ask(text)
+    if (ask(text)) input.value = ''
   })
   newButton.addEventListener('click', () => {
     const thread = getActiveThread(store)
@@ -494,6 +536,7 @@ export function mountSideChatPane(
   const offs = [
     store.on('side_chat_open_requested', (threadId) => {
       const side = store.getState().threads.find((thread) => thread.id === threadId)
+      openedArchive = side?.archivedAt != null ? threadId : undefined
       if (side?.sideChat) remembered.set(side.sideChat.parentThreadId, threadId)
       openRightPanel(store, 'side-chat')
       render()
