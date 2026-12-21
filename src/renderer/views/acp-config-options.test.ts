@@ -192,6 +192,29 @@ describe('acpOptionGroupsFor', () => {
 })
 
 describe('loadAcpOptionGroups', () => {
+  it('only offers the active Codex model’s advertised effort and ignores stale selections', async () => {
+    const codex: AcpAgentConfig = {
+      ...AGENT,
+      id: 'codex-acp',
+      command: 'codex-acp',
+      configOptions: { reasoning_effort: 'persistent' },
+      availableConfigOptions:
+        AGENT.availableConfigOptions?.map((option) =>
+          option.category === 'thought_level'
+            ? { ...option, configId: 'reasoning_effort' }
+            : option,
+        ) ?? [],
+    }
+    const { api } = fakeSettings([codex])
+    const matching = await loadAcpOptionGroups(api, 'acp:codex-acp#sonnet')
+    assert.equal(matching?.groups[0]?.currentValue, 'medium')
+    const other = await loadAcpOptionGroups(api, 'acp:codex-acp#opus')
+    assert.deepEqual(
+      other?.groups.map((group) => group.kind),
+      ['mode'],
+    )
+  })
+
   it('resolves the agent behind an acp: model value', async () => {
     const { api } = fakeSettings([AGENT])
     const loaded = await loadAcpOptionGroups(api, 'acp:claude#opus')
