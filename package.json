@@ -309,7 +309,7 @@
   },
   "devDependencies": {
     "@agentclientprotocol/sdk": "2.2.0",
-    "@anthropic-ai/sdk": "^0.133.0",
+    "@anthropic-ai/sdk": "^1.20.0",
     "@copse/agent": "workspace:*",
     "@copse/hooks-dialects": "workspace:*",
     "@copse/llm": "workspace:*",

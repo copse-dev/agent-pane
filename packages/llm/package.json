@@ -11,7 +11,7 @@
     "./*": "./src/*.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.133.0",
+    "@anthropic-ai/sdk": "^1.20.0",
     "@copse/std": "workspace:*",
     "@lmstudio/sdk": "^2.0.0",
     "openai": "^7.32.0",
