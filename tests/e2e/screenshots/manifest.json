@@ -4910,8 +4910,8 @@
       "bytes": 172387
     },
     "settings-copse-machines-ssh-hosts.png": {
-      "sha256": "940c39e36940ce54a694cd5ba1bee5b1009e39e1e66c8d2bfbf9a36a7a780c64",
-      "bytes": 87906
+      "sha256": "2f76f2fc9b23e5f8dc0c5c79f649635eec0e19e6fb4c858e69a3466e90a3eee0",
+      "bytes": 67021
     },
     "settings-cursor-agents-hint.png": {
       "sha256": "cc1b843dc719034faba2aa638600a82b6825211e5189dcd949dcd4c259fc818d",
@@ -5062,8 +5062,8 @@
       "bytes": 223192
     },
     "settings-machines-connected.png": {
-      "sha256": "6fc0c89e00114daabe0874eb029595d437f6548a4de6539c9ade449f15cd3b39",
-      "bytes": 323774
+      "sha256": "ef765134c1dc46d972ebad8ba648d5cb819715e375c0f2132d50d9a095a3be18",
+      "bytes": 276782
     },
     "settings-machines-disabled.png": {
       "sha256": "d440d2e1ead91caf40c4c6b1d9105a238a54527bd717d52073ee9d35adc99c94",
@@ -5074,20 +5074,20 @@
       "bytes": 43754
     },
     "settings-machines-list.png": {
-      "sha256": "262b1b2e73b61c733b798124e484c7a7e056295181cfa41a9dd74c052361f36c",
-      "bytes": 121031
+      "sha256": "d09534b16ef9bcdf46f4e7ae9694f10937629517a81f6327f23f24a80b68e225",
+      "bytes": 77987
     },
     "settings-machines-locked.png": {
       "sha256": "325cc1606152966ee0a5043dbc27e29e2e2485ccc416bca9b9998c94a02cead5",
       "bytes": 276491
     },
     "settings-machines-offline.png": {
-      "sha256": "68979a5937c5a20cb09e7e839126ef7be819ea522f55a44610658532d9f22b8c",
-      "bytes": 328144
+      "sha256": "0c34d39d76c8519340d27e8200ae860b12c51776141395c514357a8af3f82d95",
+      "bytes": 282532
     },
     "settings-machines-paused.png": {
-      "sha256": "46e4056e4a992c49be545bff6b422b99d14c340053cc58eb6d6a37f4a81b7c8d",
-      "bytes": 282506
+      "sha256": "254454db22ca3373a317dc0c3b12e3869cac1070e2d6a5b10ff0c38cc6f050ed",
+      "bytes": 264189
     },
     "settings-machines-sharing.png": {
       "sha256": "f03a8c1c870fe7cb91a0d2cae09a70aac50f7dbe3e0bf75f395874897f98c629",
@@ -5430,8 +5430,8 @@
       "bytes": 45659
     },
     "settings-ssh-host-key.png": {
-      "sha256": "f1a69edfcd842ad24d4ebc4ef9f6419f526f1b11e847e6f1fdc51c6056b1edbc",
-      "bytes": 169982
+      "sha256": "d895ab61a407a42317a4c4a9f145dacb793c2f72f69347630733e42893e9374e",
+      "bytes": 159127
     },
     "settings-ssh-invalid-port.png": {
       "sha256": "99f43b17650874d8a86257958110b1681084bf15cec1e8beb4df443282eff309",
@@ -6030,8 +6030,8 @@
       "bytes": 24786
     },
     "ssh-config-alias-collision.png": {
-      "sha256": "30fc70e4189b831db2f414fef78d4b56e1882148b5ed8626d2b2375717cd5e99",
-      "bytes": 280835
+      "sha256": "51f89b804f83f56a3b893431eef80e5677367d7827bcfec1be80f4665e4d2b69",
+      "bytes": 273462
     },
     "ssh-project-add-menu.png": {
       "sha256": "55edda2ae8d24f8068ddfb0d2dabc2c004e1df8329c16396acc5006f5891145e",
