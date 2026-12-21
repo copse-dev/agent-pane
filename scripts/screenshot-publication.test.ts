@@ -4,6 +4,7 @@ import {
   SCREENSHOT_PUBLIC_URL,
 } from './lib/screenshot-manifest.mts'
 import * as manifestModule from './lib/screenshot-manifest.mts'
+import type { validateManifestCompare } from './lib/screenshot-review-manifest.mts'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -1719,17 +1720,19 @@ async function publish(
       if (path.endsWith('/screenshot-manifest.mts')) return manifestModule
       assert.match(path, /\/\.screenshot-policy\/scripts\/lib\/screenshot-review-manifest\.mts$/)
       return {
-        validateManifestCompare: async () => {
+        validateManifestCompare: async (): ReturnType<typeof validateManifestCompare> => {
           if (accepted.invalid) throw new Error('Non-manifest change')
-          const entry = (name: string, old = false) => ({
+          const entry = (name: string, old = false): manifestModule.ScreenshotEntry => ({
             sha256: previewHash(name, old),
             bytes: 1,
           })
           return {
             before: {
+              version: 1,
               screenshots: { 'accepted-existing.png': entry('accepted-existing.png', true) },
             },
             after: {
+              version: 1,
               screenshots: {
                 'accepted-existing.png': entry('accepted-existing.png'),
                 'accepted-new.png': entry('accepted-new.png'),
