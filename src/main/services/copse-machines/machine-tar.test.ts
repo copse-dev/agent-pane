@@ -18,7 +18,9 @@ describe('machine tar', { skip: process.platform === 'win32' }, () => {
           'entrypoint.sh': { content: Buffer.from('#!/bin/sh\n'.repeat(80)), mode: 0o755 },
         }),
       )
-      execFileSync('tar', ['-xf', archive, '-C', dir])
+      // Preserve the fixture's recorded modes. Otherwise a private umask (077)
+      // turns the correctly archived 0755 entrypoint into 0700 on extraction.
+      execFileSync('tar', ['-xpf', archive, '-C', dir])
       assert.equal(readFileSync(join(dir, 'secret'), 'utf8'), 'key\n')
       assert.equal(statSync(join(dir, 'secret')).mode & 0o777, 0o600)
       assert.equal(statSync(join(dir, 'entrypoint.sh')).mode & 0o777, 0o755)
