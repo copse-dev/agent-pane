@@ -3,7 +3,7 @@ import { it } from 'node:test'
 import { mcpToolVisibleTo } from './mcp-apps-schema.ts'
 
 it('defaults only omitted visibility and honors explicit audiences without a resource link', () => {
-  const audiences = (meta: unknown) => [
+  const audiences = (meta: unknown): boolean[] => [
     mcpToolVisibleTo(meta, 'model'),
     mcpToolVisibleTo(meta, 'app'),
   ]
