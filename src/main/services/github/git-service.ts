@@ -840,13 +840,14 @@ export async function getWorktreeBackupState(
 }
 
 /**
- * Delete all but the newest `keep` `refs/copse/backups/*` refs so per-turn
- * snapshots don't pile up unboundedly in the user's repository. Refs are named
- * by creation timestamp; the newest `keep` are retained and the rest deleted
- * (their now-unreferenced commits become eligible for git's own GC). No-op when
- * git is unavailable or there is nothing to prune.
+ * Keep at most `keep` snapshots, counting the just-published ref first even
+ * when the clock moved backwards. Fill the remaining slots by timestamp.
  */
-export async function pruneWorktreeBackups(keep: number, root: string | null): Promise<void> {
+export async function pruneWorktreeBackups(
+  keep: number,
+  root: string | null,
+  currentRef?: string,
+): Promise<void> {
   if (!(await isGitAvailableForTarget()) || !root || !(await isInsideGitWorkTree(root))) return
   const { stdout, code } = await runGitRead(
     ['for-each-ref', '--format=%(refname)', 'refs/copse/backups'],
@@ -858,10 +859,10 @@ export async function pruneWorktreeBackups(keep: number, root: string | null): P
     .map((line) => line.trim())
     .filter(Boolean)
   if (refs.length <= keep) return
-  // Sort by the trailing timestamp so "newest" is robust even if ref names ever
-  // vary in length; fall back to lexicographic when a name has no numeric tail.
   const stamp = (ref: string): number => Number.parseInt(ref.split('/').pop() ?? '', 10) || 0
-  const stale = refs.sort((a, b) => stamp(b) - stamp(a)).slice(keep)
+  const stale = refs
+    .sort((a, b) => Number(b === currentRef) - Number(a === currentRef) || stamp(b) - stamp(a))
+    .slice(keep)
   for (const ref of stale) {
     await runGit(['update-ref', '-d', ref], root)
   }

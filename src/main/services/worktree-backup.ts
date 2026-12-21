@@ -161,8 +161,11 @@ export async function ensureSessionBackup(root: string | null): Promise<SessionB
     if (!saved || !canUpdateBackup(owner, state, root, backup)) return null
     // An obsolete snapshot must not prune the retained point it failed to
     // replace. Prune only after the replacement reached both disk and cache.
-    await pruneWorktreeBackups(BACKUP_RETENTION, root).catch(() => {})
-    return canUpdateBackup(owner, state, root, backup) ? backup : null
+    await pruneWorktreeBackups(BACKUP_RETENTION, root, ref).catch(() => {})
+    // Another worktree shares these refs. Check that this point still resolves
+    // against the same HEAD before the first edit can rely on it.
+    if (!canUpdateBackup(owner, state, root, backup)) return null
+    return getRestorableSessionBackup(owner, root)
   })()
   const inFlight = state.inFlight
   try {

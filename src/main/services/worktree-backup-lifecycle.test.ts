@@ -254,17 +254,30 @@ describe('restore point lifecycle across async work', () => {
     assert.equal(api.getSessionBackup(owner, root)?.ref, durable.backup.ref)
   })
 
-  it('does not return a cached point retired before its caller resumes', async () => {
-    let checks = 0
+  it('refuses the first edit if another writer already pruned its new snapshot', async () => {
     const { api } = await service(
       (): Promise<GitStatusResult> => Promise.resolve(dirty),
       undefined,
-      (): Promise<'current' | 'stale'> => Promise.resolve(++checks === 1 ? 'stale' : 'current'),
+      (): Promise<'stale'> => Promise.resolve('stale'),
+    )
+    assert.equal(await api.ensureWorktreeRecoverable(root), false)
+    assert.equal(api.getSessionBackup(owner, root), null)
+    assert.equal(loadSessionBackupBinding(owner.projectId, owner.threadId), null)
+  })
+
+  it('does not return a cached point retired before its caller resumes', async () => {
+    let stale = false
+    const { api } = await service(
+      (): Promise<GitStatusResult> => Promise.resolve(dirty),
+      undefined,
+      (): Promise<'current' | 'stale'> => Promise.resolve(stale ? 'stale' : 'current'),
     )
     assert.ok(await api.ensureSessionBackup(root))
     // The stale check queues retirement before the second check returns its
     // older successful result. Retirement then runs before that caller resumes.
+    stale = true
     const retiring = api.getRestorableSessionBackup(owner, root)
+    stale = false
     const cached = api.ensureSessionBackup(root)
     assert.equal(await retiring, null)
     assert.equal(await cached, null)

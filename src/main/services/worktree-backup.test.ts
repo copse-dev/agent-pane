@@ -416,6 +416,36 @@ describe('ensureSessionBackup / resetSessionBackup', () => {
     assert.equal(await readFile(join(root, 'dirty.txt'), 'utf8'), 'user checkpoint\n')
   })
 
+  ownedIt(
+    'keeps the current snapshot within the retention limit after a clock rollback',
+    async () => {
+      const now = 1_800_000_000_000
+      const head = git(root, ['rev-parse', 'HEAD']).trim()
+      const newer = Array.from(
+        { length: 10 },
+        (_, i) => `refs/copse/backups/${String(now + i + 1)}`,
+      )
+      for (const ref of newer) git(root, ['update-ref', ref, head])
+      const path = join(root, 'dirty.txt')
+      await writeFile(path, 'user checkpoint\n')
+      const clock = mock.method(Date, 'now', () => now)
+      try {
+        assert.equal(await ensureWorktreeRecoverable(root), true)
+        const backup = getSessionBackup()
+        assert.ok(backup)
+        const refs = git(root, ['for-each-ref', '--format=%(refname)', 'refs/copse/backups'])
+        assert.deepEqual(refs.trim().split('\n').sort(), [backup.ref, ...newer.slice(1)].sort())
+
+        await writeFile(path, 'agent edit\n')
+        clearSessionBackupsForTest()
+        assert.equal(await restoreSessionBackup(TEST_THREAD_OWNER, root, backup.ref), true)
+        assert.equal(await readFile(path, 'utf8'), 'user checkpoint\n')
+      } finally {
+        clock.mock.restore()
+      }
+    },
+  )
+
   ownedIt('keeps same-millisecond backups distinct across restart and restore', async () => {
     const clock = mock.method(Date, 'now', () => 1_800_000_000_000)
     try {
