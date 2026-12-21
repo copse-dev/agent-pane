@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { $, $$, browser, expect } from '@wdio/globals'
@@ -88,6 +89,29 @@ describe('Copse machine limits', function () {
     )
     await expect(ended.$('.copse-machine-resume')).not.toBeExisting()
     await expect(ended.$('.copse-machine-teardown')).toBeDisplayed()
+
+    // A destructive action belongs to its own machine, away from the next
+    // title and the controls for starting a new machine.
+    const gaps = await browser.execute(() => {
+      const rect = (selector: string): DOMRect => {
+        const element = document.querySelector(selector)
+        if (!element) throw new Error(`Missing ${selector}`)
+        return element.getBoundingClientRect()
+      }
+      return {
+        nextMachine:
+          rect('.copse-machine-row + .copse-machine-row strong').top -
+          rect('.copse-machine-teardown').bottom,
+        startMachine:
+          rect('.copse-machine-start').top -
+          rect('.copse-machine-row:last-child .copse-machine-teardown').bottom,
+        scaleway:
+          rect('.copse-scaleway summary').top - rect('.copse-machine-start-scaleway').bottom,
+      }
+    })
+    for (const [group, gap] of Object.entries(gaps)) {
+      assert.ok(gap >= 12, `Expected space before ${group}, got ${String(gap)}px`)
+    }
 
     // The durations follow the wall clock; pin them so the capture is stable.
     const restore = await pinTextForCapture(
