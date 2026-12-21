@@ -1,0 +1,17 @@
+diff --git a/docs/user/connect-a-model.md b/docs/user/connect-a-model.md
+index d427f09d0..d32b3fd2e 100644
+--- a/docs/user/connect-a-model.md
++++ b/docs/user/connect-a-model.md
+@@ -17,8 +17,10 @@ Open **Settings** and select **General**. Find **Models & agents**.
+ 1. **Add a key.** Choose **+ Add**, then **Add key** beside **API key**.
+    Copse normally encrypts the key using a data key kept in the operating
+    system's keyring.
+-2. **Import available keys.** Choosing **Re-scan** also imports new API keys
+-   from your environment and shell startup files. It leaves existing keys
++2. **Import available keys.** In first-run setup, choose **Scan environment**
++   to preview the keys Copse finds and choose which ones to import. In
++   Settings, **Re-scan** also imports new API keys from your environment and
++   shell startup files. It imports them immediately and leaves saved keys
+    alone. To add just one key, use **Add key** instead.
+ 3. **Connect a local server.** Running servers can appear automatically.
+    To enter a URL, choose **+ Add**, then **Connect** beside **Model server
