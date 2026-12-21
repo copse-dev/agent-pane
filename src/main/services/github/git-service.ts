@@ -443,6 +443,8 @@ function backupStage(args: string[]): BackupFailureStage {
       return 'add'
     case 'write-tree':
       return 'write-tree'
+    case 'update-ref':
+      return 'update-ref'
     case 'rev-parse':
       return 'inspect'
     default:
@@ -699,19 +701,22 @@ export async function createWorktreeBackup(
       indexPath: tempIndex.path,
       ...(options.snapshotHead ? { head: options.snapshotHead } : {}),
     })
-    const ref = `refs/copse/backups/${String(Date.now())}`
-    let updateRef: Awaited<ReturnType<typeof runGit>>
-    try {
-      updateRef = await runGit(['update-ref', ref, snapshot.sha], root, sandboxOptions)
-    } catch (error) {
-      reportBackupFailure(new WorktreeBackupFailure('update-ref', failureCode(error)))
-      return null
+    // Linked worktrees share refs. The empty expected value makes creation
+    // atomic, so a same-millisecond backup cannot replace a saved restore point.
+    const timestamp = Date.now()
+    for (let offset = 0; ; offset++) {
+      const ref = `refs/copse/backups/${String(timestamp + offset)}`
+      try {
+        await run(['update-ref', '--no-deref', ref, snapshot.sha, ''])
+        return ref
+      } catch (error) {
+        // Keep the numeric ordering used by pruning. Retry only a collision,
+        // at most once for each of the ten normally retained refs.
+        if (offset >= 10) throw error
+        const existing = await runGitRead(['show-ref', '--verify', '--quiet', ref], root)
+        if (existing.code !== 0) throw error
+      }
     }
-    if (updateRef.code !== 0) {
-      reportBackupFailure(new WorktreeBackupFailure('update-ref', updateRef.code))
-      return null
-    }
-    return ref
   } catch (error) {
     reportBackupFailure(error)
     return null

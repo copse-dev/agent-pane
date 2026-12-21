@@ -9,7 +9,7 @@ after(async () => {
   if (isolatedBackupStore) await rm(isolatedBackupStore, { recursive: true, force: true })
 })
 
-import { before, after, describe, beforeEach, afterEach } from 'node:test'
+import { before, after, describe, beforeEach, afterEach, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, writeFile, rm, readFile, readdir } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
@@ -414,6 +414,27 @@ describe('ensureSessionBackup / resetSessionBackup', () => {
     assert.deepEqual(getSessionBackup(), backup)
     assert.equal(await restoreSessionBackup(), true)
     assert.equal(await readFile(join(root, 'dirty.txt'), 'utf8'), 'user checkpoint\n')
+  })
+
+  ownedIt('keeps same-millisecond backups distinct across restart and restore', async () => {
+    const clock = mock.method(Date, 'now', () => 1_800_000_000_000)
+    try {
+      const path = join(root, 'dirty.txt')
+      await writeFile(path, 'user checkpoint\n')
+      const original = await ensureSessionBackup(root)
+      assert.ok(original)
+      await writeFile(path, 'other thread draft\n')
+      const other = await createWorktreeBackup('other thread', root)
+      assert.ok(other)
+
+      clearSessionBackupsForTest()
+      assert.equal(await restoreSessionBackup(TEST_THREAD_OWNER, root, original.ref), true)
+      assert.equal(await readFile(path, 'utf8'), 'user checkpoint\n')
+      assert.notEqual(other, original.ref)
+      assert.equal(git(root, ['show', `${other}:dirty.txt`]), 'other thread draft\n')
+    } finally {
+      clock.mock.restore()
+    }
   })
 
   ownedIt('refuses to apply a replacement point on an earlier confirmation', async () => {
