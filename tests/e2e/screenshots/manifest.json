@@ -298,8 +298,8 @@
       "bytes": 121392
     },
     "activity-dialog-text-selection.png": {
-      "sha256": "a809207a2e9f5cea4dbcae5f18d7ada684f402fa4861f4285e3a234f07a0c3fc",
-      "bytes": 35566
+      "sha256": "2cb4db63e484e6b5bb7d47823436f4b049c48e53ca15f5fc83772093c728de46",
+      "bytes": 35874
     },
     "activity-final-response.png": {
       "sha256": "035b5b6a9e87a8bbe2505a5d9920631fefabc4ec634279e08a629030e340d662",
@@ -1882,8 +1882,8 @@
       "bytes": 316735
     },
     "copse-machine-limits.png": {
-      "sha256": "9e41afb81557a5760ac5ef8d742e7b80b22d806715802931a1ed86d03f84100c",
-      "bytes": 144188
+      "sha256": "ed32e63db03fc90a8dbbd533588e486a50e4f28ed4ae80709fd2c1e50d67d20d",
+      "bytes": 144275
     },
     "create-pr-completed.png": {
       "sha256": "9d35849d227fd9e7aecfc51a075041b6eaf399f33937059a3babd49e64bbef94",
@@ -1978,8 +1978,8 @@
       "bytes": 324715
     },
     "dialog-input-text-selection.png": {
-      "sha256": "e4b17109aa32905c8bfca95d611e9cd4f5db16b1a9e7e6dceaac68e4de226832",
-      "bytes": 111725
+      "sha256": "322a0a74da23665f3e9024e8db280792f142f2c2e282f9ab125f9a1dfbc1b143",
+      "bytes": 141443
     },
     "double-submit-drained.png": {
       "sha256": "8668a0791067f626370b214bcb55df3d9dbb2dc5045904a32b26d8582fb060e1",
@@ -4982,8 +4982,8 @@
       "bytes": 61532
     },
     "settings-experimental-plugins.png": {
-      "sha256": "f3261d2dc400e583e2c9422d582a7e9fc4c3659eb6a528c1c6bfbc6350129d8b",
-      "bytes": 110607
+      "sha256": "d79db104e38b90d5298ec07ca249b76a525b76f810a44da12fa4d4fec97ff989",
+      "bytes": 152783
     },
     "settings-experimental.png": {
       "sha256": "266395866f67c7fc4574ce56f9645ae1731e805719b23635aed1f0a6439e68fe",
@@ -5122,8 +5122,8 @@
       "bytes": 31593
     },
     "settings-mobile-companion.png": {
-      "sha256": "d25059ce392482e4a410de6bcf0cbe512b59bbcac47d0b396edd069851433e33",
-      "bytes": 90754
+      "sha256": "20e6744bde80f07865eea9e6d17a8a2d12ab80bdb3979765d7e6e4f6887c3e41",
+      "bytes": 96648
     },
     "settings-model-parameters-glm-4-7-flash-page-2.png": {
       "sha256": "ddff137d4353a82a78b67be0661584d24d6b3aa636ba50541ff628d7bc0dc6d6",
