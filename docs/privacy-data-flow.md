@@ -14,7 +14,7 @@ terms, retention, logging, and training policies apply after data reaches it —
 [provider-data-policies.md](provider-data-policies.md) records what each
 supported model provider retains and trains on by default, and the
 request-level protections Copse enables (ZDR-only OpenRouter routing,
-OpenAI `store: false`).
+OpenAI `store: false` for ordinary requests).
 
 Experimental local container runs (`containerRunsEnabled`, off by default) add a
 separate execution path: the headless host and workspace snapshot run inside a
@@ -94,8 +94,9 @@ By default Copse requests the most protective handling each provider offers at
 the request level: OpenRouter traffic is restricted to zero-data-retention,
 non-training upstream endpoints (two independent toggles in Settings →
 Providers → OpenRouter — `openRouterZdrOnly` on and `openRouterAllowTraining`
-off by default; relaxing ZDR keeps training excluded), and direct OpenAI
-requests carry `store: false`. Settings → Providers badges each provider with
+off by default; relaxing ZDR keeps training excluded), and ordinary direct OpenAI
+requests carry `store: false`. The opt-in persistent clock demo uses
+`store: true` so Copse can retrieve or cancel its background response. Settings → Providers badges each provider with
 its default retention/training posture; see
 [provider-data-policies.md](provider-data-policies.md).
 
