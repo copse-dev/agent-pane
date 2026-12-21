@@ -1,6 +1,7 @@
 import '../../../../tests/setup-dom.ts'
 import { describe, it, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
+import type { PersistentReceipt } from '@copse/llm/persistent-reasoning.ts'
 import type { ApiClient, DetectedEnvKey } from '../../../preload/api.d.ts'
 import type { AcpAgentConfig, AcpAuthState, AcpAutoSetupResult } from '@shared/types/acp.ts'
 import { KNOWN_ACP_AGENTS } from '@shared/acp-known-agents.ts'
@@ -508,6 +509,44 @@ describe('Models & agents list', () => {
     assert.deepEqual(state.stored, [['openrouter', '']])
     assert.equal(list.root.querySelector('[data-row="key:openrouter"]'), null)
     assert.equal(changed, 1)
+  })
+
+  it('starts only by explicit click and reconnects to the same clock receipt after a Stop error', async () => {
+    state.keys = new Map([['openai', true]])
+    const api = stubApi(state)
+    const calls: string[] = []
+    api.settings.persistentClock = async (action, id): Promise<PersistentReceipt | null> => {
+      calls.push(action + '/' + (id ?? ''))
+      if (action === 'read') return null
+      if (action === 'stop') throw new Error('Unavailable')
+      return {
+        id: 'resp_1',
+        deadline: '2026-12-08T14:00:00Z',
+        status: action === 'start' ? 'queued' : 'completed',
+        usage: { input_tokens: 2, output_tokens: 3, total_tokens: 5 },
+        detail: '',
+        answer: action === 'poll' ? '14:00 UTC' : '',
+      }
+    }
+    const list = createModelsAgentsList(api)
+    document.body.append(list.root)
+    await list.refresh()
+    await tick()
+    button(rowEl(list.root, 'key:openai'), 'Options').click()
+    await tick()
+    const row = rowEl(list.root, 'key:openai')
+    assert.deepEqual(calls, ['read/'])
+    button(row, 'Run persistently').click()
+    await tick()
+    assert.match(row.textContent, /queued · resp_1/)
+    assert.match(row.textContent, /2026-12-08T14:00:00Z/)
+    button(row, 'Stop').click()
+    await tick()
+    button(row, 'Reconnect').click()
+    await tick()
+    assert.match(row.textContent, /14:00 UTC/)
+    assert.match(row.textContent, /5 total tokens/)
+    assert.deepEqual(calls, ['read/', 'start/', 'stop/resp_1', 'poll/resp_1'])
   })
 
   it('shows the key form and the OpenAI tier under the OpenAI key Options', async () => {

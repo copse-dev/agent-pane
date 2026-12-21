@@ -1,10 +1,13 @@
 import { $, browser, expect } from '@wdio/globals'
+import { rmSync, writeFileSync } from 'node:fs'
+import { copseUserDataDir } from '@copse/store-kit/copse-paths.ts'
 import { delimiter, join } from 'node:path'
 import { resetUserData, seedE2eViewport, seedEmptyProject } from './helpers/seed-config.ts'
 import { saveElementScreenshot } from './helpers/screenshot.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
 
 describe('global OpenAI service tier', () => {
+  const receiptFile = join(copseUserDataDir(), 'persistent-clock.json')
   const originalPath = process.env['PATH']
   const originalPreservePath = process.env['COPSE_PRESERVE_PATH']
   before(async () => {
@@ -38,6 +41,7 @@ describe('global OpenAI service tier', () => {
   })
 
   after(() => {
+    rmSync(receiptFile, { force: true })
     writeE2eEnv({ COPSE_PRESERVE_PATH: originalPreservePath, PATH: originalPath })
     resetUserData()
   })
@@ -64,6 +68,11 @@ describe('global OpenAI service tier', () => {
       { containing: true },
     )
 
+    const clock = providers.$('[data-testid="persistent-clock"]')
+    await expect(clock.$('button=Run persistently')).toBeDisplayed()
+    await expect(clock).toHaveText('OpenAI stores this background response', { containing: true })
+    await saveElementScreenshot('[data-testid="persistent-clock"]', 'persistent-clock.png')
+
     await picker.selectByAttribute('value', 'fast')
     await expect(providers.$('copse-ui-field[label="Global OpenAI service tier"]')).toHaveText(
       'higher per-token price',
@@ -76,7 +85,21 @@ describe('global OpenAI service tier', () => {
 
     await $('.settings-buttons button[type="submit"]').click()
     await $('#settings-dialog').waitForDisplayed({ reverse: true, timeout: 30_000 })
-    // A fresh renderer also verifies persistence.
+    // Reopen a terminal receipt without contacting any provider.
+    writeFileSync(
+      receiptFile,
+      JSON.stringify({
+        latest: {
+          id: 'resp_clock_demo',
+          status: 'incomplete',
+          detail: 'reasoning_deadline_exceeded',
+          deadline: '2026-12-08T14:00:00Z',
+          answer: '',
+          usage: { input_tokens: 18, output_tokens: 24, total_tokens: 42 },
+        },
+      }),
+    )
+
     await browser.reloadSession()
     await $('.prompt-input').waitForExist({ timeout: 30_000 })
     await $('[aria-label="Settings"]').click()
@@ -84,5 +107,11 @@ describe('global OpenAI service tier', () => {
     await row.waitForExist({ timeout: 15_000 })
     await row.$('button=Options').click()
     await expect(row.$('select[name="openAiServiceTier"]')).toHaveValue('fast')
+    const receipt = row.$('[data-testid="persistent-clock"]')
+    await expect(receipt).toHaveText('incomplete · resp_clock_demo', { containing: true })
+    await expect(receipt).toHaveText('The reasoning deadline expired', { containing: true })
+    await expect(receipt).toHaveText('42 total tokens', { containing: true })
+    await expect(receipt).toHaveText('2026-12-08T14:00:00Z', { containing: true })
+    await saveElementScreenshot('[data-testid="persistent-clock"]', 'persistent-clock-receipt.png')
   })
 })

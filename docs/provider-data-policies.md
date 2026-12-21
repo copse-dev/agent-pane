@@ -43,10 +43,14 @@ documentation; see sources).
   settings, so Copse's default achieves maximum enforcement without
   dashboard configuration.
 
-- **OpenAI — `store: false` on every direct request.** OpenAI stores Chat
+- **OpenAI — `store: false` on ordinary direct requests.** OpenAI stores Chat
   Completions/Responses output for 30 days by default on new accounts
-  ("application state"); Copse opts each request out. This does not affect
+  ("application state"); Copse opts ordinary requests out. This does not affect
   OpenAI's separate abuse-monitoring retention (below).
+  The **Run persistently** clock demo explicitly enables storage for polling and
+  cancellation. It sends a fixed UTC time question and the hosted clock tool.
+  Copse saves the latest response ID, deadline, status, answer, error detail and
+  reported token counts locally in `persistent-clock.json`.
 
 ## Per-provider defaults
 

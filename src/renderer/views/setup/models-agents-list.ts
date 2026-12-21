@@ -17,6 +17,7 @@ import { AGENT_LOGO_SVG } from './agent-logos.ts'
 import { createChatGptPlanSection } from './chatgpt-plan-section.ts'
 import { createCustomProvidersSection, type NativeProvider } from './custom-providers-section.ts'
 import { detectLocalServers, localServerTargets } from './local-detection.ts'
+import { createClockPanel } from './persistent-clock-panel.ts'
 import { createOpenAiServiceTierField } from './openai-service-tier-field.ts'
 import { createPasteKeyForm } from './paste-key-form.ts'
 
@@ -223,6 +224,7 @@ export function createModelsAgentsList(
   // plain status.
   let planReady = false
   let planOpened = false
+  const clock = api.settings.persistentClock ? createClockPanel(api.settings.persistentClock) : null
   const tier = createOpenAiServiceTierField(api)
 
   function keyChoices(): { id: string; label: string }[] {
@@ -597,6 +599,7 @@ export function createModelsAgentsList(
       parts.push(keysPanel.root)
     }
     if (id === 'openai') parts.push(tier.element())
+    if (id === 'openai' && clock) parts.push(clock())
     const cloud = cloudByProvider.get(id)
     if (cloud) parts.push(cloudBlock(cloud))
     return parts
