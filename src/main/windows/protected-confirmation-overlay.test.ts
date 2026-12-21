@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import Module, { createRequire } from 'node:module'
 import { after, it } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
+import { authorizeTerminalOpening } from '../ipc/terminal-consent.ts'
 import { PROTECTED_CONFIRMATION_SETTLE_MS } from '@shared/protected-confirmation-settle.ts'
 
 interface Page {
@@ -35,7 +37,7 @@ class Contents extends EventEmitter {
   focused = false
   destroyed = false
   loadedFile?: string
-  windowOpenHandler?: () => { action: string }
+  windowOpenHandler?: (request: { url: string }) => { action: string }
 
   isFocused(): boolean {
     return this.focused
@@ -123,6 +125,7 @@ class Owner extends EventEmitter {
 
 type Invoke = (event: { sender: Contents; senderFrame: object }, ...args: unknown[]) => unknown
 const handlers = new Map<string, Invoke>()
+const openedLinks: string[] = []
 const require = createRequire(import.meta.url)
 const electronPath = require.resolve('electron')
 const originalElectron = require.cache[electronPath]
@@ -130,6 +133,17 @@ const electron = new Module(electronPath)
 electron.loaded = true
 electron.exports = {
   BrowserWindow: Owner,
+  dialog: {
+    showMessageBox: (): never => {
+      assert.fail('Electron link confirmation must not show a native dialog')
+    },
+  },
+  shell: {
+    openExternal: (url: string): Promise<void> => {
+      openedLinks.push(url)
+      return Promise.resolve()
+    },
+  },
   WebContentsView: View,
   ipcMain: {
     handle(channel: string, callback: Invoke): void {
@@ -222,7 +236,9 @@ it('requires the same focused view to present and settle each page before it can
     },
   )
   assert.match(String(view.options.webPreferences['preload']), /protected-confirmation\.js$/)
-  assert.deepEqual(contents.windowOpenHandler?.(), { action: 'deny' })
+  assert.deepEqual(contents.windowOpenHandler?.({ url: 'https://example.test' }), {
+    action: 'deny',
+  })
   const prevented = t.mock.fn()
   contents.emit('will-navigate', { preventDefault: prevented })
   assert.equal(prevented.mock.callCount(), 1)
@@ -468,4 +484,238 @@ it('reviews a fetch in the isolated view and shows only the available origin sco
     assert.equal(native.mock.callCount(), 0)
     assert.equal(owner.views.size, 0)
   }
+})
+
+for (const blockedBy of ['an unfocused window', 'an existing protected view'] as const) {
+  it(`asks for a retry when a terminal confirmation is blocked by ${blockedBy}`, async () => {
+    const { confirmProtectedAction } = await runtime
+    const owner = new Owner()
+    const existing = blockedBy === 'an existing protected view' ? await open(owner) : null
+    if (!existing) owner.focused = false
+    try {
+      await assert.rejects(
+        authorizeTerminalOpening(
+          { projectRoot: '/project', explicitLocalRoot: null },
+          {
+            checkGate: async (options) => {
+              assert.ok(options.confirmUnconfinedLocal)
+              return (await options.confirmUnconfinedLocal('Sandbox unavailable.')) === true
+            },
+            confirmFullAccountAccess: async () =>
+              assert.fail('must not open a native confirmation'),
+            confirmUnconfinedProject: (root, warning) =>
+              confirmProtectedAction(asElectronSender(owner.webContents), {
+                title: 'Open an unsandboxed terminal?',
+                detail: `${root}: ${warning}`,
+                approveLabel: 'Open terminal',
+              }),
+            inspectLocalProjectExecution: async () => ({ root: '/checkout' }),
+            isLocalProjectExecution: () => true,
+            resolveExecution: async () => assert.fail('must not resolve or open a terminal'),
+            isConfined: () => false,
+          },
+        ),
+        /Focus Copse and finish any open confirmation, then reopen the terminal/,
+      )
+      if (existing) assert.equal(viewOf(owner), existing.view)
+    } finally {
+      if (existing) {
+        existing.contents.emit('did-finish-load')
+        invoke(existing.contents, 'decide', [false])
+        assert.equal(await existing.result, null)
+      }
+    }
+    assert.equal(owner.views.size, 0)
+  })
+}
+
+it('keeps queued terminal confirmations independent after an actual denial', async (t) => {
+  const { confirmProtectedAction } = await runtime
+  const owner = new Owner()
+  const sender = asElectronSender(owner.webContents)
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock)
+  const confirm = (detail: string): Promise<boolean | 'deferred'> =>
+    confirmProtectedAction(sender, {
+      title: 'Open an unsandboxed terminal?',
+      approveLabel: 'Open terminal',
+      detail,
+    })
+  const first = confirm('/checkout/first')
+  const second = confirm('/checkout/second')
+  await setImmediate()
+  const firstView = viewOf(owner)
+  const firstContents = firstView.webContents
+  firstContents.emit('did-finish-load')
+  assert.equal(firstContents.pages[0]?.detail, '/checkout/first')
+  invoke(firstContents, 'decide', [false])
+  assert.equal(await first, false)
+  await setImmediate()
+  const { webContents: secondContents } = viewOf(owner)
+  assert.notEqual(secondContents, firstContents)
+  secondContents.emit('did-finish-load')
+  assert.equal(secondContents.pages[0]?.detail, '/checkout/second')
+  assert.equal(invoke(secondContents, 'presented', [1]), true)
+  clock += PROTECTED_CONFIRMATION_SETTLE_MS
+  invoke(secondContents, 'decide', ['once', 1])
+  assert.equal(await second, true)
+  assert.equal(owner.views.size, 0)
+})
+
+it('opens one isolated Copse decision for an unconfined local project terminal', async (t) => {
+  const { confirmProtectedAction } = await runtime
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock)
+  for (const allow of [false, true]) {
+    const owner = new Owner()
+    let resolved = 0
+    const result = authorizeTerminalOpening(
+      { projectRoot: '/project', explicitLocalRoot: null },
+      {
+        checkGate: async (options) => {
+          assert.ok(options.confirmUnconfinedLocal)
+          return (await options.confirmUnconfinedLocal('Sandbox unavailable.')) === true
+        },
+        confirmFullAccountAccess: async () => {
+          assert.fail('must not open a second or native confirmation')
+        },
+        confirmUnconfinedProject: (root, warning) =>
+          confirmProtectedAction(asElectronSender(owner.webContents), {
+            title: 'Open an unsandboxed terminal?',
+            detail: `${root}: ${warning}`,
+            approveLabel: 'Open terminal',
+          }),
+        inspectLocalProjectExecution: async () => ({ root: '/checkout' }),
+        isLocalProjectExecution: () => true,
+        resolveExecution: async () => {
+          resolved++
+          return { root: '/checkout' }
+        },
+        isConfined: () => false,
+      },
+    )
+    await setImmediate()
+    const { webContents } = viewOf(owner)
+    webContents.emit('did-finish-load')
+    const page = webContents.pages[0]
+    assert.ok(page)
+    assert.equal(page.detail, '/checkout: Sandbox unavailable.')
+    assert.deepEqual(page.choices, [{ id: 'once', label: 'Open terminal' }])
+    assert.equal(invoke(owner.webContents, 'presented', [1]), false)
+    assert.equal(invoke(webContents, 'presented', [1]), true)
+    clock += PROTECTED_CONFIRMATION_SETTLE_MS
+    invoke(owner.webContents, 'decide', ['once', 1])
+    assert.equal(owner.views.size, 1, 'owning renderer cannot approve')
+    assert.equal(resolved, 0)
+    invoke(webContents, 'decide', [allow ? 'once' : false, 1])
+    if (allow) {
+      const { execution, confined, revalidateProjectConsent } = await result
+      assert.deepEqual(execution, { root: '/checkout' })
+      assert.equal(confined, false)
+      assert.ok(revalidateProjectConsent)
+      await revalidateProjectConsent()
+      assert.equal(resolved, 1)
+    } else {
+      await assert.rejects(result, /not approved/)
+      assert.equal(resolved, 0)
+    }
+    assert.equal(owner.views.size, 0)
+  }
+})
+
+it('opens a system browser link only after one Copse confirmation for the exact URL', async (t) => {
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock)
+  const { attachWebContentsLockdown } = await import('./web-contents-lockdown.ts')
+  const { registerShellHandlers } = await import('../ipc/shell-handlers.ts')
+  const owner = new Owner()
+  const sender = asElectronSender(owner.webContents)
+  registerShellHandlers({ isDestroyed: () => owner.isDestroyed(), webContents: sender })
+  attachWebContentsLockdown(sender)
+  const shellHandler = handlers.get('shell:open-external')
+  assert.ok(shellHandler)
+  const rendererOpen = (url: string): Promise<unknown> =>
+    Promise.resolve(
+      shellHandler({ sender: owner.webContents, senderFrame: owner.webContents.mainFrame }, url),
+    )
+  const openLink = owner.webContents.windowOpenHandler
+  assert.ok(openLink)
+  const url = 'https://example.test/cop se'
+  const expected = 'https://example.test/cop%20se'
+  const requestLink = async (): Promise<Contents> => {
+    assert.deepEqual(openLink({ url }), { action: 'deny' })
+    await setImmediate()
+    const { webContents } = viewOf(owner)
+    webContents.emit('did-finish-load')
+    assert.ok(webContents.pages[0]?.detail.includes(expected))
+    assert.deepEqual(webContents.pages[0]?.choices, [{ id: 'once', label: 'Open link' }])
+    return webContents
+  }
+
+  const denied = await requestLink()
+  const sameDenied = assert.rejects(rendererOpen(expected), /External link was not confirmed/)
+  assert.deepEqual(openLink({ url: expected }), { action: 'deny' })
+  await setImmediate()
+  assert.equal(viewOf(owner).webContents, denied, 'the same pending link does not replace its view')
+  invoke(denied, 'decide', [false])
+  await sameDenied
+  assert.equal(owner.views.size, 0)
+  assert.deepEqual(openedLinks, [])
+
+  const direct = rendererOpen(url)
+  const approved = await requestLink()
+  assert.equal(invoke(approved, 'presented', [1]), true)
+  assert.deepEqual(openedLinks, [])
+  clock += PROTECTED_CONFIRMATION_SETTLE_MS
+  invoke(approved, 'decide', ['once', 1])
+  await direct
+  assert.equal(owner.views.size, 0)
+  assert.deepEqual(openedLinks, [expected])
+
+  const closed = assert.rejects(rendererOpen(url), /External link was not confirmed/)
+  await setImmediate()
+  assert.equal(owner.views.size, 1)
+  owner.emit('hide')
+  await closed
+  assert.equal(owner.views.size, 0)
+  assert.deepEqual(openedLinks, [expected])
+
+  owner.focused = false
+  await assert.rejects(rendererOpen(url), /External link was not confirmed/)
+  assert.deepEqual(openLink({ url }), { action: 'deny' })
+  await setImmediate()
+  assert.equal(owner.views.size, 0)
+  assert.deepEqual(openedLinks, [expected])
+
+  owner.focused = true
+  delete owner.webContents.owner
+  await assert.rejects(rendererOpen(url), /External link was not confirmed/)
+  assert.equal(owner.views.size, 0)
+  assert.deepEqual(openedLinks, [expected])
+})
+
+it('does not apply a denied system-browser decision to a distinct target', async (t) => {
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock)
+  const { openSystemBrowserLink } = await import('./web-contents-lockdown.ts')
+  const owner = new Owner()
+  const sender = asElectronSender(owner.webContents)
+  const initialCount = openedLinks.length
+  const first = openSystemBrowserLink(sender, 'https://example.test/one')
+  const second = openSystemBrowserLink(sender, 'https://example.test/two')
+  await setImmediate()
+  const one = viewOf(owner).webContents
+  one.emit('did-finish-load')
+  assert.match(one.pages[0]?.detail ?? '', /example\.test\/one/)
+  invoke(one, 'decide', [false])
+  assert.equal(await first, false)
+  await setImmediate()
+  const two = viewOf(owner).webContents
+  two.emit('did-finish-load')
+  assert.match(two.pages[0]?.detail ?? '', /example\.test\/two/)
+  assert.equal(invoke(two, 'presented', [1]), true)
+  clock += PROTECTED_CONFIRMATION_SETTLE_MS
+  invoke(two, 'decide', ['once', 1])
+  assert.equal(await second, true)
+  assert.deepEqual(openedLinks.slice(initialCount), ['https://example.test/two'])
 })

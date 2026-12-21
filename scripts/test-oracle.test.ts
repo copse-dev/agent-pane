@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
@@ -26,6 +26,7 @@ import {
 } from './lib/screenshot-manifest.mts'
 
 const ORACLE = resolve('scripts/test-oracle.mts')
+const SCREENSHOT_GATE = resolve('scripts/check-screenshots.mts')
 
 describe('area-specific native smoke', () => {
   const spec = 'tests/e2e/acp-inline-visualization.e2e.ts'
@@ -222,6 +223,68 @@ function forcePushedCheckout(root: string): { checkout: string; old: string } {
 }
 
 describe('test oracle base resolution', () => {
+  it('keeps omitted selector consumers in the subset without increasing confidence', () => {
+    const root = mkdtempSync(join(tmpdir(), 'copse-oracle-selector-base-'))
+    try {
+      git(root, 'init', '-q', '-b', 'main')
+      mkdirSync(join(root, 'tests/e2e'), { recursive: true })
+      mkdirSync(join(root, 'src'), { recursive: true })
+      for (const token of [
+        'removed-choice',
+        'remaining-choice',
+        'unrelated-choice',
+        'spare-choice',
+      ]) {
+        commit(
+          root,
+          `tests/e2e/${token}.e2e.ts`,
+          `await $('.${token}').click()\nawait saveAppScreenshot('${token}.png')\n`,
+        )
+      }
+      const host = 'src/feature.css'
+      const base = commit(root, host, '.removed-choice, .remaining-choice {}\n')
+
+      // A surviving match keeps the PR eligible for a subset; the removed token
+      // must not silently drop the test that exercised it.
+      writeFileSync(join(root, host), '.remaining-choice {}\n')
+      const narrowed = plan(root, base)
+      assert.equal(narrowed.get('mode'), 'subset')
+      assert.deepEqual(narrowed.get('specs')?.split(' '), [
+        'tests/e2e/remaining-choice.e2e.ts',
+        'tests/e2e/removed-choice.e2e.ts',
+      ])
+
+      // Run both screenshot entry points: --plan drives the refresh check;
+      // --own-paths is used when reconciling changes with main.
+      const screenshots = (mode: '--plan' | '--own-paths'): string[] =>
+        execFileSync(process.execPath, [SCREENSHOT_GATE, mode, '--base', base], {
+          cwd: root,
+          encoding: 'utf8',
+          env: { ...process.env, UPDATE_SCREENSHOTS_LABEL: 'false', GITHUB_OUTPUT: '' },
+        })
+          .split('\n')
+          .map((line) => line.trim())
+          .filter((line) => line.startsWith('tests/e2e/screenshots/'))
+      const expectedShots = [
+        'tests/e2e/screenshots/remaining-choice.png',
+        'tests/e2e/screenshots/removed-choice.png',
+      ]
+      assert.deepEqual(screenshots('--plan'), expectedShots)
+      assert.deepEqual(screenshots('--own-paths'), expectedShots)
+
+      writeFileSync(join(root, host), '.unmapped-choice {}\n')
+      assert.equal(plan(root, base).get('mode'), 'full')
+
+      // A real path rename includes the old host and keeps the broad fallback.
+      git(root, 'restore', host)
+      git(root, 'mv', host, 'src/relocated.css')
+      assert.deepEqual(changed(root, base).sort(), [host, 'src/relocated.css'])
+      assert.equal(plan(root, base).get('mode'), 'full')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('plans the full suite when the base shares no merge-base with HEAD', () => {
     const root = mkdtempSync(join(tmpdir(), 'copse-oracle-base-'))
     try {
