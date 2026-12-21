@@ -22,12 +22,14 @@ import {
 import { TOOL_CALL_MALFORMED_STOP_REASON } from './provider-stop-reason.ts'
 import { yieldStreamWithRetry } from './stream-retry.ts'
 import { toolCallIdOrSynthesized } from './tool-call-id.ts'
+import { dropImageContent, toolResultImageFollowUp } from './tool-result-images.ts'
 import type {
   LLMMessage,
   LLMProvider,
   LLMStreamOptions,
   LLMTool,
   ProviderStreamChunk,
+  UserContent,
 } from './wire-types.ts'
 import { isRecord } from '@copse/std/unknown-value.ts'
 
@@ -51,6 +53,7 @@ interface PredictionAdapter {
 }
 
 interface ModelAdapter {
+  readonly vision: boolean
   respond(chat: Chat, opts: RespondOptions): PredictionAdapter
 }
 
@@ -64,6 +67,10 @@ class SdkModelAdapter implements ModelAdapter {
 
   constructor(modelHandle: LMStudioModel) {
     this.modelHandle = modelHandle
+  }
+
+  get vision(): boolean {
+    return this.modelHandle.vision
   }
 
   respond(chat: Chat, opts: RespondOptions): Pick<OngoingPrediction, 'result'> {
@@ -304,10 +311,14 @@ export class LMStudioProvider implements LLMProvider {
     // read.
     let predictedTokens = 0
     try {
-      const [model, chat] = await Promise.all([
-        this.client.model(this.modelName),
-        toLmStudioChat(messages, this.client),
-      ])
+      const model = await this.client.model(this.modelName)
+      // The loaded SDK model is authoritative: a text-only model must not
+      // receive files, including screenshots carried by a tool result. Keep
+      // the omission explicit so it cannot claim to have inspected the image.
+      const chat = await toLmStudioChat(
+        model.vision ? messages : withoutProviderState(dropImageContent(messages)),
+        this.client,
+      )
       const rawTools = toLmStudioTools(tools)
       const prediction = model.respond(chat, {
         ...this.predictionConfig(),
@@ -473,20 +484,7 @@ async function toLmStudioChat(
       continue
     }
     if (message.role === 'user') {
-      if (typeof message.content === 'string') {
-        chat.append('user', message.content)
-        continue
-      }
-      const text = message.content
-        .filter((part) => part.type === 'text')
-        .map((part) => part.text)
-        .join('\n')
-      const images = await Promise.all(
-        message.content
-          .filter((part) => part.type === 'image')
-          .map((part, index) => prepareImage(client, part.dataUrl, index)),
-      )
-      chat.append('user', text, images.length ? { images } : undefined)
+      await appendUserContent(chat, message.content, client)
       continue
     }
     if (message.role === 'assistant') {
@@ -516,8 +514,31 @@ async function toLmStudioChat(
         content: result.result,
       })),
     })
+    const images = toolResultImageFollowUp(message.toolResults)
+    if (images) await appendUserContent(chat, images, client)
   }
   return chat
+}
+
+async function appendUserContent(
+  chat: Chat,
+  content: UserContent,
+  client: ClientAdapter,
+): Promise<void> {
+  if (typeof content === 'string') {
+    chat.append('user', content)
+    return
+  }
+  const text = content
+    .filter((part) => part.type === 'text')
+    .map((part) => part.text)
+    .join('\n')
+  const images = await Promise.all(
+    content
+      .filter((part) => part.type === 'image')
+      .map((part, index) => prepareImage(client, part.dataUrl, index)),
+  )
+  chat.append('user', text, images.length ? { images } : undefined)
 }
 
 async function prepareImage(

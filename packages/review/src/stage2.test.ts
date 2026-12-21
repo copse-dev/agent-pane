@@ -53,6 +53,7 @@ function sdkFragment(content: string, reasoningType: SdkFragment['reasoningType'
  * review in prose, and every later one thinks without end until it is cancelled.
  */
 class ThinkingSdkClient {
+  readonly vision = false
   predictions = 0
 
   model(): Promise<ThinkingSdkClient> {
