@@ -502,6 +502,9 @@ export function mountFooterBranchStatus(
 
   /** The detached state, only while it still describes the active thread. */
   function activeDetached(): RecoveryAttachment | null {
+    // Cleanup can retire the checkout while an earlier inspection reports it
+    // missing. Retired worktrees are restored on resume, never by this action.
+    if (getActiveThread()?.worktree?.retiredAt !== undefined) return null
     return detached?.threadId === store.getState().activeThreadId ? detached : null
   }
 

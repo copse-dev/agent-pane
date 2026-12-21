@@ -44,7 +44,9 @@ const freshMetaSchema = z.object({
   currentEpoch: z.string().optional(),
   draftPrompt: z.string().optional(),
   automation: z.object({ scheduleId: z.literal(SCHEDULE) }),
-  worktree: z.object({ path: z.string(), branch: z.string() }).optional(),
+  worktree: z
+    .object({ path: z.string(), branch: z.string(), retiredAt: z.number().optional() })
+    .optional(),
 })
 
 function readMeta(): z.infer<typeof metaSchema> {
@@ -420,6 +422,11 @@ describe('manual follow-up on a completed automation', function () {
       await expect($('.stop-btn')).not.toBeDisplayed()
       assert.deepEqual(readMeta(), previous)
       assert.deepEqual(readFileSync(join(threadRoot, 'events.jsonl')), beforeSpine)
+      const earlier = freshMeta(closedProjectRunId)
+      writeFileSync(join(artifacts, 'earlier-run.json'), JSON.stringify(earlier, null, 2))
+      assert.ok(earlier.worktree?.retiredAt, 'the earlier clean checkout was released')
+      assert.equal(fresh.worktree.retiredAt, undefined)
+      await expect($('.automation-schedule-held')).toHaveText('1 held')
       const restoreTime = await pinTextForCapture(
         '.automation-schedule-runs',
         /^Latest · .+$/,
