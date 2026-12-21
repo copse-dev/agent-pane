@@ -105,7 +105,8 @@ dialog.activity-panel-overlay {
   color: var(--text-secondary);
 }
 .activity-search-clear {
-  line-height: 0;
+  display: grid;
+  place-items: center;
   padding: var(--spacing-xs);
   border: 0;
   background: transparent;

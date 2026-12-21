@@ -113,8 +113,12 @@ describe('deriveActivity', () => {
       ],
       approvals: [approval('orphan', undefined, 100)],
     })
-    assert.equal(group(deriveActivity({ ...state, query: 'nightly' }), 'working').total, 1)
-    assert.equal(group(deriveActivity({ ...state, query: 'no thread' }), 'needs-you').total, 1)
+    const schedule = deriveActivity({ ...state, query: 'nightly' })
+    assert.equal(group(schedule, 'working').total, 1)
+    assert.equal(group(schedule, 'needs-you').total, 0)
+    const orphan = deriveActivity({ ...state, query: 'no thread' })
+    assert.equal(group(orphan, 'needs-you').total, 1)
+    assert.equal(group(orphan, 'working').total, 0)
   })
 
   it('keeps normal run states while an interruption is shown honestly', () => {
