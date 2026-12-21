@@ -1,9 +1,11 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  approvalDedupeKey,
   confirmDesktopProposal,
   confirmDesktopChoice,
   protectedDesktopChoices,
+  supportsInteractiveClientApproval,
   proposedDesktopApproval,
   type ApprovalRequest,
 } from './approval.ts'
@@ -358,6 +360,44 @@ describe('protected desktop GitHub write approval', () => {
         return 'once'
       }),
       denied,
+    )
+  })
+})
+
+describe('explicit Always Ask web calls', () => {
+  const req: ApprovalRequest = {
+    title: 'Allow this web fetch?',
+    body: 'https://example.test/p?q=value',
+    subject: 'fetch_url',
+    cause: 'mcp-tool',
+    type: 'mcp',
+    allowRemember: false,
+    explicitWebReview: 'fetch_url',
+  }
+
+  it('offers one protected action and keeps it desktop-only', async () => {
+    assert.deepEqual(protectedDesktopChoices(req), [{ id: 'once', label: 'Allow once' }])
+    assert.equal(supportsInteractiveClientApproval(req), false)
+    for (const selection of [null, 'remember']) {
+      assert.deepEqual(
+        await confirmDesktopChoice(req, new AbortController().signal, async () => selection),
+        { approved: false, remember: false, resolution: 'user' },
+      )
+    }
+  })
+
+  it('keeps the legacy route for unrelated or incomplete requests', () => {
+    const { explicitWebReview: _explicitWebReview, ...legacy } = req
+    assert.notEqual(approvalDedupeKey(legacy), approvalDedupeKey(req))
+    assert.deepEqual(protectedDesktopChoices({ ...req, subject: 'web_search' }), [])
+    assert.deepEqual(protectedDesktopChoices({ ...req, body: '{}' }), [])
+    assert.deepEqual(
+      protectedDesktopChoices({
+        ...req,
+        explicitWebReview: 'browser_navigate',
+        subject: 'browser_navigate',
+      }),
+      [{ id: 'once', label: 'Allow once' }],
     )
   })
 })
