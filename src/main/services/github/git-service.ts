@@ -37,6 +37,7 @@ import {
   type GitPromptState,
   type GitStageResult,
   type GitStatusResult,
+  type SessionBackup,
   type ThreadChangeSummary,
 } from '@shared/types/git.ts'
 import { isNonNull } from '@shared/nullish.ts'
@@ -776,6 +777,61 @@ export async function restoreWorktreeBackup(
     }
   }
   return ok
+}
+
+// A verified pair of commit IDs is immutable. Keep it only as long as the
+// owning restore point, and still read both live refs before every edit.
+const verifiedBackups = new WeakMap<SessionBackup, { root: string; head: string; sha: string }>()
+
+/** Whether a retained snapshot still belongs to this checkout's current HEAD. */
+export async function getWorktreeBackupState(
+  backup: SessionBackup,
+  root: string,
+): Promise<'current' | 'stale' | 'unavailable'> {
+  if (!(await isGitAvailableForTarget())) return 'unavailable'
+  const { ref } = backup
+  const verified = verifiedBackups.get(backup)
+  if (verified?.root === root) {
+    // One round trip, especially on SSH. A mismatch, missing ref or unborn
+    // branch falls through to the precise checks below before retiring anything.
+    const live = await runGitRead(
+      ['rev-parse', '--is-inside-work-tree', 'HEAD^{commit}', `${ref}^{commit}`],
+      root,
+    )
+    if (live.code === 0 && live.stdout.trim() === `true\n${verified.head}\n${verified.sha}`)
+      return 'current'
+  }
+  if (!(await isInsideGitWorkTree(root))) return 'unavailable'
+  const snapshot = await runGitRead(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root)
+  if (snapshot.code === 1) return (await isInsideGitWorkTree(root)) ? 'stale' : 'unavailable'
+  if (snapshot.code !== 0) return 'unavailable'
+  const sha = snapshot.stdout.trim()
+  const head = await runGitRead(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], root)
+  const current = (): 'current' => {
+    verifiedBackups.set(backup, { root, head: head.stdout.trim(), sha })
+    return 'current'
+  }
+  if (head.code === 0 && sha === head.stdout.trim()) return current()
+  if (head.code !== 0) {
+    if (head.code !== 1) return 'unavailable'
+    // A failed HEAD read alone is not proof of an unborn repository. Confirm
+    // that HEAD names a branch whose ref has not been created yet.
+    const branch = await runGitRead(['symbolic-ref', '--quiet', 'HEAD'], root)
+    if (branch.code !== 0) return 'unavailable'
+    const branchRef = await runGitRead(
+      ['show-ref', '--verify', '--quiet', branch.stdout.trim()],
+      root,
+    )
+    if (branchRef.code !== 1 || !(await isInsideGitWorkTree(root))) return 'unavailable'
+  }
+  const commit = await runGitRead(['show', '-s', '--format=%P%x00%s', sha], root)
+  if (commit.code !== 0) return 'unavailable'
+  const [parents, subject] = commit.stdout.trim().split('\0')
+  // A clean/index-only snapshot can be HEAD itself. Its ordinary first parent
+  // is not the snapshot's baseline if the user later checks out that parent.
+  if (!subject?.startsWith('copse backup: ')) return 'stale'
+  if (head.code === 0) return parents === head.stdout.trim() ? current() : 'stale'
+  return parents === '' ? 'current' : 'stale'
 }
 
 /**
