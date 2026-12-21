@@ -90174,7 +90174,7 @@ function mountSshPromptDialog(api2) {
     if (!active2) return;
     promptEl.textContent = active2.prompt;
     secretInput.value = "";
-    rememberInput.checked = true;
+    rememberInput.checked = false;
     const rememberLabel = rememberField.querySelector(".ssh-prompt-remember-label");
     if (rememberLabel) {
       rememberLabel.textContent = active2.canRememberOnDevice ? "Remember securely on this device" : "Remember for this session";
@@ -90187,6 +90187,7 @@ function mountSshPromptDialog(api2) {
   function finish(value, remember = false) {
     if (!active2) return;
     const id = active2.id;
+    secretInput.value = "";
     active2 = null;
     dialog.close();
     void api2.sshPrompt.respond(id, value, remember);
@@ -90198,7 +90199,7 @@ function mountSshPromptDialog(api2) {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (!active2 || active2.kind !== "secret") return;
-    finish(secretInput.value, rememberInput.checked);
+    finish(secretInput.value, secretInput.value !== "" && rememberInput.checked);
   });
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
