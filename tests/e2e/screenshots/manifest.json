@@ -822,16 +822,16 @@
       "bytes": 249283
     },
     "automation-carried-completed-history.png": {
-      "sha256": "553e08193d866072dc1652165b4165cbacb8dcd27484b440f980b17e2e23e913",
-      "bytes": 289191
+      "sha256": "ab1811322d0be952ca9f851b2d514d9c34b1b966661383aa2add918fa671d8b4",
+      "bytes": 288470
     },
     "automation-completed-draft-manual.png": {
-      "sha256": "a0d5a0e47c86c94ccd5ff21e057a1b9f9c95e64f47650a2df74fd91dbd9af9d3",
-      "bytes": 270646
+      "sha256": "b000cd461fd641ac4695fe9526d1792fd1ff8a410677fe36e9f1c09682bcbd72",
+      "bytes": 283144
     },
     "automation-completed-draft-next-run.png": {
-      "sha256": "f0f4340ba60de2de16ea30abc4a666d25416d243f8fe3e3d45204c0ce5b0bd54",
-      "bytes": 283837
+      "sha256": "b0809cbc73e66642870ab25f61459adcc5d637a33c8e99d3119af4e48b421305",
+      "bytes": 289089
     },
     "automation-create-modal.png": {
       "sha256": "eb8e1decab09cde6ac728b0ef64835a805b6f0c0bf5583b62a6846485ffdb27a",
@@ -890,8 +890,8 @@
       "bytes": 244911
     },
     "automation-inactive-project-completed.png": {
-      "sha256": "5ad1a18f4980e561def3feace9d24381bb1ddfed38db8bc09ce9244f89d00f5f",
-      "bytes": 260683
+      "sha256": "42926923ad1285e82209523588b42243e93730e68b95ed102ecbda657a452c64",
+      "bytes": 249626
     },
     "automation-interrupted-fresh-run.png": {
       "sha256": "8b37922edd1aac45611eccbc97ddda506ac66a1208a8e7cf5ecbce0952fbdfd1",
