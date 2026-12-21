@@ -875,7 +875,7 @@ export interface ApiClient {
       from: string | undefined,
       to: string,
     ) => Promise<import('@shared/types').ModelSelectionEvent>
-    delete: (projectId: string, threadId: string) => Promise<void>
+    delete: (projectId: string, threadId: string, mode?: 'blank-only') => Promise<void>
     /**
      * Remove a chat's worktree and archive it. Discarding files requires the
      * fingerprint the user confirmed; stopping a live agent, terminals and

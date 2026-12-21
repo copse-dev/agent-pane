@@ -30,6 +30,8 @@ import {
   appendMessage,
   createThread,
   createThreadWithResult,
+  discardPristineProjectThread,
+  getProjectThread,
   loadProjectCatalog,
   loadProjectThreads,
   readHookRun,
@@ -205,6 +207,47 @@ describe('thread-store paths', () => {
     if (previousRoot === undefined) delete process.env['COPSE_WORKSPACE_DIR']
     else process.env['COPSE_WORKSPACE_DIR'] = previousRoot
     rmSync(root, { recursive: true, force: true })
+  })
+
+  it('only discards an unused on-disk composer with no resources or files', async () => {
+    const empty = { ...thread('blank', []), title: 'New Thread' }
+    await createThread('proj', empty, { source: 'renderer' })
+    assert.equal(await discardPristineProjectThread('proj', 'blank', () => false), false)
+    assert.ok(await getProjectThread('proj', 'blank'))
+    assert.equal(await discardPristineProjectThread('proj', 'blank', () => true), true)
+    assert.equal(await getProjectThread('proj', 'blank'), null)
+    assert.equal(
+      (await loadProjectCatalog('proj')).some((entry) => entry.id === 'blank'),
+      false,
+    )
+  })
+
+  it('preserves drafts, any history or sidecar, runs, and worktree hints', async () => {
+    const empty = { ...thread('protected', []), title: 'New Thread' }
+    for (const change of [
+      { draftPrompt: 'Keep this unsent' },
+      { title: 'Renamed' },
+      { status: 'running' as const },
+      { lastPromptAt: 1 },
+      { gitBranch: 'test-branch' },
+      {
+        messages: [
+          { id: 'u', role: 'user' as const, content: 'Keep history', toolCalls: [], createdAt: 1 },
+        ],
+      },
+    ]) {
+      await saveProjectThread('proj', { ...empty, ...change })
+      assert.equal(await discardPristineProjectThread('proj', 'protected', () => true), false)
+      assert.ok(await getProjectThread('proj', 'protected'))
+    }
+    const protectedDir = join(workspace, 'proj', 'protected')
+    // Use a separate, genuinely empty record, then add only a sidecar.
+    await createThread('proj', { ...empty, id: 'sidecar' })
+    const sidecarDir = join(workspace, 'proj', 'sidecar')
+    writeFileSync(join(sidecarDir, 'agent-history.json'), '{"messages":[]}')
+    assert.equal(await discardPristineProjectThread('proj', 'sidecar', () => true), false)
+    assert.ok(existsSync(join(sidecarDir, 'agent-history.json')))
+    assert.ok(existsSync(protectedDir))
   })
 
   /** Every file the store wrote, relative to the workspace, outside thread `t1`. */

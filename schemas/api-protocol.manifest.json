@@ -2772,7 +2772,7 @@
         "api": "threads.delete",
         "args": [
           2,
-          2
+          3
         ]
       },
       "threads:delete-queued-message": {

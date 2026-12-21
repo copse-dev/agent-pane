@@ -40,6 +40,7 @@ import {
   createThreadWithResult,
   readStoredToolImage,
   appendMessage,
+  discardPristineProjectThread,
   deleteQueuedMessage,
   getProjectThread,
   updateMeta,
@@ -92,6 +93,14 @@ import type { ThreadDeletionRuntime } from '../services/thread-deletion.ts'
 import type { ThreadHistoryEditRuntime } from '../services/thread-history-edit.ts'
 import { mobilePromptGrants } from '../services/mobile/mobile-prompt-grants.ts'
 import { threadPromptDispatchGrants } from '../services/thread-prompt-dispatch-grants.ts'
+import { pendingApprovalCountForThread } from '../services/approval.ts'
+import { hasActiveAcpTurn } from '../services/acp/acp-session-pool.ts'
+import { listRunningThreadIds } from '../services/agent-service.ts'
+import { hasTerminalSessions } from '../services/exec/terminal-service.ts'
+import { hasBackgroundProcessRecord } from '../services/exec/background-process.ts'
+import { hasThreadBackgroundProcesses } from '../services/exec/supervised-background-process.ts'
+import { threadPlacementOf } from '../services/ssh-worker/thread-placements.ts'
+import { withThreadResourceFence } from '../services/thread-resource-fence.ts'
 
 function assertMobilePromptTargetAvailable(projectId: string, threadId: string): void {
   if (mobilePromptGrants.isTargetReserved(projectId, threadId))
@@ -360,35 +369,68 @@ export function registerThreadHandlers(
       return archiveStoredThread(pid, tid, discardChanges, stopProcesses, threadArchivingRuntime)
     },
   )
-  ipcMain.handle('threads:delete', async (event, projectId: unknown, threadId: unknown) => {
-    assertMainFrameSender(event, win)
-    const [pid, tid] = parseIpcArgs(z.tuple([zProjectId, zThreadId]), [projectId, threadId])
-    assertMobilePromptTargetAvailable(pid, tid)
-    const thread = await getProjectThread(pid, tid)
-    if (!thread) throw new Error('The thread is no longer available')
-    const reviewedRevision = threadHistoryRevision(thread.messages)
-    const confirmed = await confirmNativeAction(event.sender, {
-      title: `Delete “${thread.title}”?`,
-      detail: [
-        'This permanently deletes the saved conversation and its model history, and stops resources owned by the thread.',
-        `Project: ${pid}`,
-        `Thread: ${tid}`,
-        'A linked worktree is retired only when Copse can do so safely.',
-      ].join('\n\n'),
-      approveLabel: 'Delete conversation',
-    })
-    if (!confirmed) throw new Error('Thread deletion was cancelled')
-    const current = await getProjectThread(pid, tid)
-    if (!current || threadHistoryRevision(current.messages) !== reviewedRevision) {
-      throw new Error('The thread changed while deletion was awaiting confirmation')
-    }
-    assertMobilePromptTargetAvailable(pid, tid)
-    // The schedule ledger outlives its run thread. Spend any still-unclaimed
-    // unattended grant before freeing the thread id, so deletion cannot turn
-    // that id into a reusable capability for a renderer-created replacement.
-    await getAutomationService().retireRunGrant(pid, tid)
-    return deleteThreadResourcesAndStore(pid, tid, threadDeletionRuntime)
-  })
+  ipcMain.handle(
+    'threads:delete',
+    async (event, projectId: unknown, threadId: unknown, mode: unknown) => {
+      assertMainFrameSender(event, win)
+      const [pid, tid] = parseIpcArgs(z.tuple([zProjectId, zThreadId]), [projectId, threadId])
+      const blankOnly = z.literal('blank-only').optional().parse(mode) === 'blank-only'
+      if (blankOnly) {
+        const owner = { projectId: pid, threadId: tid }
+        const inactive = (): boolean =>
+          !mobilePromptGrants.isTargetReserved(pid, tid) &&
+          !threadArchivingRuntime.isAgentActive(pid, tid) &&
+          !listRunningThreadIds().includes(tid) &&
+          !hasActiveAcpTurn(tid) &&
+          pendingApprovalCountForThread(tid) === 0 &&
+          !hasTerminalSessions(tid) &&
+          !hasThreadBackgroundProcesses(owner) &&
+          !hasBackgroundProcessRecord(owner) &&
+          threadDeletionRuntime.hasExternalWork?.(pid, tid) !== true &&
+          !getAutomationService()
+            .list(pid)
+            .some((schedule) => schedule.lastCreatedThreadId === tid) &&
+          threadPlacementOf(pid, tid) === null
+        if (!inactive() || !threadArchivingRuntime.begin(pid, tid))
+          throw new Error('The conversation is not an unused new thread.')
+        try {
+          const removed = await withThreadResourceFence(owner, async () => {
+            if ((await readPendingDeferrals(owner)).length > 0) return false
+            return discardPristineProjectThread(pid, tid, inactive)
+          })
+          if (!removed) throw new Error('The conversation is not an unused new thread.')
+          return
+        } finally {
+          threadArchivingRuntime.end(pid, tid)
+        }
+      }
+      assertMobilePromptTargetAvailable(pid, tid)
+      const thread = await getProjectThread(pid, tid)
+      if (!thread) throw new Error('The thread is no longer available')
+      const reviewedRevision = threadHistoryRevision(thread.messages)
+      const confirmed = await confirmNativeAction(event.sender, {
+        title: `Delete “${thread.title}”?`,
+        detail: [
+          'This permanently deletes the saved conversation and its model history, and stops resources owned by the thread.',
+          `Project: ${pid}`,
+          `Thread: ${tid}`,
+          'A linked worktree is retired only when Copse can do so safely.',
+        ].join('\n\n'),
+        approveLabel: 'Delete conversation',
+      })
+      if (!confirmed) throw new Error('Thread deletion was cancelled')
+      const current = await getProjectThread(pid, tid)
+      if (!current || threadHistoryRevision(current.messages) !== reviewedRevision) {
+        throw new Error('The thread changed while deletion was awaiting confirmation')
+      }
+      assertMobilePromptTargetAvailable(pid, tid)
+      // The schedule ledger outlives its run thread. Spend any still-unclaimed
+      // unattended grant before freeing the thread id, so deletion cannot turn
+      // that id into a reusable capability for a renderer-created replacement.
+      await getAutomationService().retireRunGrant(pid, tid)
+      return deleteThreadResourcesAndStore(pid, tid, threadDeletionRuntime)
+    },
+  )
   // Active threads that link to a URL or another thread: an indexed read of
   // recorded thread metadata that never touches a transcript.
   ipcMain.handle(

@@ -3901,22 +3901,77 @@ export function adoptThreadFiles(
   })
 }
 
+function deleteProjectThreadInner(projectId: string, threadId: string): void {
+  const dir = threadDir(projectId, threadId)
+  markIndexSourceWrite(join(dir, META_FILE))
+  rmSync(dir, { recursive: true, force: true })
+  invalidateKnownMessageIds(dir)
+  // Same rebuild-on-read invariant as the other catalog writers: a stale
+  // (pre-`prRefs`) index read directly would be written back as empty.
+  const entries = ensureCatalogMap(projectId)
+  if (entries.delete(threadId)) writeCatalog(projectId, entries)
+  // Drop the thread's reverse-index entries too, so a deleted thread can't
+  // keep badging a PR / offering an "open thread" jump to a ghost thread.
+  if (existsSync(agentPrIndexPath(projectId))) {
+    const index = readAgentPrIndex(projectId)
+    if (removeThreadFromIndex(index, threadId)) writeAgentPrIndex(projectId, index)
+  }
+}
+
 export function deleteProjectThread(projectId: string, threadId: string): Promise<void> {
   return runStoreWrite(projectId, () => {
+    deleteProjectThreadInner(projectId, threadId)
+  })
+}
+
+/** Remove only the on-disk shape of a default untouched composer, under its write lock. */
+export function discardPristineProjectThread(
+  projectId: string,
+  threadId: string,
+  stillInactive: () => boolean,
+): Promise<boolean> {
+  return runStoreWrite(projectId, () => {
     const dir = threadDir(projectId, threadId)
-    markIndexSourceWrite(join(dir, META_FILE))
-    rmSync(dir, { recursive: true, force: true })
-    invalidateKnownMessageIds(dir)
-    // Same rebuild-on-read invariant as the other catalog writers: a stale
-    // (pre-`prRefs`) index read directly would be written back as empty.
-    const entries = ensureCatalogMap(projectId)
-    if (entries.delete(threadId)) writeCatalog(projectId, entries)
-    // Drop the thread's reverse-index entries too, so a deleted thread can't
-    // keep badging a PR / offering an "open thread" jump to a ghost thread.
-    if (existsSync(agentPrIndexPath(projectId))) {
-      const index = readAgentPrIndex(projectId)
-      if (removeThreadFromIndex(index, threadId)) writeAgentPrIndex(projectId, index)
-    }
+    assertStorePath(dir)
+    if (!existsSync(dir)) return true
+    const files = readdirSync(dir, { withFileTypes: true })
+    if (
+      files.length !== 2 ||
+      !files.every((entry) => entry.isFile() && [META_FILE, EVENTS_FILE].includes(entry.name))
+    )
+      return false
+    // Check the raw spine, not the folded transcript: erased messages, audit
+    // entries and malformed records do not make a previously used chat blank.
+    if (readSpineForDeletionGuard(dir) !== '') return false
+    const raw = safeRead(join(dir, META_FILE))
+    if (raw === null) return false
+    const candidate = parseJsonUnknown(raw)
+    if (!isRecord(candidate)) return false
+    const plainFields = new Set([
+      'id',
+      'title',
+      'status',
+      'createdAt',
+      'updatedAt',
+      'usage',
+      'model',
+      'draftPrompt',
+    ])
+    if (
+      !Object.keys(candidate).every((key) => plainFields.has(key)) ||
+      candidate['id'] !== threadId ||
+      candidate['title'] !== 'New Thread' ||
+      candidate['status'] !== 'idle' ||
+      typeof candidate['createdAt'] !== 'number' ||
+      typeof candidate['updatedAt'] !== 'number' ||
+      (candidate['draftPrompt'] !== undefined && candidate['draftPrompt'] !== '') ||
+      (candidate['model'] !== undefined && typeof candidate['model'] !== 'string') ||
+      !isDeepStrictEqual(candidate['usage'], { inputTokens: 0, outputTokens: 0 }) ||
+      !stillInactive()
+    )
+      return false
+    deleteProjectThreadInner(projectId, threadId)
+    return true
   })
 }
 

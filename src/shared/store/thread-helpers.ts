@@ -132,11 +132,25 @@ export function isThreadArchived(thread: Thread): boolean {
   return thread.archivedAt != null
 }
 
-/** Blank thread with no draft — safe to collapse when switching away. */
-function isPrunableBlankThread(store: AppStore, thread: Thread): boolean {
+const sessionDraftChecks = new WeakMap<AppStore, (threadId: string) => boolean>()
+
+/** The composer keeps attachment-only drafts in this window, not in thread metadata. */
+export function watchSessionThreadDrafts(
+  store: AppStore,
+  hasDraft: (threadId: string) => boolean,
+): () => void {
+  sessionDraftChecks.set(store, hasDraft)
+  return () => {
+    if (sessionDraftChecks.get(store) === hasDraft) sessionDraftChecks.delete(store)
+  }
+}
+
+/** Renderer-side veto only; main independently proves a discarded thread is unused. */
+export function isPrunableBlankThread(store: AppStore, thread: Thread): boolean {
   return (
     isBlankThread(thread) &&
     !hasUnsubmittedPrompt(thread) &&
+    sessionDraftChecks.get(store)?.(thread.id) !== true &&
     !isThreadArchived(thread) &&
     !isThreadSubmitting(store, thread.id)
   )
@@ -161,7 +175,7 @@ export function normalizeBlankThreads(store: AppStore): void {
   const blanks = threads.filter(
     (t) => isBlankThread(t) && !isThreadArchived(t) && !isThreadSubmitting(store, t.id),
   )
-  const emptyBlanks = blanks.filter((t) => !hasUnsubmittedPrompt(t))
+  const emptyBlanks = blanks.filter((t) => isPrunableBlankThread(store, t))
   if (emptyBlanks.length <= 1) return
   const keepEmptyId =
     emptyBlanks.find((t) => t.id === activeThreadId)?.id ??

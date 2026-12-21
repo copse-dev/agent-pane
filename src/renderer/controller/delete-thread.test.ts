@@ -6,7 +6,7 @@ import type { ApiClient } from '../../preload/api.d.ts'
 import { createFakeApi } from '../fake-api.test-support.ts'
 import { deleteThreadAfterNativeReview } from './delete-thread.ts'
 
-function setup(remove: () => Promise<void>): {
+function setup(remove: ApiClient['threads']['delete']): {
   store: ReturnType<typeof createStore>
   api: ApiClient
   doomed: string
@@ -44,4 +44,23 @@ test('removes the renderer thread only after main completes deletion', async () 
     store.getState().threads.some((thread) => thread.id === doomed),
     false,
   )
+})
+
+test('the blank close commits only through main’s blank-only intent', async () => {
+  let mode: string | undefined
+  const { store, api, doomed } = setup(async (_project, _thread, intent): Promise<void> => {
+    mode = intent
+  })
+  await deleteThreadAfterNativeReview(store, api, 'project', doomed, 'blank-only')
+  assert.equal(mode, 'blank-only')
+  assert.ok(!store.getState().threads.some((thread) => thread.id === doomed))
+})
+
+test('if main finds content, the blank close leaves the row intact', async () => {
+  const { store, api, doomed } = setup(async (_project, _thread, intent): Promise<void> => {
+    assert.equal(intent, 'blank-only')
+    throw new Error('The conversation is not an unused new thread.')
+  })
+  await assert.rejects(deleteThreadAfterNativeReview(store, api, 'project', doomed, 'blank-only'))
+  assert.ok(store.getState().threads.some((thread) => thread.id === doomed))
 })

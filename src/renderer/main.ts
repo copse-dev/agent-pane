@@ -12,7 +12,12 @@ import './styles/global/popout.css'
 
 import { createStore } from '@shared/store/store.ts'
 import { openNewProjectThread } from './controller/projects.ts'
-import { nextThreadId, prevThreadId, switchThread } from '@shared/store/thread-helpers.ts'
+import {
+  isPrunableBlankThread,
+  nextThreadId,
+  prevThreadId,
+  switchThread,
+} from '@shared/store/thread-helpers.ts'
 import { mountWelcome } from './views/welcome.ts'
 import { mountTitlebar } from './views/titlebar.ts'
 import { mountProjectsPane } from './views/projects-pane.ts'
@@ -856,6 +861,23 @@ function registerKeyboardShortcuts(): void {
 async function confirmDeleteThread(): Promise<void> {
   const { activeThreadId, activeProjectId, threads } = store.getState()
   if (!activeThreadId || !activeProjectId || threads.length <= 1) return
+  const thread = threads.find(({ id }) => id === activeThreadId)
+  if (thread && thread.title === 'New Thread' && isPrunableBlankThread(store, thread)) {
+    // Flush text below the normal debounce before crossing to main. The
+    // composer is inert while its already-empty state is being retired.
+    const composer = requireElement('input-bar')
+    if (composer.inert) return
+    composer.inert = true
+    try {
+      store.emit('composer_draft_flush')
+      await deleteThreadAfterNativeReview(store, api, activeProjectId, activeThreadId, 'blank-only')
+    } catch (error) {
+      showErrorToast('Conversation left open', error)
+    } finally {
+      composer.inert = false
+    }
+    return
+  }
   if (
     !(await showConfirmDialog({
       message: 'Delete this thread?',

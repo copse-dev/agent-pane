@@ -489,7 +489,17 @@ function queueThreadWrite(
       if (target.kind === 'delete') {
         if (previous || unconfirmedCreates.get(projectId)?.has(threadId) || uncertain?.deleted) {
           attemptedDelete = true
-          await api.threads.delete(projectId, threadId)
+          try {
+            await api.threads.delete(projectId, threadId, 'blank-only')
+          } catch (error) {
+            // A stale renderer may have pruned a row main knows is occupied.
+            // Leave its durable data alone. It returns on the next reload.
+            if (
+              !(error instanceof Error) ||
+              !error.message.includes('The conversation is not an unused new thread.')
+            )
+              throw error
+          }
         }
         acknowledgeMetadata(projectId, threadId, null)
       } else {
