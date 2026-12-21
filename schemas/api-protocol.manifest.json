@@ -2292,6 +2292,13 @@
           0
         ]
       },
+      "settings:persistent-clock": {
+        "api": "settings.persistentClock",
+        "args": [
+          2,
+          2
+        ]
+      },
       "settings:refresh-hugging-face-models": {
         "api": "settings.refreshHuggingFaceModels",
         "args": [

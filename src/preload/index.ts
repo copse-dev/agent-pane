@@ -1466,6 +1466,8 @@ const api: ApiClient = {
       ipcRenderer.invoke('settings:set-mobile-connected-while-closed', on),
     revokeSandboxReadFolder: (projectRoot: string, folder: string) =>
       ipcRenderer.invoke('settings:revoke-sandbox-read-folder', projectRoot, folder),
+    persistentClock: (action: string, id: string | null) =>
+      ipcRenderer.invoke('settings:persistent-clock', action, id),
     getKey: (provider: string) => ipcRenderer.invoke('settings:get-key', provider),
     getKeyEncrypted: (provider: string) =>
       ipcRenderer.invoke('settings:get-key-encrypted', provider),
