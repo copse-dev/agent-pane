@@ -89,6 +89,15 @@ async function waitForRetiredRestorePoint(bindingPath: string): Promise<void> {
   await expect($('.git-changes-restore-btn')).not.toBeDisplayed()
 }
 
+async function waitForRestoredStatus(expected: string): Promise<void> {
+  // Refreshing Changes can briefly create Linux mount points after Restore
+  // finishes. Wait for the complete status, including every untracked file.
+  await browser.waitUntil(() => git('status', '--porcelain') === expected, {
+    timeout: 10_000,
+    timeoutMsg: 'The restored worktree did not settle to the expected Git status',
+  })
+}
+
 async function expectNoRecoverableThreads(): Promise<void> {
   await expect($('.orphans-section')).not.toExist()
   await expect($('.orphan-row')).not.toExist()
@@ -302,6 +311,20 @@ describe('restore user work after a follow-up and restart', function () {
       'Restore 3 files from the saved snapshot?',
     )
     await expect($('.confirm-dialog-confirm')).toHaveText('Restore')
+    const paths = await browser.execute(() =>
+      Array.from(
+        document.querySelectorAll('.git-changes-restore-paths [role="listitem"]'),
+        (item) => item.textContent,
+      ),
+    )
+    assert.deepEqual(paths.sort(), ['draft.txt', 'notes.txt', 'untracked.txt'])
+    await expect($('.confirm-dialog-cancel')).toBeFocused()
+    await browser.keys('Enter')
+    await expect($('#confirm-dialog')).not.toBeDisplayed()
+    assert.equal(readFileSync(join(root, 'draft.txt'), 'utf8'), 'Copse repair\n')
+    assert.equal(git('ls-files', '--stage'), index)
+    await $('.git-changes-restore-btn').click()
+    await expect($('.confirm-dialog-cancel')).toBeFocused()
     await saveAppScreenshot('session-backup-confirm-restore.png')
     await $('.confirm-dialog-confirm').click()
     await expect($('.toast')).toHaveText('Restored 3 files.')
@@ -568,7 +591,7 @@ describe('restore user work after a follow-up and restart', function () {
     assert.equal(readFileSync(join(root, 'draft.txt'), 'utf8'), userDraft)
     const index = git('ls-files', '--stage')
     const status = 'M draft.txt\n?? new-file.txt\n?? new-user-note.txt'
-    assert.equal(git('status', '--porcelain'), status)
+    await waitForRestoredStatus(status)
     // Reproduce expiration at the Git boundary. Retention ordering and the
     // ten-ref cap are exercised by the service tests with real repositories.
     for (const ref of git('for-each-ref', '--format=%(refname)', 'refs/copse/backups/').split(
@@ -586,7 +609,7 @@ describe('restore user work after a follow-up and restart', function () {
     await waitForRetiredRestorePoint(bindingPath)
     assert.equal(readFileSync(join(root, 'draft.txt'), 'utf8'), userDraft)
     assert.equal(git('ls-files', '--stage'), index)
-    assert.equal(git('status', '--porcelain'), status)
+    await waitForRestoredStatus(status)
     await saveSettledChangesScreenshot(
       'session-backup-expired-after-restart.png',
       ['draft.txt', 'new-file.txt', 'new-user-note.txt'],
