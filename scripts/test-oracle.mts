@@ -271,13 +271,18 @@ export function defaultBase(): string {
  * is UNKNOWN, not empty: callers must fail closed rather than plan from the
  * working tree alone, which would read as "nothing changed".
  */
-export function changedFiles(base: string): string[] | null {
+export function changedFiles(
+  base: string,
+  baseSelectorHosts?: Map<string, string>,
+): string[] | null {
   const set = new Set<string>()
   const mergeBase = git(['merge-base', 'HEAD', base]).trim()
   if (!mergeBase) return null
-  for (const f of git(['diff', '--name-only', mergeBase]).split('\n')) add(f)
-  for (const f of git(['diff', '--name-only', 'HEAD']).split('\n')) add(f)
-  for (const f of git(['diff', '--name-only', '--cached']).split('\n')) add(f)
+  // A moved selector host has two relevant paths, not just the destination.
+  const diff = ['diff', '--name-only', ...(baseSelectorHosts ? ['--no-renames'] : [])]
+  for (const f of git([...diff, mergeBase]).split('\n')) add(f)
+  for (const f of git([...diff, 'HEAD']).split('\n')) add(f)
+  for (const f of git([...diff, '--cached']).split('\n')) add(f)
   for (const line of git(['ls-files', '--others', '--exclude-standard']).split('\n')) add(line)
   function add(f: string): void {
     const t = f.trim()
@@ -287,6 +292,12 @@ export function changedFiles(base: string): string[] | null {
   // from the change set merely because the current tree cannot read them.
   if (set.has(SCREENSHOT_MANIFEST))
     for (const path of manifestChangedPaths(mergeBase, undefined, ROOT)) set.add(path)
+  if (baseSelectorHosts)
+    for (const file of set)
+      if (isSelectorHost(file)) {
+        const body = git(['show', `${mergeBase}:${file}`])
+        if (body) baseSelectorHosts.set(file, body)
+      }
   return [...set]
 }
 
@@ -881,6 +892,7 @@ function selectorHits(body: string, tokens: Token[]): Token[] {
 export function computeSelection(
   changedInput: string[] | null,
   tree: OracleFiles = workingTree,
+  baseSelectorHosts?: ReadonlyMap<string, string>,
 ): Selection {
   const baseUnknown = changedInput === null
   const changed = (changedInput ?? []).map((f) => f.replace(/\\/g, '/'))
@@ -950,8 +962,10 @@ export function computeSelection(
     // Selector vocabulary: which specs' selectors appear in this changed file?
     if (isSelectorHost(f)) {
       const body = tree.read(f)
+      const baseBody = baseSelectorHosts?.get(f)
       for (const s of specs) {
-        const hits = selectorHits(body, specTokens.get(s) ?? [])
+        const tokens = specTokens.get(s) ?? []
+        const hits = selectorHits(body, tokens)
         if (hits.length) {
           addReason(
             e2eReasons,
@@ -959,6 +973,15 @@ export function computeSelection(
             `selector ${hits.map((h) => `${h.kind}:${h.value}`).join(', ')} in ${f}`,
           )
           e2eMappedFiles.add(f)
+        } else if (baseBody !== undefined) {
+          const oldHits = selectorHits(baseBody, tokens)
+          if (oldHits.length)
+            addReason(
+              e2eReasons,
+              s,
+              `removed selector ${oldHits.map((h) => `${h.kind}:${h.value}`).join(', ')} in ${f}`,
+            )
+          // A base-only hit must never promote an otherwise unmapped file to HIGH.
         }
       }
     }
@@ -1180,7 +1203,11 @@ export type ScreenshotGate = {
  * #3949 a `src/mobile/app.css` change owned 193 e2e shots and none of the
  * mobile companion demo's.
  */
-export function computeScreenshotGate(changed: string[], labeled: boolean): ScreenshotGate {
+export function computeScreenshotGate(
+  changed: string[],
+  labeled: boolean,
+  baseSelectorHosts?: ReadonlyMap<string, string>,
+): ScreenshotGate {
   // A reference screenshot's hash cannot change a pixel. computeSelection maps
   // a changed reference to its producer spec so the e2e plan renders it, but
   // here that would make the PR own every sibling shot the spec saves, and
@@ -1192,7 +1219,7 @@ export function computeScreenshotGate(changed: string[], labeled: boolean): Scre
       !f.startsWith(`${E2E_SCREENSHOT_DIR}/`) &&
       !f.endsWith('.test.ts'),
   )
-  const sel = computeSelection(renderAffecting)
+  const sel = computeSelection(renderAffecting, workingTree, baseSelectorHosts)
   const shots = specScreenshots()
   // Demo specs and their helpers live under tests/demo/, which owns only the
   // demos it reaches (see selectDemoSpecs), never every e2e shot.
@@ -1219,6 +1246,11 @@ export function computeScreenshotGate(changed: string[], labeled: boolean): Scre
     labeled,
     ok: labeled || missing.length === 0,
   }
+}
+
+export function selectChangesWithBase(base: string): Selection {
+  const baseSelectorHosts = new Map<string, string>()
+  return computeSelection(changedFiles(base, baseSelectorHosts), workingTree, baseSelectorHosts)
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────────
@@ -1266,7 +1298,7 @@ async function main(): Promise<void> {
     console.log(listCiSpecs().join('\n'))
     return
   }
-  const sel = computeSelection(args.files ?? changedFiles(args.base))
+  const sel = args.files ? computeSelection(args.files) : selectChangesWithBase(args.base)
 
   if (args.plan) {
     emitCiPlan(sel)

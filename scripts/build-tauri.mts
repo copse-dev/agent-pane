@@ -151,10 +151,10 @@ const builtins = new Set([...builtinModules, ...builtinModules.map((name) => `no
 const allowed = new Set<string>([
   ...SIDECAR_TURN_HOST_BUNDLE.external,
   // Optional packages their users try inside a try and do without: `ws`'s
-  // speedups, and jsdom's canvas.
+  // speedups, and jsdom's canvas (`@napi-rs/canvas` since jsdom 31).
   'bufferutil',
   'utf-8-validate',
-  'canvas',
+  '@napi-rs/canvas',
 ])
 const packageOf = (specifier: string): string =>
   specifier.startsWith('@')

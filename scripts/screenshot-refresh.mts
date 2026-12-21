@@ -39,7 +39,7 @@ import {
   type ScreenshotManifest,
 } from './lib/screenshot-manifest.mts'
 import { updateScreenshotReadme } from './lib/screenshot-review-manifest.mts'
-import { changedFiles, computePlan, computeSelection } from './test-oracle.mts'
+import { computePlan, selectChangesWithBase } from './test-oracle.mts'
 
 const README = 'README.md'
 
@@ -273,7 +273,7 @@ function readmeIsHeroRewrite(from: string, to: string, cwd?: string): boolean {
  */
 function mainChangesSince(since: string): MainChanges {
   const manifest = git(['diff', '--quiet', since, 'HEAD', '--', SCREENSHOT_MANIFEST]) === null
-  return { manifest, e2e: computePlan(computeSelection(changedFiles(since))).mode }
+  return { manifest, e2e: computePlan(selectChangesWithBase(since)).mode }
 }
 
 function emit(file: string | undefined, text: string): void {

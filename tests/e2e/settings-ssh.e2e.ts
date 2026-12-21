@@ -2,6 +2,7 @@ import { at } from '@copse/std/array-utils.ts'
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { $, browser, expect } from '@wdio/globals'
+import { assertSettingsControlsVisible } from './helpers/settings-geometry.ts'
 import {
   E2E_SCREENSHOT_DIR,
   saveAppScreenshot,
@@ -65,9 +66,8 @@ describe('SSH settings section', function () {
     const hostRow = await sshSection.$('.ssh-host-row').getElement()
     await expect(hostRow).toBeDisplayed()
     assert.match(await hostRow.getText(), /Dev Server/)
-    await expect(hostRow.$('.ssh-host-auth')).toHaveText(
-      'Authentication will be requested when you connect',
-    )
+    // Idle profile rows leave auth instructions to the form or a failed connection.
+    await expect(hostRow.$('.ssh-host-auth')).not.toBeExisting()
     await expect(sshSection.$('#settings-ssh-workspace-host .settings-fieldset-desc')).toHaveText(
       expect.stringContaining('encrypted with the OS keychain'),
     )
@@ -102,17 +102,17 @@ describe('SSH settings section', function () {
       '.settings-section[data-section="ssh"] .ssh-host-form',
       'settings-ssh-host-form.png',
     )
-    // The fixed settings footer currently intercepts low controls on main
-    // (#2067); invoke the product handler directly so this validation eval stays
-    // scoped to the port parser while that independent layout fix is pending.
-    await browser.execute(() => {
-      document.querySelector<HTMLButtonElement>('.ssh-host-save')?.click()
-    })
+    const saveHost = sshSection.$('.ssh-host-save')
+    // The last visible action can clear the sticky bar while its error would
+    // land in the fade. Check the real result before framing the screenshot.
+    await saveHost.scrollIntoView({ block: 'end' })
+    await saveHost.click()
     await expect(sshSection.$('.ssh-host-status')).toHaveText(
       'Port must be a whole number from 1 to 65535.',
     )
     await expect(sshSection.$$('.ssh-host-row')).toBeElementsArrayOfSize(1)
     await assertErrorColor('.ssh-host-status .ui-inline-status')
+    await assertSettingsControlsVisible('.ssh-host-save', '.ssh-host-status .ui-inline-status')
     await assertKitButtonChrome('.ssh-host-save', 'primary')
     await assertKitButtonChrome('.ssh-host-clear', 'secondary')
     await assertKitButtonChrome('.ssh-import-config', 'secondary')
@@ -165,9 +165,16 @@ describe('SSH settings section', function () {
     // before anything is saved.
     await portInput.setValue('2222')
     await hostInput.setValue('-oFoo=bar')
-    await browser.execute(() => {
-      document.querySelector<HTMLButtonElement>('.ssh-host-save')?.click()
-    })
+    // Follow the real keyboard path from the rejected field to Save host.
+    await expect(hostInput).toBeFocused()
+    for (const field of ['sshHostUser', 'sshHostPort', 'sshHostIdentity', 'sshHostForwardAgent']) {
+      await browser.keys('Tab')
+      await expect(sshSection.$(`[name="${field}"]`)).toBeFocused()
+    }
+    await browser.keys('Tab')
+    await expect(saveHost).toBeFocused()
+    await assertSettingsControlsVisible('.ssh-host-save')
+    await browser.keys('Enter')
     await expect(sshSection.$('.ssh-host-status')).toHaveText(
       'Host cannot start with “-”; ssh would read it as an option.',
     )
@@ -175,10 +182,23 @@ describe('SSH settings section', function () {
     await expect(hostInput).toHaveAttribute('aria-invalid', 'true')
     await expect(portInput).not.toHaveAttribute('aria-invalid')
     await assertErrorColor('.ssh-host-status .ui-inline-status')
-    await saveElementScreenshot('#settings-dialog', 'settings-ssh-option-host.png')
+    await expect(saveHost).toBeFocused()
+    await assertSettingsControlsVisible('.ssh-host-save', '.ssh-host-status .ui-inline-status')
+    // Frame the marked field and its explanation together after testing visibility.
+    // Native scrolling respects the Settings scrollport's sticky footer padding.
     await browser.execute(() => {
-      document.querySelector<HTMLButtonElement>('.ssh-host-clear')?.click()
+      document
+        .querySelector('.ssh-host-status')
+        ?.scrollIntoView({ block: 'end', behavior: 'instant' })
     })
+    await assertSettingsControlsVisible(
+      '[name="sshHostHost"]',
+      '.ssh-host-save',
+      '.ssh-host-clear',
+      '.ssh-host-status .ui-inline-status',
+    )
+    await saveElementScreenshot('#settings-dialog', 'settings-ssh-option-host.png')
+    await sshSection.$('.ssh-host-clear').click()
 
     await enabledToggle.click()
     assert.equal(await enabledToggle.isSelected(), true)
