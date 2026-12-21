@@ -31601,11 +31601,159 @@ var init_classifiers_section = __esm({
   }
 });
 
+// src/renderer/views/setup/machines-overview.ts
+function createMachinesOverview(options) {
+  const sshRows = el("div", { class: "ssh-host-list machines-overview-ssh" });
+  const pairedRows = el("div", { class: "machine-list machines-overview-paired" });
+  const add = el(
+    "button",
+    { type: "button", class: "ui-btn ui-btn-secondary machines-overview-add" },
+    "Add SSH machine"
+  );
+  add.addEventListener("click", options.onAddSshMachine);
+  const root = el(
+    "fieldset",
+    { class: "machines-overview" },
+    el("legend", {}, "Your machines"),
+    el(
+      "div",
+      { class: "machines-overview-header" },
+      el("p", { class: "settings-fieldset-desc" }, "Saved SSH hosts and paired devices."),
+      add
+    ),
+    sshRows,
+    pairedRows
+  );
+  return { root, sshRows, pairedRows };
+}
+var init_machines_overview = __esm({
+  "src/renderer/views/setup/machines-overview.ts"() {
+    init_helpers();
+  }
+});
+
+// packages/shell-guard/src/trusted-ssh-hosts.ts
+function normalizeSshHost(host) {
+  return host.trim().toLowerCase().replace(/\.$/, "");
+}
+function collect(entries) {
+  const out = [];
+  for (const entry of entries) {
+    if (typeof entry !== "string") continue;
+    const host = normalizeSshHost(entry);
+    if (!host || out.includes(host) || !VALID_HOST.test(host)) continue;
+    out.push(host);
+  }
+  return out;
+}
+function parseTrustedSshHosts(text) {
+  return collect(
+    text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"))
+  );
+}
+function sanitizeTrustedSshHosts(value) {
+  return Array.isArray(value) ? collect(value) : [];
+}
+var VALID_HOST;
+var init_trusted_ssh_hosts = __esm({
+  "packages/shell-guard/src/trusted-ssh-hosts.ts"() {
+    VALID_HOST = /^[a-z0-9._:-]+$/;
+  }
+});
+
+// src/shared/trusted-ssh-hosts.ts
+var init_trusted_ssh_hosts2 = __esm({
+  "src/shared/trusted-ssh-hosts.ts"() {
+    init_trusted_ssh_hosts();
+  }
+});
+
+// src/renderer/views/setup/machine-capabilities.ts
+function describeSshMachine(host, context) {
+  const state = context.states.find((entry) => entry.hostId === host.id);
+  const capabilities = ["Files and shell"];
+  if (context.agentsOnRemote) capabilities.push("Agents");
+  if (context.desktop) capabilities.push("Desktop");
+  const target = normalizeSshHost(host.host.slice(host.host.lastIndexOf("@") + 1));
+  const access = { capabilities };
+  if (context.trustedHosts.some((trusted) => normalizeSshHost(trusted) === target)) {
+    access.trustedSsh = true;
+  }
+  switch (state?.status) {
+    case "connected":
+      return { status: "Connected", tone: "ok", ...access };
+    case "connecting":
+      return { status: "Connecting\u2026", tone: "idle", ...access };
+    case "disconnected":
+      return { status: "Connection lost", tone: "warn", ...access };
+    case "error":
+      return {
+        status: state.lastError ? `Could not connect: ${state.lastError}` : "Could not connect",
+        tone: "warn",
+        ...access
+      };
+    default:
+      return { status: "Not connected", tone: "idle", ...access };
+  }
+}
+function describePairedMachine(machine) {
+  const count = machine.models.length;
+  const capabilities = [count === 1 ? "1 shared model" : `${String(count)} shared models`];
+  switch (machine.status) {
+    case "connected":
+      return { status: "Connected", tone: "ok", capabilities };
+    case "reconnecting":
+      return { status: "Reconnecting", tone: "warn", capabilities };
+    default:
+      return { status: "Unavailable", tone: "warn", capabilities };
+  }
+}
+function machineSummaryElement(summary, identity) {
+  const status = el(
+    "span",
+    { class: `machine-summary-status machine-summary-${summary.tone}` },
+    summary.status
+  );
+  const uses = el(
+    "ul",
+    { class: "machine-uses", "aria-label": "Can be used for" },
+    ...summary.capabilities.map((label) => el("li", { class: "machine-use" }, label))
+  );
+  return el(
+    "div",
+    { class: "machine-summary" },
+    identity ? el(
+      "div",
+      { class: "machine-summary-title" },
+      el(identity.heading ? "h4" : "strong", {}, identity.name),
+      status
+    ) : status,
+    identity ? el(
+      "div",
+      { class: "machine-summary-meta" },
+      el("span", { class: "machine-summary-address" }, identity.address),
+      el(
+        "span",
+        { class: `machine-summary-kind ${identity.kindClass ?? ""}`.trim() },
+        identity.kind
+      ),
+      uses
+    ) : uses,
+    ...summary.trustedSsh ? [el("span", { class: "machine-summary-trust" }, "Trusted for ssh in Guarded YOLO")] : []
+  );
+}
+var init_machine_capabilities = __esm({
+  "src/renderer/views/setup/machine-capabilities.ts"() {
+    init_trusted_ssh_hosts2();
+    init_helpers();
+  }
+});
+
 // src/renderer/views/setup/machines-section.ts
-function createMachinesSection(api) {
+function createMachinesSection(api, options = {}) {
   const status = el("div", { class: "machine-status", role: "status" });
   const sharingFeedback = el("div", { class: "machine-sharing-feedback", role: "status" });
-  const list = el("div", { class: "machine-list" });
+  const list = options.list ?? el("div", { class: "machine-list" });
   const invitationInput = el("textarea", {
     name: "machineInvitation",
     rows: "3",
@@ -31650,7 +31798,7 @@ function createMachinesSection(api) {
   const featureHint = el(
     "p",
     { class: "field-hint machine-feature-hint" },
-    "Remote System One models are off. Enable them in Settings \u2192 Experimental to connect Copse computers. SSH settings are available below."
+    "Remote System One models are off. Enable them in Settings \u2192 Experimental to connect Copse computers. SSH workspaces are still available."
   );
   const sharingControls = el(
     "div",
@@ -31697,7 +31845,7 @@ function createMachinesSection(api) {
       { class: "settings-fieldset-desc" },
       "Use System One models on another computer on the same network. Open Copse there, share a local model, and paste its invitation here. SSH is not required."
     ),
-    list,
+    ...options.list ? [] : [list],
     pairControls,
     status
   );
@@ -31766,15 +31914,17 @@ function createMachinesSection(api) {
     if (rendered === key) return;
     rendered = key;
     clear(list);
-    if (!next.machines.length)
+    if (!next.machines.length && !options.list)
       list.append(el("p", { class: "field-hint" }, "No paired machines yet."));
     for (const machine of next.machines) {
       const choose = el("select", {
         "aria-label": `Model on ${machine.name}`,
         disabled: machine.status !== "connected"
       });
-      for (const model of machine.models)
-        choose.append(el("option", { value: model.id }, `${model.label} \xB7 ${model.model}`));
+      for (const model of machine.models) {
+        const label = model.label === model.model ? model.label : `${model.label} (${model.model})`;
+        choose.append(el("option", { value: model.id }, label));
+      }
       choose.value = selectedModels.get(machine.id) ?? machine.models[0]?.id ?? "";
       choose.addEventListener("change", () => selectedModels.set(machine.id, choose.value));
       const use = el(
@@ -31789,18 +31939,23 @@ function createMachinesSection(api) {
       );
       const remove = el(
         "button",
-        { type: "button", class: "ui-btn ui-btn-secondary machine-remove" },
+        {
+          type: "button",
+          class: `ui-btn ${options.list ? "ui-btn-ghost" : "ui-btn-secondary"} machine-remove`
+        },
         "Disconnect"
       );
+      const summary = describePairedMachine(machine);
       const row = el(
         "div",
         { class: "machine-row", "data-machine-id": machine.id },
-        el("h4", {}, machine.name),
-        el(
-          "p",
-          { class: "field-hint machine-connection-status" },
-          `${machine.address} \xB7 ${machine.detail}`
-        ),
+        machineSummaryElement(summary, {
+          name: machine.name,
+          address: machine.address,
+          kind: "Paired",
+          heading: true
+        }),
+        ...machine.detail && machine.detail !== summary.status ? [el("p", { class: "field-hint machine-connection-status" }, machine.detail)] : [],
         el("label", { hidden: !next.featureEnabled }, "Shared model", choose),
         el("div", { class: "provider-actions" }, use, remove)
       );
@@ -31944,6 +32099,7 @@ var init_machines_section = __esm({
   "src/renderer/views/setup/machines-section.ts"() {
     init_helpers();
     init_inline_status();
+    init_machine_capabilities();
   }
 });
 
@@ -47637,7 +47793,7 @@ function providerLabel(provider) {
   return provider;
 }
 function createSshWorkspaceSection(api, opts = {}) {
-  const hostList = el("div", { class: "ssh-host-list" });
+  const hostList = opts.hostList ?? el("div", { class: "ssh-host-list" });
   const status = el("span", { class: "ssh-host-status" });
   const enabledInput = el("input", { type: "checkbox", name: "sshWorkspaceEnabled" });
   const strictSelect = el("select", { name: "sshStrictHostKeys" });
@@ -47822,10 +47978,13 @@ function createSshWorkspaceSection(api, opts = {}) {
   async function renderHosts(signal) {
     if (signal?.aborted) return;
     const generation = ++renderGeneration;
-    clear(hostList);
-    const [rawHosts, credentialHostIds] = await Promise.all([
+    const [rawHosts, credentialHostIds, states, agentsOnRemote, desktop, trusted] = await Promise.all([
       api.settings.get("sshWorkspaceHosts"),
-      api.sshWorkspace.listCredentialHostIds()
+      api.sshWorkspace.listCredentialHostIds(),
+      api.sshWorkspace.getStates().catch(() => []),
+      api.settings.get("acpOverSshEnabled"),
+      api.settings.get("vncEnabled"),
+      api.settings.get("trustedSshHosts")
     ]);
     const list = parseSshWorkspaceHosts(rawHosts);
     const keyState = new Map(
@@ -47840,32 +47999,45 @@ function createSshWorkspaceSection(api, opts = {}) {
       )
     );
     if (signal?.aborted || generation !== renderGeneration) return;
+    clear(hostList);
     const credentialHosts = new Set(credentialHostIds);
+    const context = {
+      states,
+      agentsOnRemote: agentsOnRemote === true,
+      desktop: desktop === true,
+      trustedHosts: sanitizeTrustedSshHosts(trusted)
+    };
     if (list.length === 0) {
-      hostList.append(el("p", { class: "field-hint" }, "No SSH hosts configured yet."));
+      hostList.append(
+        el(
+          "p",
+          { class: "field-hint ssh-host-empty" },
+          opts.hostList ? "No SSH hosts saved." : "No SSH machines yet. Add one below, or open a remote project."
+        )
+      );
       return;
     }
     for (const host of list) {
       const row = el("div", { class: "ssh-host-row" });
       const target = host.user ? `${host.user}@${host.host}` : host.host;
       const hasSavedAuthentication = credentialHosts.has(host.id);
+      const machine = describeSshMachine(host, context);
+      const auth = el(
+        "div",
+        { class: hasSavedAuthentication ? "ssh-host-auth ssh-host-auth-saved" : "ssh-host-auth" },
+        hasSavedAuthentication ? "Authentication encrypted by OS keychain" : "Authentication will be requested when you connect"
+      );
+      const showAuth = !opts.hostList || machine.tone === "warn" && !hasSavedAuthentication;
       const summary = el(
         "div",
         { class: "ssh-host-summary" },
-        el(
-          "div",
-          {},
-          el("strong", {}, host.label),
-          `: ${target}`,
-          ...host.copseMachineId ? [el("span", { class: "ssh-host-machine-badge" }, " \xB7 Copse machine")] : []
-        ),
-        el(
-          "div",
-          {
-            class: hasSavedAuthentication ? "ssh-host-auth ssh-host-auth-saved" : "ssh-host-auth"
-          },
-          hasSavedAuthentication ? "Authentication encrypted by OS keychain" : "Authentication will be requested when you connect"
-        )
+        machineSummaryElement(machine, {
+          name: host.label,
+          address: target,
+          kind: host.copseMachineId ? "Copse machine (SSH)" : "SSH",
+          ...host.copseMachineId ? { kindClass: "ssh-host-machine-badge" } : {}
+        }),
+        ...showAuth ? [auth] : []
       );
       const actions = el(
         "div",
@@ -47917,6 +48089,7 @@ function createSshWorkspaceSection(api, opts = {}) {
       const parsed2 = hostFields.parse(existing);
       if (!parsed2.ok) {
         setInlineStatus(status, "error", parsed2.error);
+        if (status.closest(".settings-content")) status.scrollIntoView({ block: "nearest" });
         return;
       }
       await persistHosts(upsertHost(existing, parsed2.host));
@@ -47996,14 +48169,23 @@ function createSshWorkspaceSection(api, opts = {}) {
     ),
     el("label", { class: "checkbox-label" }, enabledInput, " Enable SSH workspaces (experimental)"),
     el("label", {}, "Host key policy ", strictSelect),
-    hostList,
+    ...opts.hostList ? [] : [hostList],
     importBtn,
     form,
     status
   );
+  api.sshWorkspace.onConnectionChanged(() => {
+    void renderHosts();
+  });
   return {
     root,
     refresh,
+    addHost: () => {
+      hostFields.reset();
+      status.replaceChildren();
+      form.scrollIntoView({ block: "center" });
+      hostFields.focus();
+    },
     load,
     collect: (data, dirty) => ({
       ...dirty.has("sshWorkspaceEnabled") ? { sshWorkspaceEnabled: data.has("sshWorkspaceEnabled") } : {},
@@ -48018,6 +48200,8 @@ var init_ssh_workspace_section = __esm({
     init_inline_status();
     init_ssh_host_helpers();
     init_ssh_host_fields();
+    init_machine_capabilities();
+    init_trusted_ssh_hosts2();
     init_ssh_host_helpers();
     HOST_KEY_PROVIDERS = ["anthropic", "openai", "openrouter"];
   }
@@ -57847,42 +58031,6 @@ var init_trusted_commands = __esm({
 var init_command_routing = __esm({
   "src/shared/command-routing.ts"() {
     init_trusted_commands();
-  }
-});
-
-// packages/shell-guard/src/trusted-ssh-hosts.ts
-function normalizeSshHost(host) {
-  return host.trim().toLowerCase().replace(/\.$/, "");
-}
-function collect(entries) {
-  const out = [];
-  for (const entry of entries) {
-    if (typeof entry !== "string") continue;
-    const host = normalizeSshHost(entry);
-    if (!host || out.includes(host) || !VALID_HOST.test(host)) continue;
-    out.push(host);
-  }
-  return out;
-}
-function parseTrustedSshHosts(text) {
-  return collect(
-    text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"))
-  );
-}
-function sanitizeTrustedSshHosts(value) {
-  return Array.isArray(value) ? collect(value) : [];
-}
-var VALID_HOST;
-var init_trusted_ssh_hosts = __esm({
-  "packages/shell-guard/src/trusted-ssh-hosts.ts"() {
-    VALID_HOST = /^[a-z0-9._:-]+$/;
-  }
-});
-
-// src/shared/trusted-ssh-hosts.ts
-var init_trusted_ssh_hosts2 = __esm({
-  "src/shared/trusted-ssh-hosts.ts"() {
-    init_trusted_ssh_hosts();
   }
 });
 
@@ -73307,9 +73455,9 @@ var init_ssh_markup = __esm({
           <section class="settings-section" data-section="ssh">
             <h3>Machines</h3>
             <p class="settings-section-desc">
-              Connect other computers to use their models, or manage SSH hosts for remote projects and agents.
+              See your saved SSH and paired computers, what each can do, and whether it is connected.
             </p>
-            <div id="settings-machines-host" class="settings-mount"></div>
+            <div id="settings-machines-overview" class="settings-mount"></div>
             <div id="settings-ssh-workspace-host" class="settings-mount"></div>
             <div id="settings-copse-machines-host" class="settings-mount"></div>
 
@@ -73325,6 +73473,7 @@ var init_ssh_markup = __esm({
                 before installing it; you sign in on that machine yourself.
               </p>
             </fieldset>
+            <div id="settings-machines-host" class="settings-mount"></div>
           </section>
 `;
     sshFields = [
@@ -73949,11 +74098,18 @@ function mountSettingsDialog(store, api) {
     }
   });
   qsRequired(overlay, "#settings-agent-profiles-host").append(agentProfilesSection.root);
-  const machinesSection = createMachinesSection(api);
+  const machinesOverview = createMachinesOverview({
+    onAddSshMachine: () => {
+      sshWorkspaceSection.addHost();
+    }
+  });
+  qsRequired(overlay, "#settings-machines-overview").append(machinesOverview.root);
+  const machinesSection = createMachinesSection(api, { list: machinesOverview.pairedRows });
   qsRequired(overlay, "#settings-machines-host").append(machinesSection.root);
   let machineRefreshTimer;
   const sshWorkspaceSection = createSshWorkspaceSection(api, {
     deferOrdinaryWrites: true,
+    hostList: machinesOverview.sshRows,
     // Dedicated host edits wake project-menu listeners immediately.
     onChanged: () => {
       store.emit("settings_changed");
@@ -74365,6 +74521,7 @@ var init_settings_dialog = __esm({
     init_icons();
     init_ipc_error_message();
     init_classifiers_section();
+    init_machines_overview();
     init_machines_section();
     init_agent_profiles_section();
     init_web_search_section();
