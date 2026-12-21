@@ -564,7 +564,10 @@ describe('browser-hosted Activity home with nothing to list', () => {
     await saveAppScreenshot('activity-home-empty.png')
     expect(probe).not.toBeNull()
     if (!probe) return
-    // No strip, card or caption: the screen steps aside until there is something to list.
+    // The project picker stays beside the centred composer when the card steps aside.
+    await expect(
+      $('.is-activity-idle > .activity-home-caption .activity-destination'),
+    ).toBeDisplayed()
     expect(probe.homeDisplay).toBe('none')
     expect(Math.abs(probe.barMid - probe.paneMid)).toBeLessThanOrEqual(2)
     expect(Math.abs(probe.barLeftGap - probe.barRightGap)).toBeLessThanOrEqual(2)

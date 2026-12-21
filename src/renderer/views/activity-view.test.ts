@@ -399,7 +399,7 @@ describe('activity view answering a question in place', () => {
       'Or type an answer…',
     )
     // The decision sits in one group, so a wrapping action bar never parts it.
-    assert.equal(sendButton(harness).closest('.activity-decide')?.children.length, 1)
+    assert.equal(sendButton(harness).closest('.activity-decide')?.children.length, 2)
     assert.equal(sendButton(harness).textContent, 'Send answer')
     assert.equal(sendButton(harness).disabled, true)
   })
@@ -538,7 +538,7 @@ describe('activity view answering a question in place', () => {
     assert.deepEqual(fake.answers, [{ id: 'ask1', answers: ['', 'Because'] }])
   })
 
-  it('sends on Cmd+Enter in a field', () => {
+  it('visits missing fields before Cmd+Enter sends the completed response', () => {
     const { harness, fake } = showAsked()
     const input = field(harness, 0)
     typeInto(input, 'SQLite')
@@ -546,7 +546,15 @@ describe('activity view answering a question in place', () => {
       new window.KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }),
     )
 
-    assert.deepEqual(fake.answers, [{ id: 'ask1', answers: ['SQLite', ''] }])
+    assert.deepEqual(fake.answers, [])
+    assert.equal(sendButton(harness).textContent, 'Send 1 answer')
+    const second = field(harness, 1)
+    assert.equal(document.activeElement, second)
+    typeInto(second, 'Simple')
+    second.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }),
+    )
+    assert.deepEqual(fake.answers, [{ id: 'ask1', answers: ['SQLite', 'Simple'] }])
   })
 
   it('fills a field with the rendered label of a Markdown quick answer, and renders the question', () => {

@@ -226,3 +226,11 @@ test('a prompt found in the transcript at compaction counts as having run, even 
   // An explicit everRan: false cannot override a prompt time that is now known.
   assert.equal(sidebarHasRun({ ...compacted, everRan: false }), true)
 })
+
+test('compaction keeps only the presence of a draft', () => {
+  const row = compactSidebarThread(thread({ draftPrompt: 'private text' }))
+  assert.equal(row.hasDraft, true)
+  assert.equal(Object.hasOwn(row, 'draftPrompt'), false)
+  assert.equal(compactSidebarThread(row).hasDraft, true)
+  assert.equal(compactSidebarThread(thread({ draftPrompt: ' ' })).hasDraft, undefined)
+})

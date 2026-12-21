@@ -735,6 +735,28 @@
   color: var(--text-primary);
   font-weight: 600;
 }
+.chat-row:has(.chat-title:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.chat-row .chat-title[role='button']:focus-visible {
+  outline: none;
+}
+.chat-draft {
+  color: var(--accent);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.thread-filter-scope {
+  color: var(--text-secondary);
+  padding: var(--spacing-sm) var(--spacing-md);
+  font-size: var(--font-size-xs);
+  overflow-wrap: anywhere;
+}
+.projects-list.is-compact .thread-filter-results .chat-thread-owner {
+  display: inline;
+}
 .chat-title {
   flex: 1 1 auto;
   min-width: 0;

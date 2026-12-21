@@ -794,6 +794,10 @@
 .footer-model-host .model-picker {
   max-width: min(220px, 40vw);
 }
+.footer-branch-host:has(.branch-intent:not([hidden])) {
+  /* Leave room for the verb and a short branch name at larger text sizes. */
+  flex-grow: 1.9;
+}
 .footer-branch-host .branch-picker {
   max-width: min(200px, 30vw);
 }
@@ -865,6 +869,10 @@
 }
 .footer-checkout-menu button:hover {
   background: var(--bg-hover);
+}
+.branch-intent {
+  flex: none;
+  white-space: nowrap;
 }
 .footer-branch-status,
 .branch-picker-trigger.footer-branch-status {

@@ -41,7 +41,12 @@ describe('answering a question from the Activity home', () => {
     await $$('#activity-home .activity-option')[0]?.click()
     const [first, second] = await $$('#activity-home .activity-answer-input').getElements()
     expect(await first?.getValue()).toBe('Columns first')
-    await second?.click()
+    await expect($('.activity-answer-progress')).toHaveText('1 of 2 answered')
+    await expect($('.activity-answer')).toHaveText('Send 1 answer')
+    await $('.activity-next-question').click()
+    if (!second) throw new Error('Missing second field')
+    await expect(second).toBeFocused()
+    await saveAppScreenshot('activity-next-unanswered.png')
     await browser.keys('Yes, until 1.5')
     await expect($('#activity-home .activity-answer')).toBeEnabled()
     await saveAppScreenshot('activity-answer-filled.png')
@@ -54,6 +59,41 @@ describe('answering a question from the Activity home', () => {
       { timeout: 10_000, timeoutMsg: 'an answered question must leave the list' },
     )
     await saveAppScreenshot('activity-answer-sent.png')
+  })
+
+  it('keeps the answer and its actions above the composer at large scale', async () => {
+    const before = await browser.getWindowSize()
+    try {
+      await browser.setWindowSize(800, 600)
+      await browser.url('/?scenario=activity-home-question')
+      await $('.activity-option').waitForDisplayed()
+      await browser.execute(() => {
+        document.documentElement.style.setProperty('--ui-scale', '1.5')
+      })
+      await $('.activity-option').click()
+      await browser.execute(() => {
+        document.activeElement?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true }),
+        )
+      })
+      await browser.waitUntil(async () =>
+        browser.execute(() =>
+          ['.activity-answer-input:focus', '.activity-next-question', '.activity-answer'].every(
+            (selector) => {
+              const button = document.querySelector(selector)
+              if (!button) return false
+              const rect = button.getBoundingClientRect()
+              return button.contains(
+                document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2),
+              )
+            },
+          ),
+        ),
+      )
+      await saveAppScreenshot('activity-answer-large-text.png')
+    } finally {
+      await browser.setWindowSize(before.width, before.height)
+    }
   })
 
   it('keeps a quick-answer click intact across the age refresh', async () => {

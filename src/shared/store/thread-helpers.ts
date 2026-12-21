@@ -137,6 +137,7 @@ function isPrunableBlankThread(store: AppStore, thread: Thread): boolean {
   return (
     isBlankThread(thread) &&
     !hasUnsubmittedPrompt(thread) &&
+    !store.getState().attachmentDraftThreadIds.includes(thread.id) &&
     !isThreadArchived(thread) &&
     !isThreadSubmitting(store, thread.id)
   )
@@ -157,11 +158,8 @@ function pruneBlankThreads(store: AppStore, keepIds: ReadonlySet<string>): void 
 /** Drop extra blank threads after load (keeps drafts and one empty blank). */
 export function normalizeBlankThreads(store: AppStore): void {
   const { threads, activeThreadId } = store.getState()
-  // Archived blanks stay put — they are not part of the sidebar blank budget.
-  const blanks = threads.filter(
-    (t) => isBlankThread(t) && !isThreadArchived(t) && !isThreadSubmitting(store, t.id),
-  )
-  const emptyBlanks = blanks.filter((t) => !hasUnsubmittedPrompt(t))
+  // Apply the same exclusions here as when looking for a reusable composer.
+  const emptyBlanks = threads.filter((t) => isPrunableBlankThread(store, t))
   if (emptyBlanks.length <= 1) return
   const keepEmptyId =
     emptyBlanks.find((t) => t.id === activeThreadId)?.id ??
@@ -169,8 +167,7 @@ export function normalizeBlankThreads(store: AppStore): void {
       emptyBlanks.sort((a, b) => b.createdAt - a.createdAt),
       0,
     ).id
-  const keepIds = new Set([...blanks.filter(hasUnsubmittedPrompt).map((t) => t.id), keepEmptyId])
-  pruneBlankThreads(store, keepIds)
+  pruneBlankThreads(store, new Set([keepEmptyId]))
 }
 
 export interface CreateThreadOptions {

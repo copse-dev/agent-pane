@@ -1,5 +1,8 @@
 import type { AppStore } from '@shared/store/store.ts'
 import type { ApiClient } from '../../preload/api.d.ts'
+import { projectDisplayName, setSidebarProjectFilter } from '../controller/projects.ts'
+import { bindProjectPicker } from './titlebar.ts'
+import { chevronDownIcon } from '../dom/icons.ts'
 import { el } from '../dom/helpers.ts'
 import {
   createActivityView,
@@ -36,6 +39,23 @@ export function mountActivityHome(
     hidden: '',
   })
 
+  const name = el('span', { class: 'activity-destination-name' })
+  const destination = el(
+    'button',
+    { type: 'button', class: 'activity-destination', 'aria-haspopup': 'menu' },
+    name,
+    chevronDownIcon('ui-icon ui-icon-sm ui-picker-chevron'),
+  )
+  bindProjectPicker(destination, store, api)
+  const switchTo = el('button', { type: 'button', class: 'activity-switch-project', hidden: '' })
+  const caption = el('div', { class: 'activity-home-caption' }, destination, switchTo)
+  switchTo.addEventListener('click', () => {
+    const id = switchTo.dataset['project']
+    if (id && store.getState().projects.some((p) => p.id === id && !p.missing)) {
+      setSidebarProjectFilter(store, api, id)
+    }
+  })
+
   const view = createActivityView(api, store, sources, deps, {
     idPrefix: 'activity-home',
     // Nothing to dismiss: opening a row switches thread, which hides this screen.
@@ -50,7 +70,24 @@ export function mountActivityHome(
     },
     // With nothing to list the strip and card would only say so: the screen steps
     // aside and the composer takes the middle of the pane, as a first run always had.
-    onIdle: (idle) => {
+    onIdle: (idle, filter) => {
+      const { projects, activeProjectId } = store.getState()
+      const current = projects.find((p) => p.id === activeProjectId)
+      const target = projects.find((p) => p.id === filter && p.id !== activeProjectId && !p.missing)
+      const label = current ? 'New thread in ' + projectDisplayName(current) : 'Choose project'
+      if (name.textContent !== label) name.textContent = label
+      destination.title = current?.path ?? label
+      switchTo.hidden = !target
+      if (target && switchTo.dataset['project'] !== target.id) {
+        switchTo.dataset['project'] = target.id
+        switchTo.textContent = 'Start in ' + projectDisplayName(target)
+        switchTo.title = target.path
+      }
+      // When the empty composer is centred, the Activity section itself is
+      // hidden. Keep the destination beside the composer in that layout too.
+      if (idle && caption.parentElement !== pane)
+        pane.insertBefore(caption, pane.querySelector('#input-bar'))
+      if (!idle && caption.parentElement !== root) root.append(caption)
       root.dataset['idle'] = String(idle)
       pane.classList.toggle('is-activity-idle', idle)
     },
@@ -66,11 +103,12 @@ export function mountActivityHome(
   view.status.classList.add('activity-home-sr')
   root.append(
     el('h2', { id: 'activity-home-title', class: 'activity-home-sr' }, 'Activity'),
+    el('div', { class: 'activity-filter-label' }, 'Filter activity'),
     view.strip,
     view.notice,
     view.body,
     view.status,
-    el('p', { class: 'activity-home-caption' }, 'Start a new thread'),
+    caption,
   )
   // Before the composer, which is positioned over the pane's bottom edge.
   pane.insertBefore(root, pane.querySelector('#input-bar'))
@@ -80,7 +118,10 @@ export function mountActivityHome(
       if (next === shown) return
       shown = next
       root.hidden = !next
-      if (!next) pane.classList.remove('is-activity-idle')
+      if (!next) {
+        pane.classList.remove('is-activity-idle')
+        root.append(caption)
+      }
       if (next) view.show({ focusFirstRow: false })
       else view.hide()
     },

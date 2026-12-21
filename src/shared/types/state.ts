@@ -131,6 +131,8 @@ export interface AppState {
   activeThreadId: string | null
   /** Session-only submission ownership before dispatch; never restored from disk. */
   pendingSubmissionThreadIds: readonly string[]
+  /** IDs only. The composer owns unsent attachments for this session. */
+  attachmentDraftThreadIds: readonly string[]
   panelTab: PanelTab
   openFile: OpenFile | null
   activeDiff: ActiveDiff | null

@@ -1120,6 +1120,7 @@ export function mountInputBar(
 
   function removeAttachedImages(): void {
     attachedImages = []
+    attachmentsChanged()
     chips.querySelectorAll('.image-chip').forEach((chip) => {
       chip.remove()
     })
@@ -1248,6 +1249,10 @@ export function mountInputBar(
       checkoutBtn.setAttribute('aria-expanded', 'false')
       return
     }
+    const choice = checkoutChoice(thread.id)
+    branchControl.setSharedCheckout(
+      choice === 'shared' || (choice === 'automatic' && automaticCheckoutMode === 'shared'),
+    )
     checkoutBtn.disabled = checkoutPreparationInProgress
     checkoutBtn.textContent = checkoutPreparationInProgress
       ? 'Preparing checkout…'
@@ -1391,6 +1396,31 @@ export function mountInputBar(
 
   const draftAttachmentsByThread = new Map<string, DraftAttachments>()
 
+  function markAttachmentDraft(id: string, present: boolean): void {
+    const ids = store.getState().attachmentDraftThreadIds
+    if (ids.includes(id) === present) return
+    store.setState({
+      attachmentDraftThreadIds: present ? [...ids, id] : ids.filter((other) => other !== id),
+    })
+  }
+
+  function attachmentsChanged(): void {
+    if (activeComposerThreadId) {
+      markAttachmentDraft(
+        activeComposerThreadId,
+        Boolean(
+          attachedFiles.length ||
+          attachedImages.length ||
+          attachedVideos.length ||
+          attachedArchives.length ||
+          attachedThreads.length ||
+          attachedShells.length,
+        ),
+      )
+    }
+    scheduleContextEstimate()
+  }
+
   function emptyDraftAttachments(): DraftAttachments {
     return {
       files: [],
@@ -1439,9 +1469,11 @@ export function mountInputBar(
       snapshot.shells.length === 0
     if (empty) {
       draftAttachmentsByThread.delete(threadId)
+      markAttachmentDraft(threadId, false)
       return
     }
     draftAttachmentsByThread.set(threadId, snapshot)
+    markAttachmentDraft(threadId, true)
   }
 
   function restoreDraftAttachments(threadId: string): void {
@@ -1475,6 +1507,7 @@ export function mountInputBar(
     if (snapshot.videos.some((video) => video.path === ref.path)) return
     snapshot.videos.push({ ...ref })
     draftAttachmentsByThread.set(threadId, snapshot)
+    markAttachmentDraft(threadId, true)
   }
 
   function placeStoredArchive(threadId: string, ref: ArchiveAttachmentRef): void {
@@ -1486,6 +1519,7 @@ export function mountInputBar(
     if (snapshot.archives.some((archive) => archive.path === ref.path)) return
     snapshot.archives.push({ ...ref })
     draftAttachmentsByThread.set(threadId, snapshot)
+    markAttachmentDraft(threadId, true)
   }
 
   function placeStoredShell(threadId: string, ref: AttachedShellRef): void {
@@ -1497,6 +1531,7 @@ export function mountInputBar(
     if (snapshot.shells.some((shell) => shell.tabId === ref.tabId)) return
     snapshot.shells.push({ ...ref })
     draftAttachmentsByThread.set(threadId, snapshot)
+    markAttachmentDraft(threadId, true)
   }
 
   function placeStoredThread(threadId: string, ref: AttachedThreadRef): void {
@@ -1508,6 +1543,7 @@ export function mountInputBar(
     if (snapshot.threads.some((thread) => thread.threadId === ref.threadId)) return
     snapshot.threads.push({ ...ref })
     draftAttachmentsByThread.set(threadId, snapshot)
+    markAttachmentDraft(threadId, true)
   }
 
   function syncComposerThread(): void {
@@ -2684,6 +2720,7 @@ export function mountInputBar(
         scheduleContextEstimate(0)
       }
       draftAttachmentsByThread.delete(id)
+      markAttachmentDraft(id, false)
       setThreadDraftPrompt(store, id, '')
     }
     return true
@@ -2706,11 +2743,11 @@ export function mountInputBar(
     remove.addEventListener('click', () => {
       attachedFiles = attachedFiles.filter((f) => f.path !== file.path)
       chip.remove()
-      scheduleContextEstimate()
+      attachmentsChanged()
     })
     chip.append(remove)
     chips.append(chip)
-    scheduleContextEstimate()
+    attachmentsChanged()
   }
 
   function addThreadChip(ref: AttachedThreadRef): void {
@@ -2723,10 +2760,10 @@ export function mountInputBar(
       },
       () => {
         attachedThreads = attachedThreads.filter((thread) => thread.threadId !== ref.threadId)
-        scheduleContextEstimate()
+        attachmentsChanged()
       },
     )
-    scheduleContextEstimate()
+    attachmentsChanged()
   }
 
   function addShellChip(ref: AttachedShellRef): void {
@@ -2744,11 +2781,11 @@ export function mountInputBar(
     remove.addEventListener('click', () => {
       attachedShells = attachedShells.filter((s) => s.tabId !== ref.tabId)
       chip.remove()
-      scheduleContextEstimate()
+      attachmentsChanged()
     })
     chip.append(remove)
     chips.append(chip)
-    scheduleContextEstimate()
+    attachmentsChanged()
   }
 
   /**
@@ -2780,11 +2817,11 @@ export function mountInputBar(
     remove.addEventListener('click', () => {
       attachedVideos = attachedVideos.filter((v) => v.path !== ref.path)
       chip.remove()
-      scheduleContextEstimate()
+      attachmentsChanged()
     })
     chip.append(remove)
     chips.append(chip)
-    scheduleContextEstimate()
+    attachmentsChanged()
   }
 
   /**
@@ -2834,11 +2871,11 @@ export function mountInputBar(
     remove.addEventListener('click', () => {
       attachedArchives = attachedArchives.filter((a) => a.path !== ref.path)
       chip.remove()
-      scheduleContextEstimate()
+      attachmentsChanged()
     })
     chip.append(remove)
     chips.append(chip)
-    scheduleContextEstimate()
+    attachmentsChanged()
   }
 
   async function addArchiveChip(archive: PromptArchiveAttachment): Promise<void> {
@@ -2883,7 +2920,7 @@ export function mountInputBar(
       attachedImages = attachedImages.filter((i) => i !== entry)
       chip.remove()
       void refreshImageCompatibilityWarning()
-      scheduleContextEstimate()
+      attachmentsChanged()
     })
     // Fidelity is per image, so it is chosen on the image rather than in
     // Settings: a stack trace in one chip and a frame in the next want
@@ -2914,7 +2951,7 @@ export function mountInputBar(
     chip.append(thumb, remove)
     chips.append(chip)
     void refreshImageCompatibilityWarning()
-    scheduleContextEstimate()
+    attachmentsChanged()
   }
 
   function readAsDataUrl(blob: Blob): Promise<string> {
@@ -3356,6 +3393,9 @@ export function mountInputBar(
       if (activeComposerThreadId) {
         setThreadDraftPrompt(store, activeComposerThreadId, composer.expandedValue())
       }
+      // The session chips belong to this composer and are discarded on teardown.
+      if (store.getState().attachmentDraftThreadIds.length)
+        store.setState({ attachmentDraftThreadIds: [] })
       unsubs.forEach((u) => {
         u()
       })

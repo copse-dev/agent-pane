@@ -42,6 +42,21 @@ describe('new-thread project selection', () => {
     await choose('Status')
   })
 
+  it('keeps the destination explicit when filtering Activity', async () => {
+    await $('.activity-strip-card[data-project="demo-activity-other-docs"]').click()
+    await expect($('.activity-destination')).toHaveText('New thread in copse-demo')
+    await expect($('.activity-switch-project')).toHaveText('Start in docs-site')
+    await expect($('.branch-intent')).toHaveText('Switches to')
+    await saveAppScreenshot('activity-destination-filtered.png')
+    await $('.activity-switch-project').click()
+    await expectProject('docs-site', 'demo-activity-other-docs')
+    await expect($('.activity-destination')).toHaveText('New thread in docs-site')
+    await $('.activity-destination').click()
+    await choose('copse-demo')
+    await expectProject('copse-demo', 'demo-activity-home-project')
+    await $('.activity-strip-card[data-project="all"]').click()
+  })
+
   it('uses the sidebar project for the open composer and retains it for All projects', async () => {
     await $('.projects-filter-btn').click()
     await choose('docs-site')
