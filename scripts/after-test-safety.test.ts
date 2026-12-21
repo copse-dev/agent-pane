@@ -51,6 +51,11 @@ describe('isDeadSessionError', () => {
       true,
     )
     assert.equal(isDeadSessionError(new Error('no such session')), true)
+    const ended = new Error(
+      'Trying to run command "executeScript(<fn>, <object>)" after session has been deleted, aborting request without executing it',
+    )
+    ended.name = 'session ended'
+    assert.equal(isDeadSessionError(ended), true)
   })
 
   it('rejects real assertion failures', () => {

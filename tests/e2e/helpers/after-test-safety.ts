@@ -50,6 +50,10 @@ export function isDeadSessionError(error: unknown): boolean {
     /timed out receiving message from renderer/i.test(text) ||
     /ECONNRESET|ECONNREFUSED|EPIPE/i.test(text) ||
     /no such session|invalid session id/i.test(text) ||
+    // webdriverio 10.2 refuses a command sent after `deleteSession()` itself,
+    // before it reaches the driver. Older versions sent it and got `invalid
+    // session id` back, which the line above already treats as a dead session.
+    /after session has been deleted/i.test(text) ||
     /target window already closed|chrome not reachable/i.test(text)
   )
 }
