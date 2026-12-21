@@ -78,5 +78,6 @@ Xcode's command-line tools:
 PYTHON=/usr/bin/python3 pnpm install
 ```
 
-More install troubleshooting lives in the [README](../../README.md#install-troubleshooting)
-and [CONTRIBUTING.md](../../CONTRIBUTING.md).
+For more help, expand **Install troubleshooting** in the
+[README](../../README.md#contributing) or check the
+[development commands](../../CONTRIBUTING.md#development-commands).

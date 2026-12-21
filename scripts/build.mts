@@ -401,6 +401,9 @@ await cp('node_modules/vscode-material-icons/generated/icons', `${rendererOutDir
 })
 
 if (isDemo) {
+  // Marketing previews copy site/ alongside the demo. Keep their links local.
+  const { buildUserGuide } = await import('./build-user-guide.mts')
+  await buildUserGuide('site', true)
   // Publish the recorded site's real files alongside the walkthrough. The
   // Browser panel reads these rather than requiring a model (or reconstructing
   // a site during each static build), and the directory is independently usable

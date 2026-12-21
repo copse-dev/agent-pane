@@ -8,17 +8,16 @@ description: Open a project, pick a model, and send a first prompt you can verif
 ## Fastest path
 
 1. [Install](install.md) Copse and launch it.
-2. Open a project folder — a Git checkout you are happy to let the agent read.
-3. [Connect a model](connect-a-model.md). If you are running from source and
-   want the development mock instead, restart with
-   `COPSE_PANEL_MOCK_LLM=1 pnpm run dev`.
-4. Trust the project when Copse asks. An untrusted checkout does not get
-   auto-run or project MCP servers.
-5. Type a concrete request, for example “explain how authentication works” or
-   “show me the failing tests.”
+2. Open a project folder that you are comfortable sharing with your model.
+3. If Copse asks whether you trust the project, review the folder first.
+   You can leave it untrusted to keep project MCP servers and auto-run off.
+4. [Connect a model](connect-a-model.md) and select it in the model picker.
+5. Send “How do I run this project's tests? Show me which file defines the
+   command.”
 
-**You should see** your message in the thread, then either a reply or a tool
-card (read, search, or a command). That is success.
+**Check the reply.** You should see your message in the thread, followed by a
+reply or a card showing what the agent is reading. Compare the command with
+the file it names.
 
 If the composer stays empty or the model picker has no entries, go to
 [Connect a model](connect-a-model.md). If a dialog interrupts a command you
@@ -33,4 +32,5 @@ expected to run, read [Approvals](approvals.md).
 - The integrated **Shells** tab is your terminal. It is not the agent’s
   `run_shell` tool and it is not sandboxed. That is intentional.
 
-Next: [Approvals: what the dialog is asking](approvals.md).
+Running from source? To try the interface with a scripted reply, restart with
+`COPSE_PANEL_MOCK_LLM=1 pnpm run dev`.

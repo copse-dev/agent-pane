@@ -1,9 +1,21 @@
 # A user-facing documentation site
 
-Status: **Proposed** — nothing implemented. Prompted by
-[docs.openchamber.dev](https://docs.openchamber.dev/) as a format reference.
+**Active.** The first nine pages live in [the user guide](../user/README.md). The website
+header links to the guide on phones and desktops. The rest of the manual is still planned.
+The original proposal below used [OpenChamber](https://docs.openchamber.dev/) as a reference.
 
-## Question
+## What to check before publishing
+
+1. Edit the guide in `docs/user/`. Add new pages to the ordered sections in
+   [the guide builder](../../scripts/build-user-guide.mts).
+2. Run `pnpm run site:md` and open `site/docs/index.html`. Check the index, next page
+   and Help on a narrow screen. The [generator tests](../../scripts/build-user-guide.test.ts)
+   check links, headings and the Markdown copies.
+3. The [Pages workflow](../../.github/workflows/pages.yml) reads `main` when it assembles
+   the site. Check that the published guide matches the current release before announcing it.
+   Demo previews carry a separate copy that asks search engines to skip it.
+
+## Original question
 
 Copse has ~7,500 lines of Markdown under `docs/`, a marketing site at `copse.dev`, and no
 user manual. Should the docs move to something shaped like OpenChamber's docs site, and if
@@ -102,7 +114,7 @@ and _What OpenChamber is for_ — and nothing else.
 **What they do that we should not copy:** nine locales. That is a translation pipeline for a
 manual we have not written yet.
 
-## What we have today
+## Inventory at the time of the proposal
 
 43 top-level docs (8,088 lines), 58 plan documents (this one included), 3 spikes, plus
 `README.md`, `AGENTS.md`, `SECURITY.md`, `SUPPORT.md`, `CHANGELOG.md`. By audience:
@@ -187,7 +199,7 @@ that same job, from `main`, or be served from a second host entirely.
 Recommendation: **generate into `_site/docs/` from the existing Pages job.** One domain, one
 deploy path, no new hosting, and the docs inherit the `copse.dev` brand.
 
-On the generator, the honest trade-off — none of this has been prototyped:
+The original options were compared as follows.
 
 | Option                                                     | Cost                                                                                                                                                                       | Note                                                                                   |
 | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
@@ -209,35 +221,22 @@ that "the HTML is the only source of truth." None of the output is committed: `p
 regenerates it into the deployed tree, so the published twins are always what the published
 HTML says.
 
-A docs site inverts that: Markdown is authored and HTML is generated. Both directions can
-coexist — the marketing pages are hand-built HTML, the docs would be authored prose — but the
-plan should not leave two opposite conventions in one tree unremarked. Two consequences:
+The guide uses the opposite direction. Only the named files in `docs/user/` become HTML.
+The guide builder emits a Markdown copy of each article alongside its HTML page. Internal links
+point to the corresponding format. Links to contributor material go to GitHub.
 
-- **Pick the boundary explicitly.** `site/*.html` stays HTML-source with generated `.md` twins;
-  `docs/` pages are Markdown-source with generated HTML. Anything ambiguous (a docs landing
-  page that is really marketing) belongs on the marketing side of that line.
-- **Docs pages should join `llms.txt`.** The index exists so an agent can find the site's prose;
-  a 45-page manual that is not in it is the largest thing missing from the one file built to
-  answer that question. Whichever generator wins needs to emit into it.
-
-This also shifts the trade-off table slightly toward extending `scripts/build.mts`: there is now
-precedent and machinery for site content transformation in `scripts/`, and a deploy step that
-runs it, neither of which existed when the two options above were weighed. Note the shape that
-step had to take — `pages.yml` installs four pinned libraries rather than the app's dependency
-tree, because it is also the deploy path for every demo preview. A docs generator that needs a
-full framework install does not fit there, and would have to earn its own build stage.
+The existing Pages job now installs a fifth library, `marked`, to render the guide. It keeps
+the three marketing pages as HTML sources and lists both groups of Markdown files in
+`llms.txt`. It can build the site without installing the desktop app.
 
 ## Phasing
 
-- **P1 — Prove the shape.** Generator decision plus five pages: Overview, Install, Quickstart,
-  Connect a model, Troubleshooting hub. Wire `_site/docs/` into `pages.yml` and add a docs
-  link to the site nav. Nothing moves out of `docs/`. **Drafts of Install, Quickstart, Connect
-  a model, and Troubleshooting now live in [`docs/user/`](../user/README.md)**; the remaining
-  P1 work is the generator and the Pages mount, not the prose.
-- **P2 — Close the control gap.** The whole _Staying in control_ section. This is the highest
-  value per page in the plan: it is the product's differentiator and it is currently
-  undocumented for users. **Approvals, auto-approval, and the project sandbox are drafted in
-  `docs/user/`**; Isolated worktrees, reviewing edits, and the privacy/provider rewrites remain.
+- **P1 — Prove the shape.** Implemented in the guide builder and the existing Pages job.
+  The overview links to Install, Quickstart, Connect a model and Troubleshooting. The first
+  release check is to verify the served pages and their links under `/docs/`.
+- **P2 — Close the control gap.** The whole _Staying in control_ section. The guide covers
+  approvals, auto-approval, project instructions and the project sandbox. Isolated worktrees,
+  reviewing edits and the privacy and provider rewrites remain.
 - **P3 — The workspace and the agent.** Panes, editor, terminal, git, threads, attachments.
   Mostly new writing, mostly screenshot-led — `site/screenshots/` already has 16 usable
   captures.

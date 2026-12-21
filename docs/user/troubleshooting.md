@@ -7,9 +7,11 @@ description: Fix empty model pickers, unexpected prompts, and a profile that wil
 
 ## Provider and key problems
 
-**The model picker is empty.** Open Settings → Providers and add a key, import
-one from the environment scan, or set a local server URL. Then pick a model in
-the thread header.
+**The model picker is empty.** In **Settings**, open **General** and find
+**Models & agents**.
+Choose **+ Add** to add a key or connect a model server. See
+[Connect a model](connect-a-model.md) for details, including what **Re-scan**
+imports. Then return to your thread and choose a model.
 
 **The key will not save.** The OS keyring may be unavailable. On Linux, install
 and unlock a Secret Service keyring or use an environment-only provider key.
