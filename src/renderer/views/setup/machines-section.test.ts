@@ -2,6 +2,7 @@ import '../../../../tests/setup-dom.ts'
 import { describe, it, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import type { MachinesState } from '@shared/machines.ts'
+import type { SshWorkspaceHost } from '@shared/types/ssh-workspace.ts'
 import { createFakeApi } from '../../fake-api.test-support.ts'
 import { createMachinesOverview } from './machines-overview.ts'
 import { createMachinesSection } from './machines-section.ts'
@@ -65,6 +66,76 @@ describe('createMachinesSection in the shared Machines list', () => {
     assert.ok(row)
     assert.equal(row.querySelector('h4')?.textContent, 'Model computer')
   })
+  it('presents the network and saved SSH hosts together and keeps the chosen route', async () => {
+    const fake = createFakeApi()
+    const host = { id: 'dev-server', label: 'Dev Server', host: 'dev.example' }
+    const hosts = [host]
+    const section = createMachinesSection({
+      ...fake,
+      machines: { ...fake.machines, state: async (): Promise<MachinesState> => pairedState() },
+      sshWorkspace: {
+        ...fake.sshWorkspace,
+        listHosts: async (): Promise<SshWorkspaceHost[]> => hosts,
+      },
+    })
+    await section.refresh()
+    const select = section.root.querySelector<HTMLSelectElement>('[name="machinePairVia"]')
+    assert.ok(select)
+    assert.equal(select.value, '')
+    assert.deepEqual(
+      [...select.options].map((option) => option.value),
+      ['', host.id],
+    )
+    select.value = host.id
+    await section.refresh()
+    assert.equal(select.value, host.id)
+    const description = section.root.querySelector('.settings-fieldset-desc')?.textContent ?? ''
+    assert.match(description, /this network or through a saved SSH connection/)
+    assert.doesNotMatch(description, /same network/)
+    hosts.pop()
+    await section.refresh()
+    assert.equal(select.value, '')
+    assert.equal(select.options.length, 1)
+  })
+
+  it('shows the route and connected status once without dropping addresses or failure details', async () => {
+    const fake = createFakeApi()
+    const state = pairedState()
+    const [peer] = state.machines
+    assert.ok(peer)
+    const section = createMachinesSection({
+      ...fake,
+      machines: { ...fake.machines, state: async (): Promise<MachinesState> => state },
+    })
+    const detail = (): string | undefined =>
+      section.root.querySelector('.machine-connection-status')?.textContent
+    await section.refresh()
+    assert.equal(detail(), '127.0.0.1:4319 · Connected')
+    peer.viaSsh = { hostId: 'dev-server', label: 'Dev Server' }
+    peer.address = 'over SSH through Dev Server'
+    await section.refresh()
+    const text = section.root.querySelector('.machine-row')?.textContent ?? ''
+    assert.equal(text.match(/through Dev Server/gi)?.length, 1)
+    assert.equal(text.match(/connected/gi)?.length, 1)
+    assert.equal(detail(), undefined)
+    peer.detail = 'New models available'
+    await section.refresh()
+    assert.equal(detail(), peer.detail)
+    peer.status = 'reconnecting'
+    peer.detail = 'Checking connection…'
+    await section.refresh()
+    assert.equal(detail(), peer.detail)
+    peer.status = 'unavailable'
+    peer.detail = 'Host unavailable.'
+    await section.refresh()
+    assert.equal(detail(), peer.detail)
+    delete peer.viaSsh
+    peer.address = 'over SSH through a removed machine'
+    peer.detail = 'Pair it again to reach it.'
+    await section.refresh()
+    assert.equal(detail(), 'over SSH through a removed machine · Pair it again to reach it.')
+  })
+
   it('does not join an SSH record to a paired model by display name', async () => {
     const fake = createFakeApi()
     const api = {

@@ -149,9 +149,6 @@ describe('Settings → Machines pairs a machine over SSH', function () {
     const row = $('.machines-overview .machine-row')
     await row.waitForExist({ timeout: 20_000 })
     await expect(row.$('h4')).toHaveText('Model computer')
-    await expect(row.$('.machine-connection-status')).toHaveText(
-      expect.stringContaining('over SSH through Dev Server'),
-    )
     const chips = await browser.execute(() =>
       [...document.querySelectorAll('.machines-overview .machine-row .machine-use')].map((item) =>
         item.textContent.trim(),
@@ -167,6 +164,7 @@ describe('Settings → Machines pairs a machine over SSH', function () {
       async () => (await row.$('.machine-summary-status').getText()) === 'Connected',
       { timeout: 20_000, timeoutMsg: 'the status check did not reach the machine over SSH' },
     )
+    await expect(row.$('.machine-connection-status')).not.toExist()
     await row.scrollIntoView({ block: 'center' })
     await saveElementScreenshot('.machines-overview', 'settings-machines-over-ssh.png')
 

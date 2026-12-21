@@ -39,7 +39,7 @@ export function createMachinesSection(
   const viaHint = el(
     'p',
     { class: 'field-hint machine-pair-via-hint' },
-    'Choose the SSH machine when the other computer shares on "This computer only": its models are then reached over your SSH connection, from any network, with no address to type.',
+    'For a model shared on “This computer only”, choose the computer’s saved SSH connection. This also works across networks.',
   )
   const enabled = el('input', { type: 'checkbox', name: 'machineSharingEnabled' })
   const address = el('select', { name: 'machineSharingAddress' })
@@ -121,7 +121,7 @@ export function createMachinesSection(
     el(
       'p',
       { class: 'settings-fieldset-desc' },
-      'Use System One models on another computer on the same network. Open Copse there, share a local model, and paste its invitation here. SSH is not required.',
+      'On the other computer, share a System One model in Copse. Paste the invitation here and connect over this network or through a saved SSH connection.',
     ),
     // A shared list stays where Settings put it, in "Your machines"; only a
     // section listing machines on its own holds its list here.
@@ -232,16 +232,20 @@ export function createMachinesSection(
         { type: 'button', class: 'ui-btn ui-btn-secondary machine-remove' },
         'Disconnect',
       )
+      const summary = describePairedMachine(machine)
       const row = el(
         'div',
         { class: 'machine-row', 'data-machine-id': machine.id },
         el('h4', {}, machine.name),
-        machineSummaryElement(describePairedMachine(machine)),
-        el(
-          'p',
-          { class: 'field-hint machine-connection-status' },
-          `${machine.address} · ${machine.detail}`,
-        ),
+        machineSummaryElement(summary),
+      )
+      // The SSH chip already names the route. Direct addresses and removed
+      // hosts have no chip, and any recovery instructions still belong here.
+      const detail = machine.viaSsh ? machine.detail : `${machine.address} · ${machine.detail}`
+      if (machine.status !== 'connected' || detail !== summary.status) {
+        row.append(el('p', { class: 'field-hint machine-connection-status' }, detail))
+      }
+      row.append(
         el('label', { hidden: !next.featureEnabled }, 'Shared model', choose),
         el('div', { class: 'provider-actions' }, use, remove),
       )
