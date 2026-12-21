@@ -1,6 +1,18 @@
 import { nonEmptyStringOr } from '../../packages/std/src/unknown-value.ts'
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import {
+  closeSync,
+  existsSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, join } from 'node:path'
 import {
   cachedScreenshot,
   changedLocalScreenshots,
@@ -83,6 +95,38 @@ async function readScreenshot(
   const bytes = Buffer.concat(chunks, size)
   verifyScreenshot(bytes, entry)
   return bytes
+}
+
+function errorCode(error: unknown): unknown {
+  return error instanceof Error && 'code' in error ? error.code : undefined
+}
+
+// The demo and Electron runners can start in the same checkout. Publish a
+// complete file without replacing another runner's render. Never link the
+// cache itself: the renderer will overwrite this path when capturing.
+function restoreScreenshot(path: string, bytes: Buffer): void {
+  const temporary = join(dirname(path), `.restore-${randomUUID()}.tmp`)
+  const file = openSync(temporary, 'wx')
+  try {
+    try {
+      writeFileSync(file, bytes)
+    } finally {
+      closeSync(file)
+    }
+    try {
+      linkSync(temporary, path)
+    } catch (error) {
+      const code = errorCode(error)
+      // Some portable volumes have no hard links. Keep exclusive creation
+      // there, with the same protection for a render that wins the race.
+      if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS') throw error
+      writeFileSync(path, bytes, { flag: 'wx' })
+    }
+  } catch (error) {
+    if (errorCode(error) !== 'EEXIST' || !lstatSync(path).isFile()) throw error
+  } finally {
+    rmSync(temporary, { force: true })
+  }
 }
 
 export async function hydrateScreenshots(
@@ -172,7 +216,7 @@ export async function hydrateScreenshots(
       if (existsSync(local)) continue // Preserve rendered candidates.
       const bytes = cachedScreenshot(entry, cwd)
       if (!bytes) throw new Error(`Missing verified baseline: ${name}`)
-      writeFileSync(local, bytes, { flag: 'wx' })
+      restoreScreenshot(local, bytes)
     }
   }
 }
