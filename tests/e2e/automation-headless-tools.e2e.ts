@@ -191,15 +191,21 @@ describe('headless automation tool history', function () {
     const [id] = runs()
     assert.ok(id)
     assert.equal(runs().length, 1)
+    // The MCP server can enter while the tool-start event is still queued for persistence.
+    // Keep verification on hold until the ordering row itself is durable.
+    await browser.waitUntil(
+      () => savedMessages(id).some((message) => message.role === 'assistant'),
+      { timeout: 10_000, timeoutMsg: 'the pending assistant row never reached saved history' },
+    )
     assert.equal(meta(id).status, 'running')
-    const pending = savedMessages(id)
+    const spine = join(e2eWorkspaceDir(), PROJECT, id, 'events.jsonl')
+    const pendingBytes = readFileSync(spine)
+    const pending = parseSpine(pendingBytes.toString('utf8'))
     assert.equal(pending.flatMap((message) => message.toolCalls).length, 0)
     const orderingPlaceholder = pending.find((message) => message.role === 'assistant')
     assert.ok(orderingPlaceholder)
     const artifacts = join(process.cwd(), 'tests/e2e/artifacts/headless-tool-history')
     mkdirSync(artifacts, { recursive: true })
-    const spine = join(e2eWorkspaceDir(), PROJECT, id, 'events.jsonl')
-    const pendingBytes = readFileSync(spine)
     writeFileSync(join(artifacts, 'pending-events.jsonl'), pendingBytes)
     writeFileSync(
       join(artifacts, 'pending-meta.json'),
@@ -282,6 +288,13 @@ describe('headless automation tool history', function () {
       expect.stringContaining('Verification completed successfully.'),
     )
     const completedBytes = readFileSync(spine)
+    const completed = parseSpine(completedBytes.toString('utf8'))
+    const completedCalls = completed.flatMap((message) => message.toolCalls)
+    assert.equal(completedCalls.length, 1)
+    const savedTool = completed.find((message) => message.id === orderingPlaceholder.id)
+      ?.toolCalls[0]
+    assert.equal(savedTool?.name, TOOL)
+    assert.equal(savedTool.status, 'done')
     writeFileSync(join(artifacts, 'completed-events.jsonl'), completedBytes)
     writeFileSync(
       join(artifacts, 'receipt.json'),
@@ -293,7 +306,7 @@ describe('headless automation tool history', function () {
           completedSpineSha256: createHash('sha256').update(completedBytes).digest('hex'),
           pendingToolCount: pending.flatMap((message) => message.toolCalls).length,
           pendingPlaceholder: placeholder,
-          completed: savedMessages(id).flatMap((message) => message.toolCalls),
+          completed: completedCalls,
           scope: 'Terminal-only persisted history; no live pending-card attachment added',
         },
         null,
