@@ -13,6 +13,7 @@ import {
   rightPanelShows,
   rightPanelSplitOf,
 } from '../controller/panels.ts'
+import { availablePanelModes } from './panel-mode-controls.ts'
 import { openSettingsDialog } from './settings-dialog.ts'
 import { openKeyboardShortcutsDialog } from './keyboard-shortcuts-dialog.ts'
 import { openActivityPanel } from './activity-panel.ts'
@@ -33,22 +34,27 @@ import {
 // focus trap, inert background, and Esc-to-close for free — mirrors the
 // file-search palette (Cmd/Ctrl+P) it sits beside.
 //
-// The sibling to this is the per-project thread filter in the projects sidebar
-// (projects-pane.ts): that narrows one project's thread list in place, this
-// jumps anywhere in the app.
+// Review keeps its two separately addressable subjects. Aliases are search
+// terms only and never replace the names in the toolbar.
+function panelDestinations(
+  store: AppStore,
+): { mode: RightPanelMode; label: string; aliases: string }[] {
+  return availablePanelModes(store.getState()).flatMap<{
+    mode: RightPanelMode
+    label: string
+    aliases: string
+  }>(({ mode, label }) => {
+    if (mode === 'changes')
+      return [
+        { mode, label: label + ': Local changes', aliases: 'git diff' },
+        { mode: 'prs', label: label + ': Pull requests', aliases: 'PR PRs GitHub' },
+      ]
+    if (mode === 'explorer') return [{ mode, label: label + ' (Explorer)', aliases: 'files' }]
+    return [{ mode, label, aliases: '' }]
+  })
+}
 
-// A right-panel destination, kept to the always-available modes so the palette
-// never offers a panel that a disabled plugin would make a no-op.
-const PANEL_ITEMS: readonly { mode: RightPanelMode; label: string }[] = [
-  { mode: 'explorer', label: 'Panel (Explorer)' },
-  { mode: 'terminal', label: 'Terminal' },
-  { mode: 'changes', label: 'Review: Local changes' },
-  { mode: 'prs', label: 'Review: Pull requests' },
-  { mode: 'browser', label: 'Browser' },
-]
-
-// Panes the palette can stack beneath the open one. Same always-available rule
-// as PANEL_ITEMS; pull requests and context never share the panel.
+// Panes the palette can stack beneath the open one.
 const SPLIT_ITEMS: readonly { mode: RightPanelMode; label: string }[] = [
   { mode: 'explorer', label: 'Explorer' },
   { mode: 'terminal', label: 'Terminal' },
@@ -149,12 +155,21 @@ export function mountCommandPalette(store: AppStore, api: ApiClient): void {
     class: 'command-palette-input',
     placeholder: 'Search threads, projects, panels, commands, #PR…',
     'aria-label': 'Command palette',
+    role: 'combobox',
+    'aria-expanded': 'true',
+    'aria-autocomplete': 'list',
+    'aria-controls': 'command-palette-options',
     spellcheck: 'false',
     autocomplete: 'off',
   })
 
-  const list = el('div', { class: 'command-palette-results', role: 'listbox' })
-  const empty = el('div', { class: 'command-palette-empty' }, 'No matches')
+  const list = el('div', {
+    class: 'command-palette-results',
+    id: 'command-palette-options',
+    role: 'listbox',
+    'aria-label': 'Command palette results',
+  })
+  const empty = el('div', { class: 'command-palette-empty', role: 'status' }, 'No matches')
   empty.hidden = true
 
   const shell = el('div', { class: 'command-palette-shell' }, input, list, empty)
@@ -164,6 +179,7 @@ export function mountCommandPalette(store: AppStore, api: ApiClient): void {
 
   let entries: PaletteEntry[] = []
   let selectedIdx = 0
+  let navigated = false
   // Threads are fetched across all projects on each open; a token guards against
   // a slower earlier open's fetch landing after a newer one (mirrors the
   // file-search palette's roadmap-fetch race handling).
@@ -264,11 +280,13 @@ export function mountCommandPalette(store: AppStore, api: ApiClient): void {
       .slice(0, PROJECT_LIMIT)
       .map((p) => ({ kind: 'project', id: p.id, name: p.name }))
 
-    const panels: PaletteEntry[] = PANEL_ITEMS.filter((p) => matches(p.label, terms)).map((p) => ({
-      kind: 'panel',
-      mode: p.mode,
-      label: p.label,
-    }))
+    const panels: PaletteEntry[] = panelDestinations(store)
+      .filter((p) => matches(p.label + ' ' + p.aliases, terms))
+      .map((p) => ({
+        kind: 'panel',
+        mode: p.mode,
+        label: p.label,
+      }))
 
     const commands = commandItems().filter((c) => c.kind === 'command' && matches(c.label, terms))
 
@@ -317,6 +335,7 @@ export function mountCommandPalette(store: AppStore, api: ApiClient): void {
 
   function renderResults(): void {
     clear(list)
+    input.removeAttribute('aria-activedescendant')
     empty.hidden = entries.length > 0
     let lastSection: string | null = null
     entries.forEach((entry, i) => {
@@ -326,22 +345,31 @@ export function mountCommandPalette(store: AppStore, api: ApiClient): void {
         list.append(el('div', { class: 'command-palette-section' }, section))
       }
       const row = rowFor(entry, i === selectedIdx)
+      row.id = `command-palette-option-${String(i)}`
       // mousedown (not click) so we act before the dialog steals focus/closes.
       row.addEventListener('mousedown', (e) => {
+        if (e.button > 0) return
         e.preventDefault()
         choose(i)
       })
       list.append(row)
     })
+    updateSelection()
   }
 
   function updateSelection(): void {
     const items = list.querySelectorAll('.command-palette-item')
-    items.forEach((node, i) => node.classList.toggle('selected', i === selectedIdx))
-    items[selectedIdx]?.scrollIntoView({ block: 'nearest' })
+    items.forEach((node, i) => {
+      node.classList.toggle('selected', i === selectedIdx)
+      node.setAttribute('aria-selected', String(i === selectedIdx))
+      if (i === selectedIdx) input.setAttribute('aria-activedescendant', node.id)
+    })
+    if (selectedIdx > 0) items[selectedIdx]?.scrollIntoView({ block: 'nearest' })
+    else list.scrollTop = 0
   }
 
   function runQuery(query: string): void {
+    navigated = false
     entries = computeEntries(query.trim())
     selectedIdx = 0
     renderResults()
@@ -387,6 +415,19 @@ export function mountCommandPalette(store: AppStore, api: ApiClient): void {
 
   const threadKey = (h: ThreadHit): string => `${h.projectId}\u0000${h.threadId}`
 
+  function sameDestination(a: PaletteEntry, b: PaletteEntry): boolean {
+    switch (a.kind) {
+      case 'thread':
+        return b.kind === 'thread' && threadKey(a.hit) === threadKey(b.hit)
+      case 'project':
+        return b.kind === 'project' && a.id === b.id
+      case 'panel':
+        return b.kind === 'panel' && a.mode === b.mode
+      case 'command':
+        return b.kind === 'command' && a.label === b.label
+    }
+  }
+
   async function loadThreads(): Promise<void> {
     const token = ++threadToken
     const { projects } = store.getState()
@@ -417,7 +458,26 @@ export function mountCommandPalette(store: AppStore, api: ApiClient): void {
     const seen = new Set(catalogHits.map(threadKey))
     const extras = storeThreadHits().filter((h) => !seen.has(threadKey(h)))
     threadHits = [...catalogHits, ...extras]
-    if (dialog.open) runQuery(input.value)
+    if (!dialog.open) return
+    // A late catalog can insert many rows above the user's selection. Never
+    // redirect Enter to the first row while they are choosing a destination.
+    const chosen = navigated || input.value.trim() ? entries[selectedIdx] : undefined
+    if (!chosen) {
+      runQuery(input.value)
+      return
+    }
+    entries = computeEntries(input.value.trim())
+    selectedIdx = entries.findIndex((entry) => sameDestination(entry, chosen))
+    if (selectedIdx < 0 && chosen.kind === 'thread') {
+      // A live match can fall below the result cap as other projects arrive.
+      // Retain it only if it still exists and still matches the current search.
+      const hit = threadHits.find((item) => threadKey(item) === threadKey(chosen.hit))
+      if (hit && threadMatches(hit, queryTerms(input.value))) {
+        selectedIdx = THREAD_LIMIT - 1
+        entries[selectedIdx] = { kind: 'thread', hit }
+      }
+    }
+    renderResults()
   }
 
   input.addEventListener('input', () => {
@@ -425,6 +485,8 @@ export function mountCommandPalette(store: AppStore, api: ApiClient): void {
   })
 
   input.addEventListener('keydown', (e) => {
+    if (e.isComposing || !entries.length) return
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') navigated = true
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       selectedIdx = Math.min(selectedIdx + 1, entries.length - 1)

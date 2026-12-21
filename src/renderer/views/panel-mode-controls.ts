@@ -197,6 +197,27 @@ function controlShows(state: AppState, def: PanelControlDef): boolean {
   return rightPanelShows(state, def.mode) || (def.id === 'changes' && rightPanelShows(state, 'prs'))
 }
 
+// The toolbar owns the asynchronous plugin and desktop gates. Overflow may
+// hide an available control, so consult the gate rather than its geometry.
+export function availablePanelModes(state: AppState): { mode: RightPanelMode; label: string }[] {
+  return PANEL_CONTROL_DEFS.filter((def) => {
+    if (def.id === 'side-chat') {
+      const active = activeThreadOf(state)
+      const id = active?.sideChat?.parentThreadId ?? active?.id
+      return (
+        rightPanelShows(state, 'side-chat') ||
+        (id !== undefined && sideChatsOf(state.threads, id).length > 0)
+      )
+    }
+    return (
+      !isGated(def) ||
+      document.querySelector(
+        '[data-panel-control="' + def.id + '"]:not([data-experimental-hidden]):not(:disabled)',
+      ) !== null
+    )
+  }).map(({ mode, label }) => ({ mode, label }))
+}
+
 /** Display name for a panel mode — the pop-out titlebar names its detached pane. */
 export function panelModeLabel(mode: RightPanelMode): string {
   if (mode === 'prs') return 'Review'

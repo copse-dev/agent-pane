@@ -260,6 +260,35 @@ describe('command palette (Cmd/Ctrl+Shift+K)', () => {
     assert.equal(dialog.querySelectorAll('.command-palette-pr').length, 0)
   })
 
+  it('keeps a keyboard selection when a late catalog inserts a thread above the panels', async () => {
+    mount({ site: [hit('new', 'Review branch', 5)] })
+    openCommandPalette()
+    type(dialog, 'review')
+    const input = must(dialog, '.command-palette-input')
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown' }))
+    const selected = (): HTMLElement => must(dialog, '.command-palette-item[aria-selected=true]')
+    assert.match(selected().textContent, /Pull requests/)
+    await tick(0)
+    assert.deepEqual(rowTexts(dialog, 'thread'), ['Review branch'])
+    assert.match(selected().textContent, /Pull requests/)
+    assert.equal(selected().id, input.getAttribute('aria-activedescendant'))
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', isComposing: true }))
+    assert.ok(dialog.open)
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter' }))
+    assert.equal(store.getState().rightPanelMode, 'prs')
+  })
+
+  it('keeps a matching active thread within the cap and resets on new input', async () => {
+    mount({ site: Array.from({ length: 30 }, (_, i) => hit(String(i), 'Thread ' + String(i), i)) })
+    openCommandPalette()
+    type(dialog, 'thread')
+    await tick(0)
+    assert.equal(rowTexts(dialog, 'thread').length, 25)
+    assert.match(must(dialog, '.selected').textContent, /Live active thread/)
+    type(dialog, 'Thread 29')
+    assert.match(must(dialog, '.selected').textContent, /Thread 29/)
+  })
+
   it('shows an empty state when nothing matches', async () => {
     openCommandPalette()
     await tick(0)
