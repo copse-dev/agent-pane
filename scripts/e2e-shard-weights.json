@@ -87,6 +87,7 @@
     "tests/e2e/browser-permissions.e2e.ts": 23.1,
     "tests/e2e/browser-popout-capture.e2e.ts": 4.7,
     "tests/e2e/browser-preview-tool.e2e.ts": 7.4,
+    "tests/e2e/browser-responsive-viewport.e2e.ts": 10.1,
     "tests/e2e/browser-session-restore.e2e.ts": 9.4,
     "tests/e2e/browser-thread-sharing.e2e.ts": 8.4,
     "tests/e2e/browser-tools.e2e.ts": 6.8,
