@@ -87,6 +87,12 @@ const ALLOWED: readonly Allowance[] = [
   },
   {
     file: 'src/main/services/acp/acp-capability-probe.ts',
+    term: 'ACP',
+    count: 1,
+    reason: REASON.devTool,
+  },
+  {
+    file: 'src/main/services/acp/acp-capability-probe.ts',
     term: 'capability',
     count: 1,
     reason: REASON.devTool,
@@ -94,6 +100,18 @@ const ALLOWED: readonly Allowance[] = [
   {
     file: 'src/main/services/acp/acp-long-run-probe.ts',
     term: 'ACP',
+    count: 1,
+    reason: REASON.devTool,
+  },
+  {
+    file: 'src/main/services/acp/acp-preview-probe.ts',
+    term: 'ACP',
+    count: 1,
+    reason: REASON.devTool,
+  },
+  {
+    file: 'src/main/services/acp/acp-preview-probe.ts',
+    term: 'capability',
     count: 1,
     reason: REASON.devTool,
   },
@@ -107,6 +125,12 @@ const ALLOWED: readonly Allowance[] = [
     file: 'src/main/services/acp/acp-support-matrix.ts',
     term: 'capability',
     count: 4,
+    reason: REASON.devTool,
+  },
+  {
+    file: 'src/main/services/acp/acp-support-matrix.ts',
+    term: 'stdio',
+    count: 1,
     reason: REASON.devTool,
   },
 
