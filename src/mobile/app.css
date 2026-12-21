@@ -393,11 +393,15 @@ h1 {
   background: none;
 }
 .message-content table {
-  display: block;
   max-width: 100%;
-  overflow-x: auto;
   border-collapse: collapse;
   font-size: var(--font-size-sm);
+}
+/* Only bare tables scroll themselves. A block-sized table would trap the
+   overflow inside the clipped child of the assistant's scroll region. */
+.message-content table:not(.table-copy-scroll > table) {
+  display: block;
+  overflow-x: auto;
 }
 .message-content th,
 .message-content td {

@@ -592,8 +592,8 @@ html.mark-external-links
   position: relative;
   margin: var(--spacing-sm) 0;
 }
-/* A table streams bare and is wrapped in .table-copy-shell by the final render.
-   Give it the shell's margin meanwhile, so completion doesn't shift the answer. */
+/* Keep the same spacing before the final render adds the copy control. */
+.message-text .table-copy-scroll:not(.table-copy-shell > *),
 .message-text table:not(.table-copy-scroll > table) {
   margin-block: var(--spacing-sm);
 }
