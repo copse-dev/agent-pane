@@ -1882,8 +1882,8 @@
       "bytes": 316735
     },
     "copse-machine-limits.png": {
-      "sha256": "9e41afb81557a5760ac5ef8d742e7b80b22d806715802931a1ed86d03f84100c",
-      "bytes": 144188
+      "sha256": "ed32e63db03fc90a8dbbd533588e486a50e4f28ed4ae80709fd2c1e50d67d20d",
+      "bytes": 144275
     },
     "create-pr-completed.png": {
       "sha256": "9d35849d227fd9e7aecfc51a075041b6eaf399f33937059a3babd49e64bbef94",
@@ -2868,6 +2868,14 @@
     "mcp-native-simulator-creation-error.png": {
       "sha256": "aa559bc2c922ed700636e09a5bef31d94ff7270b12735c97da94a19775004aa9",
       "bytes": 341602
+    },
+    "mcp-navigation-original-project.png": {
+      "sha256": "de32279be4f26ae7d55d1911686867b44abeae8f9571393d17ff7da23c3e4021",
+      "bytes": 312642
+    },
+    "mcp-navigation-selected-project.png": {
+      "sha256": "ed3820659b58c4029de1c045717916198a74a9a1e8f0c0adc5c7130186bdf35f",
+      "bytes": 301395
     },
     "mcp-settings-connected.png": {
       "sha256": "03e4d0e306ff490f400e45aef88b72fc391b5f4145d42a004e125664456edfb3",
