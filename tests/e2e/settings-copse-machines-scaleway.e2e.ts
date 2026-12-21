@@ -103,6 +103,38 @@ describe('Copse machines on Scaleway in Settings', function () {
     await expect(form.$('.copse-scaleway-zone')).toHaveValue('fr-par-2')
     assert.equal(await form.$('.copse-scaleway-secret').getAttribute('placeholder'), 'Secret key')
 
+    // Exercise the form at the normal settings width and in a narrow column.
+    for (const width of ['', '320px']) {
+      const layout = await browser.execute((size) => {
+        const panel = document.querySelector<HTMLElement>('.copse-scaleway')
+        const save = panel?.querySelector('.copse-scaleway-save')
+        if (!panel || !save) throw new Error('Scaleway form missing')
+        panel.style.inlineSize = size
+        try {
+          const boxes = [...panel.querySelectorAll('.copse-scaleway-fields > *')].map((field) =>
+            field.getBoundingClientRect(),
+          )
+          boxes.push(save.getBoundingClientRect())
+          return {
+            overflow: panel.scrollWidth - panel.clientWidth,
+            gaps: boxes.slice(1).map((box, i) => {
+              const previous = boxes[i]
+              if (!previous) throw new Error('Missing previous control')
+              return Math.max(box.left - previous.right, box.top - previous.bottom)
+            }),
+          }
+        } finally {
+          panel.style.removeProperty('inline-size')
+        }
+      }, width)
+      assert.equal(layout.gaps.length, 4)
+      assert.ok(
+        layout.gaps.every((gap) => gap >= 8),
+        `Scaleway gaps: ${layout.gaps.join(', ')}`,
+      )
+      assert.ok(layout.overflow <= 1)
+    }
+
     await section.scrollIntoView({ block: 'start' })
     // The row's times move with the clock; pin them so the capture is stable.
     const restoreUp = await pinTextForCapture(
