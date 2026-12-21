@@ -3958,6 +3958,7 @@ export function discardPristineProjectThread(
       'draftPrompt',
       'prRefs',
       'links',
+      'lastSettledAt',
     ])
     if (
       !Object.keys(candidate).every((key) => plainFields.has(key)) ||
@@ -3966,6 +3967,12 @@ export function discardPristineProjectThread(
       candidate['status'] !== 'idle' ||
       typeof candidate['createdAt'] !== 'number' ||
       typeof candidate['updatedAt'] !== 'number' ||
+      // The first metadata-only save may backfill this field from the blank's
+      // own creation/update clock. A distinct settlement is not that sentinel.
+      (candidate['lastSettledAt'] !== undefined &&
+        (candidate['lastSettledAt'] !== candidate['updatedAt'] ||
+          candidate['updatedAt'] - candidate['createdAt'] < 0 ||
+          candidate['updatedAt'] - candidate['createdAt'] > 1)) ||
       (candidate['draftPrompt'] !== undefined && candidate['draftPrompt'] !== '') ||
       (candidate['model'] !== undefined && typeof candidate['model'] !== 'string') ||
       (candidate['prRefs'] !== undefined && !isDeepStrictEqual(candidate['prRefs'], [])) ||

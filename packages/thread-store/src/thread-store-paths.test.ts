@@ -38,6 +38,7 @@ import {
   readHookRun,
   readThreadDirectory,
   saveProjectThread,
+  updateMeta,
 } from './thread-store.ts'
 
 const sha256 = (s: string): string => createHash('sha256').update(s, 'utf8').digest('hex')
@@ -216,7 +217,9 @@ describe('thread-store paths', () => {
     // The visible sidebar may scan a new row before the user closes it. Its
     // derived empty PR cache is not evidence that the conversation was used.
     await backfillThreadPrRefs('proj', ['blank'], () => {})
+    await updateMeta('proj', 'blank', { draftPrompt: '' })
     assert.deepEqual((await getProjectThread('proj', 'blank'))?.prRefs, [])
+    assert.equal((await getProjectThread('proj', 'blank'))?.lastSettledAt, empty.createdAt)
     assert.equal(await discardPristineProjectThread('proj', 'blank', () => false), false)
     assert.ok(await getProjectThread('proj', 'blank'))
     assert.equal(await discardPristineProjectThread('proj', 'blank', () => true), true)
@@ -234,6 +237,7 @@ describe('thread-store paths', () => {
       { title: 'Renamed' },
       { status: 'running' as const },
       { lastPromptAt: 1 },
+      { lastSettledAt: 3, updatedAt: 3 },
       { gitBranch: 'test-branch' },
       {
         messages: [
