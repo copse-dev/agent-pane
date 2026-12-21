@@ -51,15 +51,26 @@ overrides:
   body-parser@2: 2.4.0
   node-forge: 1.4.2
   cross-spawn@7: 7.1.2
-  # GHSA-rwwr-mcmf-whxp: plist <5.0.1. electron-builder (app-builder-lib),
-  # @electron/osx-sign and @electron/universal still request plist 3.1.0 to
-  # read and write Info.plist and entitlements while packaging for macOS. plist
-  # 5 is ESM-only; those CommonJS callers load it through Node 24's
-  # require(esm) and use only its named parse and build exports. build output
-  # is unchanged; parse returns <data> as a Uint8Array instead of a Buffer, and
-  # none of those callers reads <data> values. Remove when they request
-  # plist >=5.0.1 themselves.
+  # GHSA-rwwr-mcmf-whxp (plist <5.0.1) concerns plist's binary parser, which
+  # 3.1.0 does not have; the audit flags 3.1.0 by version range alone.
+  # electron-builder (app-builder-lib), @electron/osx-sign and
+  # @electron/universal still request plist 3 to read and write Info.plist,
+  # entitlements and provisioning profiles while packaging for macOS. Pin
+  # 5.2.2 rather than ignore the advisory. plist 5 is ESM-only; those CommonJS
+  # callers load it through Node 24's require(esm) and call only parse and
+  # build. Copse's plists round-trip unchanged, but 5.x is stricter: parse
+  # throws on a byte-order mark, text before the XML declaration or mismatched
+  # tags and returns <data> as a Uint8Array, and build drops null values.
+  # Remove when those packages request plist >=5.0.1.
   plist@<5.0.1: 5.2.2
+  # GHSA-wp8c-jm64-5g84 (parse5 >=7.0.0 <8.1.1). cheerio 1.2.0, the latest,
+  # used by webdriverio's getHTML, still requires parse5 7 with its 7.x tree
+  # adapter and parser stream; @types/jsdom requests parse5 8.0.1 for types.
+  # Move them all to the patched 8.1.1 line. The 8.0.0 adapter keeps
+  # cheerio's domhandler 5. Remove when cheerio requests parse5 >=8.1.1.
+  parse5@<8.1.1: 8.1.1
+  parse5-htmlparser2-tree-adapter@7: 8.0.0
+  parse5-parser-stream@7: 8.1.1
 
 # Dependabot's `cooldown.default-days: 7` (.github/dependabot.yml) runs pnpm
 # with --config.minimumReleaseAge=10080, which makes pnpm refuse to resolve
@@ -93,6 +104,9 @@ minimumReleaseAgeExclude:
   - node-forge
   - cross-spawn
   - plist
+  - parse5
+  - parse5-htmlparser2-tree-adapter
+  - parse5-parser-stream
 
 # adm-zip 0.6.1 fixes the declared-size allocation advisory and includes the
 # destination-symlink protections previously carried as a local patch. The
