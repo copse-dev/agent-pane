@@ -100,7 +100,7 @@ describe('make run recovery', () => {
     writeFileSync(join(app, 'node'), "#!/bin/sh\n echo '99.0.0'\n", { mode: 0o755 })
     // nvm may select a version by replacing its PATH entry in place.
     writeFileSync(join(nvm, 'nvm.sh'), 'nvm() { export NVM_BIN="$SELECTED_NODE_BIN"; }\n')
-    const check = (preservePath: string) =>
+    const check = (preservePath: string): SpawnSyncReturns<string> =>
       spawnSync('make', ['check-node'], {
         cwd: root,
         encoding: 'utf8',
