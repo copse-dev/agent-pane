@@ -103,14 +103,33 @@ describe('Copse machines on Scaleway in Settings', function () {
     await expect(form.$('.copse-scaleway-zone')).toHaveValue('fr-par-2')
     assert.equal(await form.$('.copse-scaleway-secret').getAttribute('placeholder'), 'Secret key')
 
+    // Leave room for either Start button but not both on the same line.
+    const wrapped = await browser.execute(() => {
+      const local = document.querySelector('.copse-machine-start')
+      const cloud = document.querySelector('.copse-machine-start-scaleway')
+      const actions = local?.parentElement
+      if (!local || !cloud || !actions) throw new Error('Machine actions missing')
+      actions.style.inlineSize = '220px'
+      try {
+        return {
+          gap: cloud.getBoundingClientRect().top - local.getBoundingClientRect().bottom,
+          overflow: actions.scrollWidth - actions.clientWidth,
+        }
+      } finally {
+        actions.style.removeProperty('inline-size')
+      }
+    })
+    assert.ok(wrapped.gap >= 8, 'Start buttons must wrap with space between them')
+    assert.ok(wrapped.overflow <= 1)
+
     // Exercise the form at the normal settings width and in a narrow column.
-    for (const width of ['', '320px']) {
-      const layout = await browser.execute((size) => {
-        const panel = document.querySelector<HTMLElement>('.copse-scaleway')
-        const save = panel?.querySelector('.copse-scaleway-save')
-        if (!panel || !save) throw new Error('Scaleway form missing')
-        panel.style.inlineSize = size
-        try {
+    try {
+      for (const width of ['', '320px']) {
+        const layout = await browser.execute((size) => {
+          const panel = document.querySelector<HTMLElement>('.copse-scaleway')
+          const save = panel?.querySelector('.copse-scaleway-save')
+          if (!panel || !save) throw new Error('Scaleway form missing')
+          panel.style.inlineSize = size
           const boxes = [...panel.querySelectorAll('.copse-scaleway-fields > *')].map((field) =>
             field.getBoundingClientRect(),
           )
@@ -123,16 +142,19 @@ describe('Copse machines on Scaleway in Settings', function () {
               return Math.max(box.left - previous.right, box.top - previous.bottom)
             }),
           }
-        } finally {
-          panel.style.removeProperty('inline-size')
-        }
-      }, width)
-      assert.equal(layout.gaps.length, 4)
-      assert.ok(
-        layout.gaps.every((gap) => gap >= 8),
-        `Scaleway gaps: ${layout.gaps.join(', ')}`,
-      )
-      assert.ok(layout.overflow <= 1)
+        }, width)
+        assert.equal(layout.gaps.length, 4)
+        assert.ok(
+          layout.gaps.every((gap) => gap >= 8),
+          `Scaleway gaps: ${layout.gaps.join(', ')}`,
+        )
+        assert.ok(layout.overflow <= 1)
+      }
+      await saveElementScreenshot('.copse-scaleway', 'settings-copse-machines-scaleway-narrow.png')
+    } finally {
+      await browser.execute(() => {
+        document.querySelector<HTMLElement>('.copse-scaleway')?.style.removeProperty('inline-size')
+      })
     }
 
     await section.scrollIntoView({ block: 'start' })
