@@ -340,6 +340,7 @@
       "settings:get-key-encrypted",
       "settings:get-snapshot",
       "settings:import-env-keys",
+      "settings:persistent-clock",
       "settings:refresh-hugging-face-models",
       "settings:revoke-sandbox-read-folder",
       "settings:save-extra-provider",
