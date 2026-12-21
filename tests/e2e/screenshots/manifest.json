@@ -1882,8 +1882,8 @@
       "bytes": 316735
     },
     "copse-machine-limits.png": {
-      "sha256": "9e41afb81557a5760ac5ef8d742e7b80b22d806715802931a1ed86d03f84100c",
-      "bytes": 144188
+      "sha256": "b2a267a79f0dab225329811b167a701498a8e0e2c701329f2a6b70e1add62d26",
+      "bytes": 146408
     },
     "create-pr-completed.png": {
       "sha256": "9d35849d227fd9e7aecfc51a075041b6eaf399f33937059a3babd49e64bbef94",
@@ -2626,16 +2626,16 @@
       "bytes": 239103
     },
     "landing-cupcake-browser.png": {
-      "sha256": "8b56ab821386f8506aab1998b1755ea80b01b78a5fd46f56a87e0dd3a282ef3b",
-      "bytes": 696892
+      "sha256": "3890a1f71e9539780a4ff266e0c997860bfe9ebe2311f5f195fd634b73233f04",
+      "bytes": 696329
     },
     "landing-cupcake-changes.png": {
-      "sha256": "adc690fd67f3ba14e93425a9a1dc16c1b181d3a2000cc261cbc59987eea78a0a",
-      "bytes": 249671
+      "sha256": "0ee9d0fde38dd9f73f6a9de574020f60f155e7628395fba8ba316d0f24859b4b",
+      "bytes": 248689
     },
     "landing-cupcake-writing.png": {
-      "sha256": "e4a833735c8cec506af12e289ee9a9fb427a820b7d9e233aab33a371e175070b",
-      "bytes": 141854
+      "sha256": "6294e0d9b6abd84514ece5e3d9a23c3a018545bfb63027da1949880bb7c72773",
+      "bytes": 141561
     },
     "light-contrast-changes-badge-dark.png": {
       "sha256": "91b4e168b3bd052636c2b3fd8da91ae9b6d0acafdc989729f070146977e9135b",
@@ -2730,8 +2730,8 @@
       "bytes": 162283
     },
     "markdown-ordered-list-after.png": {
-      "sha256": "cc8a1ed262e9bd7bbf5104eadf2b0cc3c20be4eba3003344cdc36155dd39c182",
-      "bytes": 389559
+      "sha256": "c78e76c99b3b9d0d4bd24195e93994e2aa212306172793d303a74950448188df",
+      "bytes": 388540
     },
     "markdown-ordered-list-before.png": {
       "sha256": "6bf740eef94ea25342c6eef8d01ac92beba0a6b11813094107f0b0a753728315",
@@ -2754,8 +2754,8 @@
       "bytes": 302424
     },
     "markdown-sprint-retro-nbsp.png": {
-      "sha256": "cbd504af4a066b924b1df685e41b75b6cdaf0eb221d0de8fee38252380d7c134",
-      "bytes": 378549
+      "sha256": "ade62fa9649c421401e93f76101eec089d91f5864b5d2b98e9beb8040b2112f4",
+      "bytes": 376846
     },
     "markdown-streaming-blockquote-pending.png": {
       "sha256": "08ba4dd833f98fb115b3b5df730ab1b833d8306608ad16108cc8c4c67318fcdb",
@@ -2766,16 +2766,20 @@
       "bytes": 285681
     },
     "markdown-streaming-list-continuation.png": {
-      "sha256": "3c30b7fdceb996f270a3abab6ec481fe7bf069df7c24fc57199628ebe644ee17",
-      "bytes": 291866
+      "sha256": "41b06023885a27d2d1344c986ac943f51c33e1cf2f8caca153d8c0c3a8e658cf",
+      "bytes": 291672
     },
     "markdown-streaming-list-pending-bullet.png": {
-      "sha256": "ccf7504bf313f46c9fae70f3ddd86361d1bc8f02cd6302dd4941ba8bd112b5b6",
-      "bytes": 276694
+      "sha256": "d05b116310793c32061db083bd44426573152e82604d884c3395ac465a84eed9",
+      "bytes": 277277
     },
     "markdown-streaming-table-pending-row.png": {
       "sha256": "00f78b614c656fbd3f673b0835542398c2b7f565b40299d98d22132d88a4df9e",
       "bytes": 264983
+    },
+    "markdown-streaming-wrapped-list.png": {
+      "sha256": "72ba3419077ff375d33c73f4386edfaae6739ace502c4da3cb09c10a53e19655",
+      "bytes": 21133
     },
     "markdown-table-wrap-message.png": {
       "sha256": "9b1d7e9e46d36ad074deb1c242a4c782d467c94ec8d3b5273e57fd878f467b21",
@@ -2786,8 +2790,8 @@
       "bytes": 353587
     },
     "markdown-text-wrap-pretty.png": {
-      "sha256": "72d51377fd5fad429ae59c3c8590ca048456167f3a673256ad43b8081af7ba77",
-      "bytes": 560909
+      "sha256": "767cc285b06db850859cfc1d0e755a9d2b831c2cb816a5c93d79b268ee3450e7",
+      "bytes": 523862
     },
     "markdown-tool-interruption-completed-emphasis.png": {
       "sha256": "a0df172531cf7d0b1b071cde1c23d4335e42b16cb563adde8febc8f661b6a904",
@@ -4934,8 +4938,8 @@
       "bytes": 38521
     },
     "settings-copse-machine-egress.png": {
-      "sha256": "d8a3157a93b469d12ee53393ef4b78a6048f952398017f76e7945a53025c9bce",
-      "bytes": 62640
+      "sha256": "d2da7764166350c7bc3c08a5f2733cd70bd75acf4a912368993b530bcc639ed3",
+      "bytes": 63203
     },
     "settings-copse-machines-docker-up.png": {
       "sha256": "febd4c25f860e11f62f12733f88f55bf4e997fae3179237443299e011e348154",
@@ -4945,9 +4949,13 @@
       "sha256": "cd951720954bbacbd00e9a9e2ee8a5f857f32d20fffb032b24d4410328cf4056",
       "bytes": 57666
     },
+    "settings-copse-machines-scaleway-narrow.png": {
+      "sha256": "411557f5380d88eb837c3aee183b650e536b28578e92775279f29718361b8398",
+      "bytes": 48772
+    },
     "settings-copse-machines-scaleway.png": {
-      "sha256": "cd544d64e659d8b1bbfc7812e2c277e0070555763c55498056c5a1df624c9e4d",
-      "bytes": 172387
+      "sha256": "5865da358f5a88ffadc92a9641e41c3c901073ebdb86f47e5a472e9fbca9afb3",
+      "bytes": 179728
     },
     "settings-copse-machines-ssh-hosts.png": {
       "sha256": "2f76f2fc9b23e5f8dc0c5c79f649635eec0e19e6fb4c858e69a3466e90a3eee0",
@@ -6098,8 +6106,8 @@
       "bytes": 36286
     },
     "ssh-prompt-secret.png": {
-      "sha256": "09ee4b1fa9e7b70d23f852923123b8317ecf81725d7807ec5a0061f5f538a645",
-      "bytes": 38003
+      "sha256": "b618257e7954000cda9f6a4ce2f28638f656eaf42b21d3e59f8ef4862502347a",
+      "bytes": 36970
     },
     "ssh-status-banner-connection-lost.png": {
       "sha256": "8231a75610f71f0a0c2a31a1780111382603a9e71db12ce04ff94b8656ee7623",
@@ -6114,20 +6122,20 @@
       "bytes": 75268
     },
     "staged-diff-css-accept-no-error.png": {
-      "sha256": "a97c9eac6f03a57172fec194f0e27f645447533d3da651f5511f2111a9d7286c",
-      "bytes": 408741
+      "sha256": "adbbdb27a3ebe3e15a225bd9ccae5304bcb966197166c24a7e1fb513f47af882",
+      "bytes": 407869
     },
     "staged-diff-multi.png": {
-      "sha256": "92795134ea84e326108e6541fd3ae9b86c51d7abca7408578398ee942a675f7f",
-      "bytes": 380101
+      "sha256": "65187f7fea1130985cc3d89529c438099a7ca4e4aa559572849f2fd0099a97fc",
+      "bytes": 378687
     },
     "staged-diff-popout-proposed.png": {
       "sha256": "c8afb84e72a0960f72b2125eaca5c4302034b820a8fb6b5338ca1dbf70e188e8",
       "bytes": 84034
     },
     "staged-diff-rapid-selection.png": {
-      "sha256": "92795134ea84e326108e6541fd3ae9b86c51d7abca7408578398ee942a675f7f",
-      "bytes": 380101
+      "sha256": "65187f7fea1130985cc3d89529c438099a7ca4e4aa559572849f2fd0099a97fc",
+      "bytes": 378687
     },
     "staged-diff-single.png": {
       "sha256": "fe9a0df9c896ca742e2acbd6ee1ba919032855e86e144b8aed61faa4a928c57c",

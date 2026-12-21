@@ -49,14 +49,13 @@ describe('SSH prompt dialog', () => {
       'password',
     )
     const secretInput = await dialog.$('.ssh-prompt-input').getElement()
-    await secretInput.setValue('hunter2')
     const mask = await secretInput.getCSSProperty('-webkit-text-security')
     expect(mask.value).toBe('disc')
     const fontSize = Number.parseFloat((await secretInput.getCSSProperty('font-size')).value ?? '')
     expect(fontSize).toBeGreaterThanOrEqual(16)
-    // Session caching is opt-out, so the box is offered and pre-selected.
+    // An ordinary submission must not request retention.
     await expect(await dialog.$('.ssh-prompt-remember').getElement()).toBeDisplayed()
-    await expect(await dialog.$('.ssh-prompt-remember-input').getElement()).toBeSelected()
+    await expect(await dialog.$('.ssh-prompt-remember-input').getElement()).not.toBeSelected()
     await expect(await dialog.$('.ssh-prompt-remember-label').getElement()).toHaveText(
       'Remember for this session',
     )
