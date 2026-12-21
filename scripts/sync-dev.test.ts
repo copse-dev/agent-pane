@@ -90,6 +90,36 @@ if (args === 'install --frozen-lockfile') {
 }
 
 describe('make run recovery', () => {
+  it('puts a successfully selected nvm Node ahead of app-bundled Node', () => {
+    const { root } = fixture()
+    const app = join(root, 'app')
+    const nvm = join(root, 'nvm')
+    const bin = join(root, 'bin')
+    mkdirSync(app)
+    mkdirSync(nvm)
+    writeFileSync(join(app, 'node'), "#!/bin/sh\n echo '99.0.0'\n", { mode: 0o755 })
+    // nvm may select a version by replacing its PATH entry in place.
+    writeFileSync(join(nvm, 'nvm.sh'), 'nvm() { export NVM_BIN="$SELECTED_NODE_BIN"; }\n')
+    const check = (preservePath: string): SpawnSyncReturns<string> =>
+      spawnSync('make', ['check-node'], {
+        cwd: root,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: [app, bin, process.env['PATH'] ?? ''].join(delimiter),
+          NVM_DIR: nvm,
+          SELECTED_NODE_BIN: bin,
+          COPSE_PRESERVE_PATH: preservePath,
+        },
+      })
+    const selected = check('0')
+    assert.equal(selected.status, 0, selected.stderr)
+    assert.ok(selected.stdout.includes(`Node ${process.versions.node} OK.`), selected.stdout)
+    const preserved = check('1')
+    assert.equal(preserved.status, 0, preserved.stderr)
+    assert.match(preserved.stdout, /Node 99\.0\.0 OK\./)
+  })
+
   it('installs and builds once, then reuses successful state', () => {
     const prepared = fixture()
     const first = prepared.run()
