@@ -1675,6 +1675,47 @@ describe('input bar prompt git-state capture', () => {
 })
 
 describe('draft prompt preservation', () => {
+  it('switches away from and restores an unsent attachment on an otherwise blank thread', async () => {
+    const blank: Thread = {
+      id: 'attachment-draft',
+      title: 'New Thread',
+      status: 'idle',
+      messages: [],
+      usage: { inputTokens: 0, outputTokens: 0 },
+      createdAt: 2,
+      updatedAt: 2,
+    }
+    const other: Thread = {
+      ...blank,
+      id: 'other',
+      title: 'Another thread',
+      messages: [{ id: 'u', role: 'user', content: 'another thread', toolCalls: [], createdAt: 1 }],
+    }
+    const store = createStore({
+      workspaceRoot: '/repo',
+      projects: [{ id: 'project-1', name: 'Project', path: '/repo' }],
+      activeProjectId: 'project-1',
+      activeThreadId: blank.id,
+      threads: [blank, other],
+    })
+    const host = document.createElement('div')
+    document.body.append(host)
+    const input = mountInputBar(host, store, createApi({ currentBranch: 'main' }))
+    try {
+      const handlers = getPromptAttachmentHandlers()
+      assert.ok(handlers)
+      handlers.attachImage('data:image/png;base64,abc', 'image/png')
+      assert.equal(host.querySelectorAll('.attachment-chips .image-chip').length, 1)
+      switchThread(store, other.id)
+      assert.ok(store.getState().threads.some((thread) => thread.id === blank.id))
+      assert.equal(host.querySelectorAll('.attachment-chips .image-chip').length, 0)
+      switchThread(store, blank.id)
+      assert.equal(host.querySelectorAll('.attachment-chips .image-chip').length, 1)
+    } finally {
+      input.unmount()
+    }
+  })
+
   it('keeps a drafted blank thread, restores its composer, and opens a fresh blank', async () => {
     const draftText = 'still typing a draft prompt…'
     const blankThread: Thread = {

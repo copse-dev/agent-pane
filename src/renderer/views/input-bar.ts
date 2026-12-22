@@ -1,3 +1,4 @@
+import { watchSessionThreadDrafts } from '@shared/store/thread-helpers.ts'
 import {
   onThreadPlacementsChange,
   placementLabels,
@@ -1390,6 +1391,31 @@ export function mountInputBar(
   }
 
   const draftAttachmentsByThread = new Map<string, DraftAttachments>()
+  // Even before a chip exists, a file picker, drop or clipboard read can be
+  // attaching to this composer. Conservatively retain blanks during intake.
+  let pendingAttachmentIntake = 0
+  async function whileAttaching<T>(work: () => Promise<T>): Promise<T> {
+    pendingAttachmentIntake += 1
+    try {
+      return await work()
+    } finally {
+      pendingAttachmentIntake -= 1
+    }
+  }
+
+  const stopWatchingSessionDrafts = watchSessionThreadDrafts(store, (threadId) => {
+    const active = threadId === activeComposerThreadId
+    if (active && composer.expandedValue() !== '') return true
+    const draft = active ? snapshotDraftAttachments() : draftAttachmentsByThread.get(threadId)
+    return (
+      pendingAttachmentIntake > 0 ||
+      recordingChips.childElementCount > 0 ||
+      (draft !== undefined &&
+        [draft.files, draft.images, draft.videos, draft.archives, draft.threads, draft.shells].some(
+          (items) => items.length > 0,
+        ))
+    )
+  })
 
   function emptyDraftAttachments(): DraftAttachments {
     return {
@@ -3036,12 +3062,14 @@ export function mountInputBar(
   const onFileInputChange = (): void => {
     const files = Array.from(fileInput.files ?? [])
     if (files.length === 0) return
-    void attachFiles(
-      files,
-      attachmentHandlers,
-      api,
-      store.getState().workspaceRoot,
-      getActiveThreadOwner(store),
+    void whileAttaching(() =>
+      attachFiles(
+        files,
+        attachmentHandlers,
+        api,
+        store.getState().workspaceRoot,
+        getActiveThreadOwner(store),
+      ),
     )
     // Reset so re-selecting the same file fires `change` again.
     fileInput.value = ''
@@ -3062,7 +3090,8 @@ export function mountInputBar(
       }
       const blob = img.getAsFile()
       if (!blob) return
-      void readAsDataUrl(blob).then((dataUrl) => {
+      void whileAttaching(async () => {
+        const dataUrl = await readAsDataUrl(blob)
         addImageChip(dataUrl, blob.type)
       })
       return
@@ -3084,6 +3113,7 @@ export function mountInputBar(
       workspaceRoot: store.getState().workspaceRoot,
       owner: getActiveThreadOwner(store),
     }),
+    whileAttaching,
   )
 
   initMentionPicker({
@@ -3353,6 +3383,7 @@ export function mountInputBar(
       window.removeEventListener('beforeunload', stopContextEstimates)
       stopContextEstimates()
       draftAutosave.cancel()
+      stopWatchingSessionDrafts()
       if (activeComposerThreadId) {
         setThreadDraftPrompt(store, activeComposerThreadId, composer.expandedValue())
       }

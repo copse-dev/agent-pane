@@ -17,6 +17,8 @@ import {
 } from './worktree-manager.ts'
 
 export interface ThreadDeletionRuntime {
+  /** Work in the turn host or a retained dispatch record may not own a local process. */
+  hasExternalWork?(projectId: string, threadId: string): boolean
   /** Abort a live turn and resolve only after its final persistence has settled. */
   stopAndWaitForAgent(projectId: string, threadId: string): Promise<void>
   /** Lift the dispatch fence if cleanup fails before durable deletion. */
