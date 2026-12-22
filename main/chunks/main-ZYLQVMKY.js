@@ -506,7 +506,7 @@ import {
   upsertAgent,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-5WUISSY5.js";
+} from "./chunk-YGZVPZUR.js";
 import "./chunk-LAV3OMVH.js";
 import {
   init_actions,
@@ -76446,7 +76446,7 @@ function mountGitChangesPane(listRoot, viewerRoot, store2, api2, monaco) {
   const restoreBtn = el(
     "button",
     { type: "button", class: "git-changes-restore-btn" },
-    "Restore pre-session changes"
+    "Restore saved changes"
   );
   restoreBanner.append(restoreLabel, restoreBtn);
   restoreBanner.hidden = true;
@@ -76959,32 +76959,31 @@ function mountGitChangesPane(listRoot, viewerRoot, store2, api2, monaco) {
       return;
     }
     restoreBanner.hidden = false;
-    restoreLabel.textContent = paths.length === 1 ? "1 file was changed over your uncommitted work this session." : `${String(paths.length)} files were changed over your uncommitted work this session.`;
+    restoreLabel.textContent = `Restore point for ${String(paths.length)} ${paths.length === 1 ? "file" : "files"}`;
     restoreBtn.disabled = restoreInFlight;
   }
-  async function restorePreSessionChanges() {
+  async function restoreSavedChanges() {
     const backup = sessionBackup;
-    if (!backup || restoreInFlight) return;
+    const owner = activeOwner();
+    const ownerKey = activeOwnerKey();
+    if (!owner || ownerKey !== displayedOwnerKey || !backup || restoreInFlight) return;
     const count = backup.paths.length;
+    const files = count === 1 ? "1 file" : `${String(count)} files`;
     const confirmed = await showConfirmDialog({
-      message: `Restore ${count === 1 ? "this file" : `these ${String(count)} files`} to their state before this session?`,
-      detail: `Any edits Copse applied to ${count === 1 ? "it" : "them"} will be replaced with your pre-session version. A snapshot of the current state is kept so this can be undone via git.`,
+      message: `Restore ${files} from the saved snapshot?`,
+      detail: "This replaces all edits to those files since the snapshot. Copse backs up the current files in Git first. Staged changes stay intact.",
       confirmLabel: "Restore",
       danger: true
     });
-    if (!confirmed) return;
+    if (!confirmed || activeOwnerKey() !== ownerKey || sessionBackup?.ref !== backup.ref) return;
     restoreInFlight = true;
     renderRestoreBanner();
     try {
-      const owner = activeOwner();
-      if (!owner) return;
-      const ok = await api2.git.restoreBackup(owner.projectId, owner.threadId);
+      const ok = await api2.git.restoreBackup(owner.projectId, owner.threadId, backup.ref);
       if (ok) {
-        showToast(
-          count === 1 ? "Restored 1 pre-session file." : `Restored ${String(count)} pre-session files.`
-        );
+        showToast(`Restored ${files}.`);
       } else {
-        showToast("Could not restore pre-session changes.", { variant: "error" });
+        showToast("Could not restore saved changes.", { variant: "error" });
       }
     } catch (error) {
       showErrorToast("Restore failed", error);
@@ -76993,7 +76992,7 @@ function mountGitChangesPane(listRoot, viewerRoot, store2, api2, monaco) {
       await refresh();
     }
   }
-  restoreBtn.addEventListener("click", () => void restorePreSessionChanges());
+  restoreBtn.addEventListener("click", () => void restoreSavedChanges());
   function hideApprovalButtons() {
     approvalBar.hidden = true;
     acceptBtn.hidden = true;
