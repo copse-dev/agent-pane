@@ -203,14 +203,19 @@ describe('file search dialog (Cmd/Ctrl+P quick open)', () => {
     assert.ok(at(items, 0).classList.contains('selected'))
   })
 
-  it('queries the index as the user types (debounced)', async () => {
+  it('queries the index as the user types (debounced)', async (t) => {
     openFileSearchDialog()
     await tick(0)
     const input = qsRequired<HTMLInputElement>(dialog, '.file-search-input')
     result = ['src/renderer/views/file-tree.ts']
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     input.value = 'tree'
     input.dispatchEvent(new Event('input'))
-    await tick(150) // past the 100ms debounce
+    t.mock.timers.tick(99)
+    assert.deepEqual(calls.queries, [''])
+    t.mock.timers.tick(1)
+    t.mock.timers.reset()
+    await tick(0)
     assert.ok(calls.queries.includes('tree'))
     const items = dialog.querySelectorAll('.file-search-item')
     assert.equal(items.length, 1)
@@ -230,6 +235,42 @@ describe('file search dialog (Cmd/Ctrl+P quick open)', () => {
     assert.equal(input.value, '')
     assert.deepEqual(calls.queries, ['', ''])
     assert.equal(dialog.querySelectorAll('.file-search-item').length, 2)
+  })
+
+  it('immediate Enter opens only the new query, even if Enter repeats during the read', async () => {
+    openFileSearchDialog()
+    await tick(0)
+    const input = qsRequired<HTMLInputElement>(dialog, '.file-search-input')
+    result = ['package.json']
+    input.value = 'pack'
+    input.dispatchEvent(new Event('input'))
+    assert.equal(dialog.querySelectorAll('.file-search-item').length, 0)
+    for (let i = 0; i < 2; i++)
+      input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter' }))
+    await tick(0)
+    assert.deepEqual(calls.queries, ['', 'pack'])
+    assert.deepEqual(calls.reads, ['package.json'])
+  })
+
+  it('typing again, dismissal or reopening cancels an outstanding Enter', async () => {
+    for (const action of ['type', 'close', 'reopen']) {
+      openFileSearchDialog()
+      await tick(0)
+      const input = qsRequired<HTMLInputElement>(dialog, '.file-search-input')
+      input.value = 'main'
+      input.dispatchEvent(new Event('input'))
+      input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter' }))
+      if (action === 'type') {
+        input.value = 'mainz'
+        input.dispatchEvent(new Event('input'))
+      } else {
+        closeFileSearchDialog()
+        if (action === 'reopen') openFileSearchDialog()
+      }
+      await tick(0)
+      assert.deepEqual(calls.reads, [])
+      closeFileSearchDialog()
+    }
   })
 
   it('shows an empty state when nothing matches', async () => {
@@ -356,6 +397,25 @@ describe('file search dialog (Cmd/Ctrl+P quick open)', () => {
       resolveList?.([]) // the fresh (empty) snapshot lands and re-runs the query
       await tick(0)
       assert.equal(dialog.querySelectorAll('.file-search-roadmap-item').length, 0)
+    })
+
+    it('keeps the selected file when a late roadmap appends its matches', async () => {
+      const pending = Promise.withResolvers<KnowledgeNote[]>()
+      mount({ roadmapEnabled: true, roadmap: () => pending.promise })
+      openFileSearchDialog()
+      await tick(0)
+      await typeQuery('onboarding')
+      const input = qsRequired<HTMLInputElement>(dialog, '.file-search-input')
+      input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown' }))
+      pending.resolve(roadmap)
+      await tick(0)
+      assert.equal(dialog.querySelectorAll('.file-search-roadmap-item').length, 2)
+      assert.equal(dialog.querySelector('[aria-selected=true]')?.getAttribute('title'), result[1])
+      assert.equal(
+        input.getAttribute('aria-activedescendant'),
+        dialog.querySelector('.selected')?.id,
+      )
+      assert.deepEqual(calls.queries, ['', 'onboarding'])
     })
 
     it('never lists roadmap items while the roadmap feature is disabled', async () => {

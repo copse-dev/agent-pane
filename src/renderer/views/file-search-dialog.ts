@@ -1,5 +1,6 @@
 import type { AppStore } from '@shared/store/store.ts'
 import type { ApiClient } from '../../preload/api.d.ts'
+import { showErrorToast } from './toast.ts'
 import { el, clear } from '../dom/helpers.ts'
 import { outlineIcon } from '../dom/outline-icon.ts'
 import { materialFileIconUrl, mountMaterialIcon } from '../icons/material-file-icons.ts'
@@ -74,12 +75,21 @@ export function mountFileSearchDialog(store: AppStore, api: ApiClient): void {
     class: 'file-search-input',
     placeholder: 'Search files by name…',
     'aria-label': 'Search files',
+    role: 'combobox',
+    'aria-expanded': 'true',
+    'aria-autocomplete': 'list',
+    'aria-controls': 'file-search-options',
     spellcheck: 'false',
     autocomplete: 'off',
   })
 
-  const list = el('div', { class: 'file-search-results', role: 'listbox' })
-  const empty = el('div', { class: 'file-search-empty' }, 'No matches')
+  const list = el('div', {
+    class: 'file-search-results',
+    id: 'file-search-options',
+    role: 'listbox',
+    'aria-label': 'Quick Open results',
+  })
+  const empty = el('div', { class: 'file-search-empty', role: 'status' })
   empty.hidden = true
 
   const shell = el('div', { class: 'file-search-shell' }, input, list, empty)
@@ -87,6 +97,10 @@ export function mountFileSearchDialog(store: AppStore, api: ApiClient): void {
   document.body.append(dialog)
   dialogEl = dialog
 
+  let files: string[] = []
+  let pending = false
+  let chooseOnReady = false
+  let indexFailed = false
   let results: SearchEntry[] = []
   let selectedIdx = 0
   // Roadmap items are fetched once per palette open (the backlog is small);
@@ -144,7 +158,21 @@ export function mountFileSearchDialog(store: AppStore, api: ApiClient): void {
 
   function renderResults(): void {
     clear(list)
-    empty.hidden = results.length > 0
+    input.removeAttribute('aria-activedescendant')
+    empty.hidden = results.length > 0 && !indexFailed
+    empty.textContent = pending
+      ? 'Searching…'
+      : indexFailed
+        ? 'Couldn’t search files. '
+        : 'No matches'
+    if (indexFailed) {
+      const retry = el('button', { type: 'button', class: 'ui-btn' }, 'Retry')
+      retry.addEventListener('click', () => {
+        input.focus()
+        startQuery(false)
+      })
+      empty.append(retry)
+    }
     let roadmapHeaderAdded = false
     results.forEach((entry, i) => {
       // File matches lead unlabelled (the palette's primary role); the roadmap
@@ -157,8 +185,12 @@ export function mountFileSearchDialog(store: AppStore, api: ApiClient): void {
         entry.kind === 'file'
           ? fileRow(entry.path, i === selectedIdx)
           : roadmapRow(entry.item, i === selectedIdx)
+      item.id = `file-search-option-${String(i)}`
+      item.setAttribute('aria-selected', String(i === selectedIdx))
+      if (i === selectedIdx) input.setAttribute('aria-activedescendant', item.id)
       // mousedown (not click) so we act before the dialog steals focus/closes.
       item.addEventListener('mousedown', (e) => {
+        if (e.button > 0) return
         e.preventDefault()
         void choose(i)
       })
@@ -168,29 +200,58 @@ export function mountFileSearchDialog(store: AppStore, api: ApiClient): void {
 
   function updateSelection(): void {
     const items = list.querySelectorAll('.file-search-item')
-    items.forEach((node, i) => node.classList.toggle('selected', i === selectedIdx))
+    items.forEach((node, i) => {
+      node.classList.toggle('selected', i === selectedIdx)
+      node.setAttribute('aria-selected', String(i === selectedIdx))
+      if (i === selectedIdx) input.setAttribute('aria-activedescendant', node.id)
+    })
     items[selectedIdx]?.scrollIntoView({ block: 'nearest' })
   }
 
-  async function runQuery(query: string): Promise<void> {
-    const token = ++queryToken
-    const trimmed = query.trim()
-    let files: string[]
-    try {
-      files = await api.index.query(trimmed)
-    } catch {
-      files = []
-    }
-    if (token !== queryToken) return // superseded by a newer query
+  function combineResults(): void {
     results = [
       ...files.map((path): SearchEntry => ({ kind: 'file', path })),
-      ...matchRoadmapItems(roadmapItems, trimmed).map((item): SearchEntry => ({
+      ...matchRoadmapItems(roadmapItems, input.value.trim()).map((item): SearchEntry => ({
         kind: 'roadmap',
         item,
       })),
     ]
-    selectedIdx = 0
     renderResults()
+  }
+
+  async function runQuery(token: number): Promise<void> {
+    debounce = null
+    const current = (): boolean => token === queryToken && dialog.open
+    if (!current()) return
+    let paths: string[] | null
+    try {
+      paths = await api.index.query(input.value.trim())
+    } catch {
+      paths = null
+    }
+    if (!current()) return
+    indexFailed = paths === null
+    files = paths ?? []
+    pending = false
+    combineResults()
+    // Never silently substitute a roadmap entry when the file lookup failed.
+    if (chooseOnReady && !indexFailed) void choose(selectedIdx)
+  }
+
+  function startQuery(delay: boolean): void {
+    // Invalidate immediately, including the debounce window. Enter can commit
+    // this query, but neither a mouse nor the keyboard can pick an old row.
+    const token = ++queryToken
+    if (debounce) clearTimeout(debounce)
+    files = []
+    results = []
+    selectedIdx = 0
+    pending = true
+    indexFailed = false
+    chooseOnReady = false
+    renderResults()
+    if (delay) debounce = setTimeout(() => void runQuery(token), 100)
+    else void runQuery(token)
   }
 
   async function loadRoadmapItems(): Promise<void> {
@@ -208,11 +269,14 @@ export function mountFileSearchDialog(store: AppStore, api: ApiClient): void {
     }
     if (token !== roadmapToken) return // superseded by a newer open's fetch
     roadmapItems = items
+    // A late roadmap can only append to the current file list. Do not reset
+    // keyboard selection or issue another file read.
+    if (dialog.open && !pending && input.value.trim() && items.length) combineResults()
   }
 
   async function choose(idx: number): Promise<void> {
     const entry = results[idx]
-    if (!entry) return
+    if (!entry || !dialog.open || pending) return
     closeFileSearchDialog()
     if (entry.kind === 'roadmap') {
       navigateToRoadmapItem(store, entry.item.id)
@@ -222,18 +286,27 @@ export function mountFileSearchDialog(store: AppStore, api: ApiClient): void {
       // Reveals the explorer pane and scrolls the tree to the file (see
       // openWorkspaceFile → store events the file-tree listens for).
       await openWorkspaceFile(store, api, entry.path)
-    } catch {
-      // ignore read errors (binary files, permissions, etc.)
+    } catch (error) {
+      showErrorToast(`Could not open ${entry.path}`, error)
     }
   }
 
   input.addEventListener('input', () => {
-    if (debounce) clearTimeout(debounce)
-    const value = input.value
-    debounce = setTimeout(() => void runQuery(value), 100)
+    startQuery(true)
   })
 
   input.addEventListener('keydown', (e) => {
+    if (e.isComposing) return
+    if (pending && e.key === 'Enter') {
+      e.preventDefault()
+      chooseOnReady = true
+      if (debounce) {
+        clearTimeout(debounce)
+        void runQuery(queryToken)
+      }
+      return
+    }
+    if (!results.length) return
     if (e.key === 'ArrowDown') {
       e.preventDefault()
       selectedIdx = Math.min(selectedIdx + 1, results.length - 1)
@@ -256,24 +329,11 @@ export function mountFileSearchDialog(store: AppStore, api: ApiClient): void {
 
   openImpl = (): void => {
     if (dialog.open) return
-    // A search scheduled before closing must not replace this open's seed results.
-    if (debounce) clearTimeout(debounce)
-    debounce = null
     input.value = ''
-    results = []
-    selectedIdx = 0
-    clear(list)
-    empty.hidden = true
+    roadmapItems = []
     dialog.showModal()
     input.focus()
-    // Refresh the roadmap snapshot for this open (dropping the previous
-    // open's, which may be another workspace's); if the user out-typed the
-    // fetch, re-run their query so roadmap matches appear once loaded.
-    roadmapItems = []
-    void loadRoadmapItems().then(() => {
-      if (dialog.open && input.value.trim()) void runQuery(input.value)
-    })
-    // Seed with the first slice of the index so the palette is useful on open.
-    void runQuery('')
+    void loadRoadmapItems()
+    startQuery(false)
   }
 }

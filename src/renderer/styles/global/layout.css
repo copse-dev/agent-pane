@@ -3040,6 +3040,10 @@ summary.pr-check-group-heading::-webkit-details-marker {
   background: var(--bg-hover);
   opacity: 1;
 }
+.tree-row:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .tree-row.selected {
   background: var(--bg-selected);
   color: var(--text-primary);

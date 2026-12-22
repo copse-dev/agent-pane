@@ -60,6 +60,10 @@
   height: 16px;
 }
 .file-search-name {
+  min-width: 0;
+  max-width: 75%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--text-primary);
   font-size: var(--font-size-sm);
 }
@@ -95,6 +99,7 @@
 }
 /* Roadmap rows: title fills the row, status badge hugs the right edge. */
 .file-search-roadmap-item .file-search-name {
+  max-width: none;
   flex: 1;
   min-width: 0;
   overflow: hidden;
