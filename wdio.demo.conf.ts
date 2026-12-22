@@ -15,11 +15,11 @@ import { loadRemoteAssets } from './src/main/services/mobile/remote-assets.ts'
 import { createRemoteChatFixture } from './tests/demo/helpers/remote-chat-fixture.ts'
 import { installPageViewport } from './tests/demo/helpers/page-viewport.ts'
 import { DEMO_CHROME_PIN } from './scripts/lib/demo-chrome.mts'
+import { demoServerOrigin, listenDemoServer } from './scripts/lib/demo-server.mts'
 
 /** Cap how long afterTest may talk to a possibly-dead Chrome session. */
 const AFTER_TEST_SESSION_BUDGET_MS = 5_000
 
-const DEMO_PORT = 4173
 const DEMO_ROOT = resolve('dist/demo')
 const PROTOTYPE_ROOT = resolve('prototypes')
 const PROTOTYPE_MOUNT = '/prototypes'
@@ -76,7 +76,7 @@ async function startDemoServer(): Promise<void> {
   const remoteAssets = await loadRemoteAssets(join(MOBILE_ROOT, 'remote'))
   const remoteFixture = createRemoteChatFixture()
   server = createServer((request, response) => {
-    const requestUrl = new URL(request.url ?? '/', `http://127.0.0.1:${String(DEMO_PORT)}`)
+    const requestUrl = new URL(request.url ?? '/', 'http://127.0.0.1')
     const pathname = decodeURIComponent(requestUrl.pathname)
     const remoteAsset = remoteAssets.get(pathname)
     if (remoteAsset) {
@@ -321,10 +321,7 @@ async function startDemoServer(): Promise<void> {
     })
     createReadStream(path).pipe(response)
   })
-  return new Promise((resolveStarted, reject) => {
-    server?.once('error', reject)
-    server?.listen(DEMO_PORT, '127.0.0.1', resolveStarted)
-  })
+  await listenDemoServer(server)
 }
 
 function normalizedPath(pathname: string): string {
@@ -371,7 +368,6 @@ export const config: WebdriverIO.Config = {
   waitforTimeout: 15_000,
   connectionRetryTimeout: 120_000,
   connectionRetryCount: 1,
-  baseUrl: `http://127.0.0.1:${String(DEMO_PORT)}`,
   capabilities: [
     {
       browserName: 'chrome',
@@ -408,6 +404,11 @@ export const config: WebdriverIO.Config = {
   // past 30s (develop tip 3f7a2961 / chat-layout-styling.demo.ts).
   mochaOpts: { ui: 'bdd', timeout: 90_000 },
   onPrepare: startDemoServer,
+  // Workers reload this file in separate processes. Forward the URL of this
+  // launcher's live server, never a fixed port that another build may own.
+  onWorkerStart(_cid, _caps, _specs, args) {
+    args.baseUrl = demoServerOrigin(server)
+  },
   onComplete: stopDemoServer,
   async before() {
     // Demo Chrome can wedge on session DELETE the same way Electron e2e does
