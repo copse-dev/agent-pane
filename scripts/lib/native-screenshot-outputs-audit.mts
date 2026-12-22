@@ -19,6 +19,10 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     sourceSha256: 'a40ad6a906edce36bdd95649d98c2725fe1008a6de8eedac1444eb47c0485fb3',
     filenames: ['browser-preview-network-policy.png', 'browser-user-new-tab.png'],
   },
+  'tests/e2e/browser-permissions.e2e.ts': {
+    sourceSha256: '6c3b8c2f9fa242a575d343713fe803751989b6c72fa9529037a840428be4d704',
+    filenames: ['browser-permissions-denied.png'],
+  },
   'tests/e2e/composer-surface.e2e.ts': {
     sourceSha256: '827420e25d14f6981810507442bf21dd993d2e9cb18574b0ff214f7852df5163',
     filenames: [
@@ -32,6 +36,10 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     sourceSha256: 'd9ec08a769f890ffd456391eef8d0d07120b9aa0c989063ab6ed07b8608b20c7',
     filenames: ['context-wheel-classifier-configured.png', 'context-wheel-classifier-none.png'],
   },
+  'tests/e2e/context-wheel.e2e.ts': {
+    sourceSha256: '41434ea106e6e93860bda0d149220d034dc809ab6c67b361d9a1918c85ef3139',
+    filenames: ['context-wheel-live-running.png', 'context-wheel-seeded-30pct.png'],
+  },
   'tests/e2e/file-viewer-changes.e2e.ts': {
     sourceSha256: '72bb1930430f0fc3cfcfc91334d2e5cfabdc815077ba0c2f7f7ec249c3e79d9c',
     filenames: ['file-viewer-copse-strong-dark.png', 'file-viewer-copse-strong-light.png'],
@@ -39,6 +47,16 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
   'tests/e2e/footer-branch-picker.e2e.ts': {
     sourceSha256: '09ba9923d244eeda7ba2f434c1bc6dd5ff53e7ff801d53ad10fb862daf011993',
     filenames: ['footer-branch-picker-compact-220.png', 'footer-branch-picker-compact-320.png'],
+  },
+  'tests/e2e/foreground-shell-yield.e2e.ts': {
+    sourceSha256: '42283108f52b0bb8cead41207b06630e20cbe16b8d333b2b718b5028a4951a8f',
+    filenames: [
+      'foreground-shell-yield-cancelled.png',
+      'foreground-shell-yield-completed.png',
+      'foreground-shell-yield-deadline.png',
+      'foreground-shell-yield-failed.png',
+      'foreground-shell-yield-running.png',
+    ],
   },
   'tests/e2e/git-changes-thread-retention.e2e.ts': {
     sourceSha256: '07a051b7cbe250d79e34650ac7d89306775918fc92d5820180ac2cb035c6f01c',
@@ -61,6 +79,14 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     sourceSha256: 'c4b1bef64a3ed494111ae6b06f0d61cff4f9bf7f8986eaaae0f655399eb9145f',
     filenames: ['markdown-ordered-list-after.png', 'markdown-ordered-list-before.png'],
   },
+  'tests/e2e/mcp-validate.e2e.ts': {
+    sourceSha256: 'f0deee78991b3bfed15ce01ccd634c75f4dbd1ac936fc97cd1d3883fa12feac0',
+    filenames: ['mcp-native-profile-error.png', 'mcp-native-simulator-creation-error.png'],
+  },
+  'tests/e2e/mermaid-diagram.e2e.ts': {
+    sourceSha256: '5680eab13095d8fe27ce8fecf04489c450de546419826a7e3e30b38a80beeeb3',
+    filenames: ['mermaid-preview-attacker-guest.png'],
+  },
   'tests/e2e/mermaid-parity.e2e.ts': {
     sourceSha256: '659277b0160d3cf4ec08df4c1c9c9a2eda41f44480456d0fb83d92b56401a81d',
     filenames: [
@@ -69,6 +95,16 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
       'mermaid-parity-math.png',
       'mermaid-parity-sequence.png',
       'mermaid-parity-wide.png',
+    ],
+  },
+  'tests/e2e/native-isolated-workers.e2e.ts': {
+    sourceSha256: '296ef92ed8e8e0daa7ea5cf2ce0204e17895ad464b5dcf9f688a30d31b9c9c3a',
+    filenames: [
+      'native-isolated-worker-preparation.png',
+      'native-isolated-workers-cancelled-clean.png',
+      'native-isolated-workers-cancelled-dirty.png',
+      'native-isolated-workers-running.png',
+      'native-isolated-workers.png',
     ],
   },
   'tests/e2e/new-thread-default-branch.e2e.ts': {
