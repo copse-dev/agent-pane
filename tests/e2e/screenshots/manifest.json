@@ -1221,6 +1221,18 @@
       "sha256": "cc01606bfc673b7ce8a923871b9fd0104c67e1a8ad30531d3b3abbdd3c4b9687",
       "bytes": 791418
     },
+    "browser-responsive-canvas.png": {
+      "sha256": "53c42b7b26cf2bb73fea4337fae14d52b794e6691c848fe16c1fca97ea440358",
+      "bytes": 30789
+    },
+    "browser-responsive-desktop.png": {
+      "sha256": "f014a1bb1b50c6ffd1fd2e70fe55a9d7cda3e6082f1b6016dc3ec0417b26be20",
+      "bytes": 952183
+    },
+    "browser-responsive-mobile.png": {
+      "sha256": "1aaffd8a2fdaa55b44605baf4b9346c4d898491ad7b9f36482a9eaf315d1aec0",
+      "bytes": 906279
+    },
     "browser-session-restore-after-relaunch.png": {
       "sha256": "d3589f84a4b68e2ac28e92f0bcb366540247192f9347433542a168fab1303e76",
       "bytes": 366785

@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { $, browser, expect } from '@wdio/globals'
+import { $, $$, browser, expect } from '@wdio/globals'
 import { decodeWithSchema, safeJsonParse } from '../../packages/std/src/safe-json.ts'
 import type { Thread } from '@shared/types'
 import {
@@ -536,14 +536,19 @@ describe('interactive client live approvals', function () {
     assert.ok(paired.token)
     const headers = { Authorization: `Bearer ${paired.token}`, 'Content-Type': 'application/json' }
     const scenario = await prepareMockTurn('Review the finished fix.', [
-      { text: 'The fix is ready for verification.' },
+      { waitFor: 'edit-ready', text: 'The fix is ready for verification.' },
     ])
     await submitComposer()
+    // The first follow-up offer immediately refreshes its mock +1/-1 from Git.
+    // Edit after first-send checkout but before that refresh can see a clean tree.
+    await scenario.waitForHold('edit-ready')
+    try {
+      writeFileSync(join(workspace, 'README.md'), 'After the fix.\n')
+    } finally {
+      await scenario.release('edit-ready')
+    }
     await waitForAgentIdle()
     await scenario.assertComplete()
-    // Keep real Git and the mock +1/-1 summary consistent after first-send
-    // checkout: a native refresh must not remove the chip during capture.
-    writeFileSync(join(workspace, 'README.md'), 'After the fix.\n')
     await browser.waitUntil(
       async () => {
         const state = await json(
@@ -561,12 +566,17 @@ describe('interactive client live approvals', function () {
     assert.ok(state.offer)
     assert.equal(state.offer.actions[0]?.label, 'Run the test suite to verify the fix')
     assert.ok(state.offer.actions.some((action) => action.kind === 'follow-up'))
-    // The action offer and Git summary arrive independently. The mock summary
-    // is part of the settled composer and must be present in this capture.
-    await expect($('.follow-up-bubble-changes')).toBeDisplayed({ wait: 15_000 })
-    await expect($('.follow-up-bubble-changes .follow-up-stat-add')).toHaveText('+1')
-    await expect($('.follow-up-bubble-changes .follow-up-stat-del')).toHaveText('-1')
-    await saveElementScreenshot('#input-bar', 'plugin-client-actions.png')
+    const expectClientActions = async (): Promise<void> => {
+      await expect($('.prompt-input')).toHaveAttribute('data-next-step')
+      await expect($('.follow-up-bubble-changes')).toBeDisplayed({ wait: 15_000 })
+      await expect($('.follow-up-bubble-changes .follow-up-stat-add')).toHaveText('+1')
+      await expect($('.follow-up-bubble-changes .follow-up-stat-del')).toHaveText('-1')
+      await expect($$('.follow-up-bubble')).toBeElementsArrayOfSize(5)
+    }
+    await saveElementScreenshot('#input-bar', 'plugin-client-actions.png', {
+      beforeCapture: expectClientActions,
+    })
+    await expectClientActions()
     state = await json(
       await fetch(service.origin + '/v1/actions', { headers }),
       clientActionSnapshotSchema,
