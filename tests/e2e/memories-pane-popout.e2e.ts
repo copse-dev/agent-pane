@@ -147,6 +147,23 @@ describe('Memories pane pop-out', () => {
 
     await browser.saveScreenshot(join(E2E_SCREENSHOT_DIR, 'pane-popout-memories.png'))
 
+    // Exercise the real refresh and navigation paths after the clean baseline.
+    await $('.memories-body-input').setValue('Draft for the release checklist')
+    await $('.memories-refresh-btn').click()
+    await expect($('.memories-row.is-selected')).toHaveText(expect.stringContaining('Draft'))
+    await expect($('.memories-body-input')).toHaveValue('Draft for the release checklist')
+    await $('.memories-new-btn').click()
+    await $('.memories-title-input').setValue('Release notes')
+    await $('.memories-body-input').setValue('List the changes since yesterday.')
+    await $('.memories-row*=Build command').click()
+    await $('.memories-row*=Where the API key lives').click()
+    await expect($('.memories-body-input')).toHaveValue('Draft for the release checklist')
+    await $('.memories-row*=Release notes').click()
+    await expect($('.memories-body-input')).toHaveValue('List the changes since yesterday.')
+    await browser.saveScreenshot(join(E2E_SCREENSHOT_DIR, 'memories-drafts.png'))
+    await $('.memories-cancel-btn').click()
+    await expect($('.memories-row*=Release notes')).not.toExist()
+
     try {
       await browser.closeWindow()
     } catch {
