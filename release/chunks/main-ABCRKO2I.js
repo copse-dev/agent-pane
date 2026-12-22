@@ -298,6 +298,7 @@ import {
   isAutomationFailureCode,
   isAutomationPendingStart,
   isBestValueChatModel,
+  isBlankDiscardRefusal,
   isBlankThread,
   isChatGptPlanModel,
   isConfirmationDeclined,
@@ -309,6 +310,7 @@ import {
   isHumanUserPrompt,
   isLocalModel,
   isProjectSwitchInFlight,
+  isPrunableBlankThread,
   isRasterImagePath,
   isReasoningLevel,
   isRemoteAgentModel,
@@ -504,10 +506,11 @@ import {
   updateQueuedMessageText,
   updateToolCall,
   upsertAgent,
+  watchSessionThreadDrafts,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-66TJQGAI.js";
-import "./chunk-D6VXI7H3.js";
+} from "./chunk-LHM5CKRR.js";
+import "./chunk-LAV3OMVH.js";
 import {
   init_actions,
   init_confirm_dialog,
@@ -525,7 +528,7 @@ import {
 import {
   createSshWorkspaceConsent,
   init_ssh_workspace_consent
-} from "./chunk-D5TMMZDL.js";
+} from "./chunk-Z5DAOJW7.js";
 import {
   StreamingMarkdownRenderer,
   appLinkDecorator,
@@ -606,7 +609,7 @@ import {
   warningIcon,
   workspaceLinkTargetFromHref,
   zapIcon
-} from "./chunk-GAQ32PYI.js";
+} from "./chunk-G72VK2PY.js";
 import {
   init_nullish,
   isDefined,
@@ -1099,9 +1102,9 @@ var init_tokens = __esm({
   }
 });
 
-// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/styles/default.css
+// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_entities@9.0.0_highlight.js@11.12.0_kat_3b2519257e92d440a06991d0aea0bc7a/node_modules/@copse/streaming-markdown/styles/default.css
 var init_default = __esm({
-  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/styles/default.css"() {
+  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_entities@9.0.0_highlight.js@11.12.0_kat_3b2519257e92d440a06991d0aea0bc7a/node_modules/@copse/streaming-markdown/styles/default.css"() {
   }
 });
 
@@ -4517,11 +4520,53 @@ var init_fork_thread3 = __esm({
 });
 
 // src/renderer/controller/delete-thread.ts
-async function deleteThreadAfterNativeReview(store2, api2, projectId, threadId) {
+async function deleteThreadAfterNativeReview(store2, api2, projectId, threadId, mode) {
   await flushPendingThreadPersistence();
-  await api2.threads.delete(projectId, threadId);
-  acknowledgeThreadDeletion(projectId, threadId);
-  deleteThread(store2, threadId);
+  const currentProject = () => store2.getState().activeProjectId === projectId;
+  if (!currentProject()) return;
+  const remove = async (id) => {
+    if (mode === "blank-only") await api2.threads.delete(projectId, id, mode);
+    else await api2.threads.delete(projectId, id);
+    acknowledgeThreadDeletion(projectId, id);
+    if (currentProject()) deleteThread(store2, id, "single");
+  };
+  const children = mode === "blank-only" ? [] : store2.getState().threads.filter(
+    (row2) => row2.sideChat?.parentThreadId === threadId && row2.archivedAt == null
+  );
+  await remove(threadId);
+  for (const child of children) {
+    if (!currentProject()) return;
+    const current = store2.getState().threads.find((row2) => row2.id === child.id);
+    if (current?.sideChat?.parentThreadId !== threadId || current.archivedAt != null) continue;
+    await remove(child.id);
+  }
+}
+async function closeThreadFromShortcut(store2, api2, composer, confirmDelete) {
+  if (composer.inert) return;
+  const { activeThreadId: id, activeProjectId: project, threads } = store2.getState();
+  if (!id || !project || threads.length <= 1) return;
+  const selected = () => store2.getState().activeProjectId === project && store2.getState().activeThreadId === id;
+  const thread = threads.find((row2) => row2.id === id);
+  if (!thread) return;
+  if (thread.title === "New Thread" && isPrunableBlankThread(store2, thread)) {
+    store2.emit("composer_draft_flush");
+    const current = store2.getState().threads.find((row2) => row2.id === id);
+    if (!current || !selected()) return;
+    if (isPrunableBlankThread(store2, current)) {
+      composer.inert = true;
+      try {
+        await deleteThreadAfterNativeReview(store2, api2, project, id, "blank-only");
+        return;
+      } catch (error) {
+        if (!isBlankDiscardRefusal(error)) throw error;
+      } finally {
+        composer.inert = false;
+      }
+    }
+  }
+  if (selected() && await confirmDelete() && selected()) {
+    await deleteThreadAfterNativeReview(store2, api2, project, id);
+  }
 }
 var init_delete_thread = __esm({
   "src/renderer/controller/delete-thread.ts"() {
@@ -12292,7 +12337,7 @@ var init_turn_recovery2 = __esm({
   }
 });
 
-// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/smoothing.js
+// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_entities@9.0.0_highlight.js@11.12.0_kat_3b2519257e92d440a06991d0aea0bc7a/node_modules/@copse/streaming-markdown/dist/smoothing.js
 function defaultNow() {
   const perf = globalThis.performance;
   return typeof perf?.now === "function" ? perf.now() : Date.now();
@@ -12476,7 +12521,7 @@ function createInputSmoother(options) {
 }
 var DEFAULT_CHARS_PER_SECOND, DEFAULT_LAG_MS, VELOCITY_SMOOTHING_MS, MIN_CHARS_PER_MS, MAX_FRAME_GAP_MS, DRAIN_LAG_MS, MAX_BOUNDARY_EXTENSION, REDUCED_MOTION_QUERY, SYNTAX_CHARS;
 var init_smoothing = __esm({
-  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/smoothing.js"() {
+  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_entities@9.0.0_highlight.js@11.12.0_kat_3b2519257e92d440a06991d0aea0bc7a/node_modules/@copse/streaming-markdown/dist/smoothing.js"() {
     DEFAULT_CHARS_PER_SECOND = 600;
     DEFAULT_LAG_MS = 120;
     VELOCITY_SMOOTHING_MS = 180;
@@ -12824,7 +12869,7 @@ var init_shared_demo_asset_url = __esm({
   }
 });
 
-// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js
+// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_entities@9.0.0_highlight.js@11.12.0_kat_3b2519257e92d440a06991d0aea0bc7a/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js
 function parseDiagramSize(value) {
   if (typeof value !== "object" || value === null)
     return null;
@@ -12843,14 +12888,14 @@ function parseDiagramSize(value) {
 }
 var MAX_DIAGRAM_SOURCE_LENGTH, MAX_DIAGRAM_DIMENSION, MAX_FONT_BYTES;
 var init_mermaid_frame_protocol = __esm({
-  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js"() {
+  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_entities@9.0.0_highlight.js@11.12.0_kat_3b2519257e92d440a06991d0aea0bc7a/node_modules/@copse/streaming-markdown/dist/mermaid-frame-protocol.js"() {
     MAX_DIAGRAM_SOURCE_LENGTH = 5e4;
     MAX_DIAGRAM_DIMENSION = 4096;
     MAX_FONT_BYTES = 4 * 1024 * 1024;
   }
 });
 
-// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-isolated.js
+// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_entities@9.0.0_highlight.js@11.12.0_kat_3b2519257e92d440a06991d0aea0bc7a/node_modules/@copse/streaming-markdown/dist/mermaid-isolated.js
 function copyBytes(data) {
   if (data instanceof ArrayBuffer)
     return data.slice(0);
@@ -12935,7 +12980,7 @@ function createMermaidFrame(source, options) {
 }
 var ISOLATED_DIAGRAM_ATTRIBUTE, MOUNTABLE_SELECTOR;
 var init_mermaid_isolated = __esm({
-  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/mermaid-isolated.js"() {
+  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_entities@9.0.0_highlight.js@11.12.0_kat_3b2519257e92d440a06991d0aea0bc7a/node_modules/@copse/streaming-markdown/dist/mermaid-isolated.js"() {
     init_mermaid_frame_protocol();
     ISOLATED_DIAGRAM_ATTRIBUTE = "data-isolated-diagram";
     MOUNTABLE_SELECTOR = `.mermaid-diagram.mermaid-diagram--pending:not(.stream-fence-forming):not([${ISOLATED_DIAGRAM_ATTRIBUTE}])`;
@@ -13917,6 +13962,7 @@ function settlePacedMarkdown(el2, markdown, host) {
   }
 }
 function paintAssistantMarkdown(el2, display, streaming, host = {}, onSettled) {
+  el2.classList.toggle("assistant-markdown", display.length > 0);
   if (streaming) {
     el2.classList.add("is-streaming");
     streamSmootherFor(el2, display, host).push(display);
@@ -17654,9 +17700,9 @@ var init_browser_links = __esm({
   }
 });
 
-// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/host-workspace.js
+// node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_entities@9.0.0_highlight.js@11.12.0_kat_3b2519257e92d440a06991d0aea0bc7a/node_modules/@copse/streaming-markdown/dist/host-workspace.js
 var init_host_workspace = __esm({
-  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/dist/host-workspace.js"() {
+  "node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_entities@9.0.0_highlight.js@11.12.0_kat_3b2519257e92d440a06991d0aea0bc7a/node_modules/@copse/streaming-markdown/dist/host-workspace.js"() {
     init_inline_links();
     init_workspace_link_href();
   }
@@ -55361,7 +55407,7 @@ async function handleFileDrop(e, handlers3, api2, workspaceRoot, owner = null) {
   const files = Array.from(e.dataTransfer?.files ?? []);
   await attachFiles(files, handlers3, api2, workspaceRoot, owner);
 }
-function bindFileDropTarget(el2, getHandlers, api2, getContext) {
+function bindFileDropTarget(el2, getHandlers, api2, getContext, trackIntake = (work) => work()) {
   const onDragOver = (e) => {
     if (!getHandlers()) return;
     e.preventDefault();
@@ -55378,7 +55424,7 @@ function bindFileDropTarget(el2, getHandlers, api2, getContext) {
     const handlers3 = getHandlers();
     if (!handlers3) return;
     const { workspaceRoot, owner } = getContext();
-    void handleFileDrop(e, handlers3, api2, workspaceRoot, owner);
+    void trackIntake(() => handleFileDrop(e, handlers3, api2, workspaceRoot, owner));
   };
   el2.addEventListener("dragover", onDragOver, true);
   el2.addEventListener("dragleave", onDragLeave, true);
@@ -60286,6 +60332,7 @@ ${context}` : text;
   const checkoutPreparations = /* @__PURE__ */ new Set();
   const checkoutErrors = /* @__PURE__ */ new Map();
   let automaticCheckoutMode = "shared";
+  let automaticMayDefer = false;
   let automaticCheckoutPreviewSeq = 0;
   function shortModelLabel(option) {
     const name = option.shortLabel ?? option.label;
@@ -60483,15 +60530,18 @@ ${description}
     if (!thread || thread.messages.length > 0 || thread.worktreeChoice) return;
     const model = footerChatModel();
     let next = "shared";
+    let mayDefer = false;
     if (activeProjectId) {
       try {
         const preview = await api2.agent.previewCheckout(activeProjectId, "automatic", model);
         next = preview.checkoutMode === "worktree" ? "worktree" : "shared";
+        mayDefer = next === "worktree" && preview.mayDefer === true;
       } catch {
       }
     }
     if (seq !== automaticCheckoutPreviewSeq) return;
     automaticCheckoutMode = next;
+    automaticMayDefer = mayDefer;
     updateCheckoutControl();
   }
   function updateCheckoutControl() {
@@ -60514,7 +60564,13 @@ ${description}
       return;
     }
     checkoutBtn.disabled = checkoutPreparationInProgress;
-    checkoutBtn.textContent = checkoutPreparationInProgress ? "Preparing checkout\u2026" : checkoutLabel(checkoutChoice(thread.id));
+    const selectedCheckout = checkoutChoice(thread.id);
+    const deferred = !checkoutPreparationInProgress && selectedCheckout === "automatic" && automaticMayDefer;
+    const description = deferred ? "Copse can start by reading your checkout. It creates an isolated worktree for edits, or sooner if the base branch needs updating." : null;
+    setTooltip(checkoutBtn, description);
+    if (description) checkoutBtn.setAttribute("aria-description", description);
+    else checkoutBtn.removeAttribute("aria-description");
+    checkoutBtn.textContent = checkoutPreparationInProgress ? "Preparing checkout\u2026" : deferred ? "Worktree as needed" : checkoutLabel(selectedCheckout);
   }
   function hideCheckoutError() {
     const id = getActiveThreadId();
@@ -60596,6 +60652,23 @@ ${description}
     hideImageCompatibilityWarning();
   }
   const draftAttachmentsByThread = /* @__PURE__ */ new Map();
+  let pendingAttachmentIntake = 0;
+  async function whileAttaching(work) {
+    pendingAttachmentIntake += 1;
+    try {
+      return await work();
+    } finally {
+      pendingAttachmentIntake -= 1;
+    }
+  }
+  const stopWatchingSessionDrafts = watchSessionThreadDrafts(store2, (threadId) => {
+    const active2 = threadId === activeComposerThreadId;
+    if (active2 && composer.expandedValue() !== "") return true;
+    const draft = active2 ? snapshotDraftAttachments() : draftAttachmentsByThread.get(threadId);
+    return pendingAttachmentIntake > 0 || recordingChips.childElementCount > 0 || draft !== void 0 && [draft.files, draft.images, draft.videos, draft.archives, draft.threads, draft.shells].some(
+      (items) => items.length > 0
+    );
+  });
   function emptyDraftAttachments() {
     return {
       files: [],
@@ -61843,12 +61916,14 @@ ${reply}`);
   const onFileInputChange = () => {
     const files = Array.from(fileInput.files ?? []);
     if (files.length === 0) return;
-    void attachFiles(
-      files,
-      attachmentHandlers,
-      api2,
-      store2.getState().workspaceRoot,
-      getActiveThreadOwner(store2)
+    void whileAttaching(
+      () => attachFiles(
+        files,
+        attachmentHandlers,
+        api2,
+        store2.getState().workspaceRoot,
+        getActiveThreadOwner(store2)
+      )
     );
     fileInput.value = "";
   };
@@ -61865,7 +61940,8 @@ ${reply}`);
       }
       const blob = img.getAsFile();
       if (!blob) return;
-      void readAsDataUrl2(blob).then((dataUrl) => {
+      void whileAttaching(async () => {
+        const dataUrl = await readAsDataUrl2(blob);
         addImageChip(dataUrl, blob.type);
       });
       return;
@@ -61884,7 +61960,8 @@ ${reply}`);
     () => ({
       workspaceRoot: store2.getState().workspaceRoot,
       owner: getActiveThreadOwner(store2)
-    })
+    }),
+    whileAttaching
   );
   initMentionPicker({
     input: composer,
@@ -62054,6 +62131,7 @@ ${reply}`);
     onThreadPlacementsChange(updatePlacementChip),
     store2.on("settings_changed", () => {
       void refreshThreadPlacements(api2);
+      void refreshAutomaticCheckoutPreview();
       void refreshContainerRunsSetting();
       void refreshPlanModeSetting();
       modelPicker.refresh();
@@ -62116,6 +62194,7 @@ ${reply}`);
       window.removeEventListener("beforeunload", stopContextEstimates);
       stopContextEstimates();
       draftAutosave.cancel();
+      stopWatchingSessionDrafts();
       if (activeComposerThreadId) {
         setThreadDraftPrompt(store2, activeComposerThreadId, composer.expandedValue());
       }
@@ -62159,6 +62238,7 @@ ${reply}`);
 var IMAGE_DETAIL_LABELS, STOP_PENDING_TIMEOUT_MS, STOP_SHORTCUT_PASSTHROUGH_KEYS;
 var init_input_bar = __esm({
   "src/renderer/views/input-bar.ts"() {
+    init_thread_helpers();
     init_thread_machine_placement();
     init_client_action_offers();
     init_last_exchange();
@@ -76445,7 +76525,7 @@ function mountGitChangesPane(listRoot, viewerRoot, store2, api2, monaco) {
   const restoreBtn = el(
     "button",
     { type: "button", class: "git-changes-restore-btn" },
-    "Restore pre-session changes"
+    "Restore saved changes"
   );
   restoreBanner.append(restoreLabel, restoreBtn);
   restoreBanner.hidden = true;
@@ -76958,32 +77038,31 @@ function mountGitChangesPane(listRoot, viewerRoot, store2, api2, monaco) {
       return;
     }
     restoreBanner.hidden = false;
-    restoreLabel.textContent = paths.length === 1 ? "1 file was changed over your uncommitted work this session." : `${String(paths.length)} files were changed over your uncommitted work this session.`;
+    restoreLabel.textContent = `Restore point for ${String(paths.length)} ${paths.length === 1 ? "file" : "files"}`;
     restoreBtn.disabled = restoreInFlight;
   }
-  async function restorePreSessionChanges() {
+  async function restoreSavedChanges() {
     const backup = sessionBackup;
-    if (!backup || restoreInFlight) return;
+    const owner = activeOwner();
+    const ownerKey = activeOwnerKey();
+    if (!owner || ownerKey !== displayedOwnerKey || !backup || restoreInFlight) return;
     const count = backup.paths.length;
+    const files = count === 1 ? "1 file" : `${String(count)} files`;
     const confirmed = await showConfirmDialog({
-      message: `Restore ${count === 1 ? "this file" : `these ${String(count)} files`} to their state before this session?`,
-      detail: `Any edits Copse applied to ${count === 1 ? "it" : "them"} will be replaced with your pre-session version. A snapshot of the current state is kept so this can be undone via git.`,
+      message: `Restore ${files} from the saved snapshot?`,
+      detail: "This replaces all edits to those files since the snapshot. Copse backs up the current files in Git first. Staged changes stay intact.",
       confirmLabel: "Restore",
       danger: true
     });
-    if (!confirmed) return;
+    if (!confirmed || activeOwnerKey() !== ownerKey || sessionBackup?.ref !== backup.ref) return;
     restoreInFlight = true;
     renderRestoreBanner();
     try {
-      const owner = activeOwner();
-      if (!owner) return;
-      const ok = await api2.git.restoreBackup(owner.projectId, owner.threadId);
+      const ok = await api2.git.restoreBackup(owner.projectId, owner.threadId, backup.ref);
       if (ok) {
-        showToast(
-          count === 1 ? "Restored 1 pre-session file." : `Restored ${String(count)} pre-session files.`
-        );
+        showToast(`Restored ${files}.`);
       } else {
-        showToast("Could not restore pre-session changes.", { variant: "error" });
+        showToast("Could not restore saved changes.", { variant: "error" });
       }
     } catch (error) {
       showErrorToast("Restore failed", error);
@@ -76992,7 +77071,7 @@ function mountGitChangesPane(listRoot, viewerRoot, store2, api2, monaco) {
       await refresh();
     }
   }
-  restoreBtn.addEventListener("click", () => void restorePreSessionChanges());
+  restoreBtn.addEventListener("click", () => void restoreSavedChanges());
   function hideApprovalButtons() {
     approvalBar.hidden = true;
     acceptBtn.hidden = true;
@@ -90174,7 +90253,7 @@ function mountSshPromptDialog(api2) {
     if (!active2) return;
     promptEl.textContent = active2.prompt;
     secretInput.value = "";
-    rememberInput.checked = true;
+    rememberInput.checked = false;
     const rememberLabel = rememberField.querySelector(".ssh-prompt-remember-label");
     if (rememberLabel) {
       rememberLabel.textContent = active2.canRememberOnDevice ? "Remember securely on this device" : "Remember for this session";
@@ -90187,6 +90266,7 @@ function mountSshPromptDialog(api2) {
   function finish(value, remember = false) {
     if (!active2) return;
     const id = active2.id;
+    secretInput.value = "";
     active2 = null;
     dialog.close();
     void api2.sshPrompt.respond(id, value, remember);
@@ -90198,7 +90278,7 @@ function mountSshPromptDialog(api2) {
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (!active2 || active2.kind !== "secret") return;
-    finish(secretInput.value, rememberInput.checked);
+    finish(secretInput.value, secretInput.value !== "" && rememberInput.checked);
   });
   dialog.addEventListener("cancel", (event) => {
     event.preventDefault();
@@ -94575,7 +94655,7 @@ var init_artifact_image_policy = __esm({
 
 // src/renderer/markdown/sanitizer-backend.ts
 function installSanitizerBackend() {
-  ready ??= isBrowserSanitizerSupported() ? Promise.resolve() : import("./sanitize-dompurify-CKBMAPSG.js").then(({ dompurifyBackend }) => {
+  ready ??= isBrowserSanitizerSupported() ? Promise.resolve() : import("./sanitize-dompurify-7MWGPS2Z.js").then(({ dompurifyBackend }) => {
     setDefaultConfig({ sanitizerBackend: dompurifyBackend });
   });
   return ready;
@@ -94590,7 +94670,7 @@ var init_sanitizer_backend = __esm({
 
 // src/renderer/markdown/highlighter-backend.ts
 function installHighlighterBackend() {
-  ready2 ??= import("./highlight-hljs-OW2OHJRG.js").then(
+  ready2 ??= import("./highlight-hljs-L3LRUQUS.js").then(
     ({ loadHighlightjs }) => loadHighlightjs().then((codeHighlighter) => {
       setDefaultConfig({ codeHighlighter });
     })
@@ -95042,17 +95122,17 @@ function registerKeyboardShortcuts() {
   });
 }
 async function confirmDeleteThread() {
-  const { activeThreadId, activeProjectId, threads } = store.getState();
-  if (!activeThreadId || !activeProjectId || threads.length <= 1) return;
-  if (!await showConfirmDialog({
-    message: "Delete this thread?",
-    confirmLabel: "Delete",
-    danger: true
-  })) {
-    return;
-  }
   try {
-    await deleteThreadAfterNativeReview(store, api, activeProjectId, activeThreadId);
+    await closeThreadFromShortcut(
+      store,
+      api,
+      requireElement("input-bar"),
+      () => showConfirmDialog({
+        message: "Delete this thread?",
+        confirmLabel: "Delete",
+        danger: true
+      })
+    );
   } catch (error) {
     if (!ipcErrorMessage(error, "Deletion failed").toLowerCase().includes("cancelled")) {
       showErrorToast("Could not delete conversation", error);

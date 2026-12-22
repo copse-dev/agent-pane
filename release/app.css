@@ -213,7 +213,7 @@ html[data-demo-expanded-pane=browser] .browser-toolbar > .pane-popout-btn {
   --group-header-font-weight: 600;
 }
 
-/* node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/styles/core.css */
+/* node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_entities@9.0.0_highlight.js@11.12.0_kat_3b2519257e92d440a06991d0aea0bc7a/node_modules/@copse/streaming-markdown/styles/core.css */
 .streaming-markdown {
   & .stream-pending {
     white-space: pre-wrap;
@@ -289,7 +289,7 @@ html[data-demo-expanded-pane=browser] .browser-toolbar > .pane-popout-btn {
   }
 }
 
-/* node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_highlight.js@11.12.0_katex@0.16.47_mermaid@11.17.2_pele@1.6.0/node_modules/@copse/streaming-markdown/styles/default.css */
+/* node_modules/.pnpm/@copse+streaming-markdown@1.8.1_dompurify@3.5.1_entities@9.0.0_highlight.js@11.12.0_kat_3b2519257e92d440a06991d0aea0bc7a/node_modules/@copse/streaming-markdown/styles/default.css */
 .streaming-markdown {
   line-height: var(--sm-line-height, 1.55);
   word-break: break-word;
@@ -2318,7 +2318,8 @@ copse-ui-field input[type=password],
 }
 .git-changes-restore {
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: var(--spacing-sm);
   padding: var(--spacing-xs) var(--spacing-sm);
   border-bottom: 1px solid var(--border);
@@ -2331,13 +2332,14 @@ copse-ui-field input[type=password],
   line-height: var(--line-height-base);
 }
 .git-changes-restore-btn {
-  margin-left: auto;
+  max-width: 100%;
+  margin-left: 0;
   font-size: var(--font-size-2xs);
   padding: 2px 8px;
   border-radius: var(--radius);
   color: var(--text-primary);
   border: 1px solid var(--border);
-  white-space: nowrap;
+  white-space: normal;
   flex-shrink: 0;
 }
 .git-changes-restore-btn:hover:not(:disabled) {
@@ -6738,6 +6740,18 @@ span.acp-resource-title {
 /* src/renderer/styles/global/markdown.css */
 .streaming-markdown {
   text-wrap: pretty;
+}
+.streaming-markdown.assistant-markdown {
+  text-wrap-style: auto;
+  text-wrap-style: stable;
+}
+.streaming-markdown > :where(.stream-complete) > :first-child {
+  margin-top: 0;
+}
+.streaming-markdown .stream-complete > :not(.stream-pending-block),
+.streaming-markdown .stream-complete li:not(.stream-pending-block),
+.streaming-markdown .stream-complete tbody tr:not(.stream-pending-row) {
+  animation: none;
 }
 .streaming-markdown {
   --sm-space-xs: var(--spacing-xs);
@@ -18631,21 +18645,51 @@ dialog.activity-panel-overlay {
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.copse-machine-row,
+.copse-machine-orphans:not(:empty) {
+  padding-block-end: var(--spacing-md);
+  border-block-end: 1px solid var(--border-subtle);
+  margin-block-end: var(--spacing-md);
+}
+.copse-machines-section .provider-actions {
+  flex-wrap: wrap;
+}
+.copse-machine-egress,
+.copse-machine-orphans-teardown,
+.copse-machine-status:not(:empty),
+.copse-scaleway-status:not(:empty) {
+  margin-block-start: var(--spacing-sm);
+}
+.copse-scaleway {
+  margin-block-start: var(--spacing-lg);
+}
+.copse-scaleway[open] > summary {
+  margin-block-end: var(--spacing-sm);
+}
+.copse-scaleway-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18em), 1fr));
+  gap: var(--spacing-md);
+  margin-block: var(--spacing-md);
+}
+.copse-scaleway-fields > * {
+  min-width: 0;
+}
 .copse-machine-allowed,
 .copse-machine-refused {
   list-style: none;
-  margin: 4px 0 8px;
+  margin: var(--spacing-xs) 0 var(--spacing-md);
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--spacing-xs);
 }
 .copse-machine-allowed li,
 .copse-machine-refused li {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--spacing-sm);
   font-size: var(--font-size-sm);
   color: var(--text-secondary, var(--text-primary));
 }

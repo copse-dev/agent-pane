@@ -1,7 +1,7 @@
 import {
   createSshWorkspaceConsent,
   init_ssh_workspace_consent
-} from "./chunk-D5TMMZDL.js";
+} from "./chunk-Z5DAOJW7.js";
 import {
   arrowLeftIcon,
   createSshHostFields,
@@ -18,7 +18,7 @@ import {
   showToast,
   unsavedSshConfigHosts,
   upsertHost
-} from "./chunk-GAQ32PYI.js";
+} from "./chunk-G72VK2PY.js";
 import "./chunk-WL34AAUC.js";
 import {
   init_dialog_shell,

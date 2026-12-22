@@ -1,7 +1,7 @@
 import {
   dompurifyBackend,
   init_sanitize_dompurify
-} from "./chunk-D6VXI7H3.js";
+} from "./chunk-LAV3OMVH.js";
 import {
   init_actions,
   init_confirm_dialog,
@@ -70,7 +70,7 @@ import {
   unwrapIpcErrorText,
   upsertHost,
   warningIcon
-} from "./chunk-GAQ32PYI.js";
+} from "./chunk-G72VK2PY.js";
 import {
   init_nullish,
   isNonBlankString,
@@ -23372,8 +23372,14 @@ function hasUnsubmittedPrompt(thread) {
 function isThreadArchived(thread) {
   return thread.archivedAt != null;
 }
+function watchSessionThreadDrafts(store, hasDraft) {
+  sessionDraftChecks.set(store, hasDraft);
+  return () => {
+    if (sessionDraftChecks.get(store) === hasDraft) sessionDraftChecks.delete(store);
+  };
+}
 function isPrunableBlankThread(store, thread) {
-  return isBlankThread(thread) && !hasUnsubmittedPrompt(thread) && !isThreadArchived(thread) && !isThreadSubmitting(store, thread.id);
+  return isBlankThread(thread) && !hasUnsubmittedPrompt(thread) && sessionDraftChecks.get(store)?.(thread.id) !== true && !isThreadArchived(thread) && !isThreadSubmitting(store, thread.id) && !store.getState().threads.some((row) => row.sideChat?.parentThreadId === thread.id);
 }
 function pruneBlankThreads(store, keepIds) {
   const { threads, activeThreadId } = store.getState();
@@ -23388,7 +23394,7 @@ function normalizeBlankThreads(store) {
   const blanks = threads.filter(
     (t2) => isBlankThread(t2) && !isThreadArchived(t2) && !isThreadSubmitting(store, t2.id)
   );
-  const emptyBlanks = blanks.filter((t2) => !hasUnsubmittedPrompt(t2));
+  const emptyBlanks = blanks.filter((t2) => isPrunableBlankThread(store, t2));
   if (emptyBlanks.length <= 1) return;
   const keepEmptyId = emptyBlanks.find((t2) => t2.id === activeThreadId)?.id ?? at(
     emptyBlanks.sort((a4, b2) => b2.createdAt - a4.createdAt),
@@ -23518,10 +23524,12 @@ function markThreadRead(store, threadId) {
   });
   store.emit("threads_changed");
 }
-function deleteThread(store, id) {
+function deleteThread(store, id, scope = "family") {
   const { threads, activeThreadId } = store.getState();
   const doomed = /* @__PURE__ */ new Set([id]);
-  for (const t2 of threads) if (t2.sideChat?.parentThreadId === id) doomed.add(t2.id);
+  if (scope === "family") {
+    for (const t2 of threads) if (t2.sideChat?.parentThreadId === id) doomed.add(t2.id);
+  }
   const remaining = threads.filter((t2) => !doomed.has(t2.id));
   if (remaining.length === 0) {
     createThread(store);
@@ -24141,7 +24149,7 @@ function applyPreparedThreadCheckout(store, threadId, prepared) {
   }
   store.emit("git_branch_changed");
 }
-var randomUUID, messageIndexByStore;
+var randomUUID, sessionDraftChecks, messageIndexByStore;
 var init_thread_helpers = __esm({
   "src/shared/store/thread-helpers.ts"() {
     init_model_usage();
@@ -24154,6 +24162,7 @@ var init_thread_helpers = __esm({
     init_footer_usage_summary();
     init_thread_sort();
     randomUUID = () => globalThis.crypto.randomUUID();
+    sessionDraftChecks = /* @__PURE__ */ new WeakMap();
     messageIndexByStore = /* @__PURE__ */ new WeakMap();
   }
 });
@@ -24545,6 +24554,9 @@ function acceptRuntimeThreadMeta(projectId, thread, before) {
     }
   }
 }
+function isBlankDiscardRefusal(error62) {
+  return error62 instanceof Error && error62.message.endsWith("The conversation is not an unused new thread.");
+}
 function queueThreadWrite(api, projectId, threadId, target) {
   let projectPending = pendingThreadWrites.get(projectId);
   if (!projectPending) {
@@ -24564,7 +24576,24 @@ function queueThreadWrite(api, projectId, threadId, target) {
       if (target.kind === "delete") {
         if (previous || unconfirmedCreates.get(projectId)?.has(threadId) || uncertain?.deleted) {
           attemptedDelete = true;
-          await api.threads.delete(projectId, threadId);
+          try {
+            await api.threads.delete(projectId, threadId, "blank-only");
+          } catch (error62) {
+            if (!isBlankDiscardRefusal(error62)) throw error62;
+            const store = target.store;
+            if (store && store.getState().activeProjectId === projectId) {
+              const saved = (await api.threads.loadProject(projectId)).find(
+                (row) => row.id === threadId
+              );
+              const state = store.getState();
+              if (saved && state.activeProjectId === projectId && !state.threads.some((row) => row.id === threadId)) {
+                acknowledgeMetadata(projectId, threadId, metaOf(saved));
+                store.setState({ threads: [...state.threads, { ...saved, messagesLoaded: false }] });
+                store.emit("threads_changed");
+                return;
+              }
+            }
+          }
         }
         acknowledgeMetadata(projectId, threadId, null);
       } else {
@@ -24630,7 +24659,7 @@ function persistThreadMetadataNow(api, projectId, thread) {
     meta: metaOf(thread)
   });
 }
-function reconcileThreads(api, projectId, threads) {
+function reconcileThreads(api, projectId, threads, store) {
   const previous = new Map(persistedMeta.get(projectId));
   for (const [id, queue] of pendingThreadWrites.get(projectId) ?? []) {
     const target = queue.at(-1);
@@ -24655,7 +24684,9 @@ function reconcileThreads(api, projectId, threads) {
   for (const id of potentiallyCreated) {
     const pending = pendingThreadWrites.get(projectId)?.get(id)?.at(-1);
     if (!next.has(id) && pending?.kind !== "delete") {
-      writes.push(queueThreadWrite(api, projectId, id, { kind: "delete" }));
+      writes.push(
+        queueThreadWrite(api, projectId, id, { kind: "delete", ...store ? { store } : {} })
+      );
     }
   }
   for (const id of pendingThreadWrites.get(projectId)?.keys() ?? []) {
@@ -24903,7 +24934,7 @@ function attachAutosave(store, api) {
   let timer = null;
   let projectsDirty = false;
   let inflightFlush = Promise.resolve();
-  const reconcile = (projectId) => reconcileThreads(api, projectId, store.getState().threads);
+  const reconcile = (projectId) => reconcileThreads(api, projectId, store.getState().threads, store);
   const adoptStoredImages = (projectId, threadId) => {
     const state = store.getState();
     if (state.activeProjectId !== projectId) return;
@@ -29736,7 +29767,7 @@ async function addProject(store, api) {
   return true;
 }
 async function addRemoteProject(store, api) {
-  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-NPLWWIKC.js");
+  const { openRemoteFolderDialog } = await import("./remote-folder-dialog-WAQOOOPB.js");
   const picked = await openRemoteFolderDialog(api, { projects: store.getState().projects });
   if (!picked) return false;
   await addProjectFromRemotePath(store, api, picked.hostId, picked.path);
@@ -72788,10 +72819,9 @@ var init_permissions_markup = __esm({
                 Let agents on this machine edit files without asking (a backup is taken first)
               </label>
               <p class="field-hint">
-                Copse snapshots your uncommitted work before the agent starts, so if an edit
-                overwrites something the Changes panel offers a one-click
-                <strong>Restore pre-session changes</strong>. Shell commands and web requests still
-                ask. Turn off to review every file edit.
+                Copse saves your uncommitted work before approving edits. In Review, choose
+                <strong>Restore saved changes</strong> under Local changes to return to the latest snapshot.
+                Shell commands and web requests still ask. Turn off to review every file edit.
               </p>
               <label class="checkbox-label">
                 <input type="checkbox" name="acpAutoApproveNativeBridgeTools" />
@@ -77566,6 +77596,8 @@ export {
   markThreadHasSavedPlan,
   hasUnsubmittedPrompt,
   isThreadArchived,
+  watchSessionThreadDrafts,
+  isPrunableBlankThread,
   createThread,
   switchThread,
   nextThreadId,
@@ -77632,6 +77664,7 @@ export {
   suspendNavigationWrites,
   markNavigationRestored,
   acceptRuntimeThreadMeta,
+  isBlankDiscardRefusal,
   flushProjectThreads,
   loadProjects,
   saveProjects,
