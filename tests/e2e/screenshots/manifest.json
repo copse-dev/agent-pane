@@ -5138,8 +5138,8 @@
       "bytes": 264189
     },
     "settings-machines-sharing.png": {
-      "sha256": "f03a8c1c870fe7cb91a0d2cae09a70aac50f7dbe3e0bf75f395874897f98c629",
-      "bytes": 102048
+      "sha256": "55e2689daa1300bde70b89e69d171a9a9e52d7df153976f4052357e6ae38c0f3",
+      "bytes": 105497
     },
     "settings-mcp-intro.png": {
       "sha256": "d3b384bc47d43ba19be9df2f0cc7c9c5f24b8839c3abb332c75c8d014a0eff68",
@@ -7140,6 +7140,14 @@
     "worktree-preparation-uv-requirements.png": {
       "sha256": "c283341ab9fe44fd6770231ccbfda9da107a214c9813b484426fbeb770edf6d3",
       "bytes": 85277
+    },
+    "settings-machines-over-ssh.png": {
+      "sha256": "ab41bf64f88ec769b91df5c92616777e138243f03ecb93147c6ca70d33412215",
+      "bytes": 108393
+    },
+    "settings-machines-pair-over-ssh.png": {
+      "sha256": "40bbd7a8c5526af4763133708d8f2ae4f08048cb8fbf0d11eeb8777cf09cc60f",
+      "bytes": 55490
     }
   }
 }

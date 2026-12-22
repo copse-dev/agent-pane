@@ -13,7 +13,16 @@
 #              removes it to drop and restore the link
 #   home       if present, the remote account's home directory (its contents
 #              are the path); otherwise the local $HOME is reported
+#   forward-L  the pid of a running loopback forward from local port L
 state="${COPSE_E2E_FAKE_SSH_STATE:?fake ssh needs COPSE_E2E_FAKE_SSH_STATE}"
+here="$(dirname "$0")"
+
+stop_forward() {
+  if [ -e "$state/forward-$1" ]; then
+    kill "$(cat "$state/forward-$1")" 2>/dev/null
+    rm -f "$state/forward-$1"
+  fi
+}
 
 # Control commands talk to the local master only; they never reach the host.
 case " $* " in
@@ -22,13 +31,13 @@ case " $* " in
     exit 255
     ;;
   *" -O exit "*)
+    for pidfile in "$state"/forward-*; do
+      [ -e "$pidfile" ] && stop_forward "${pidfile##*/forward-}"
+    done
     rm -f "$state/master"
     exit 0
     ;;
   *" -O forward "* | *" -O cancel "*)
-    # A unix socket forward (`-L local.sock:remote.sock`) joins two paths on
-    # this one machine: a small relay listens on the local one, as OpenSSH's
-    # does, until it is cancelled. A TCP forward needs nothing.
     action=
     spec=
     while [ "$#" -gt 0 ]; do
@@ -40,6 +49,9 @@ case " $* " in
     done
     case "$spec" in
       /*:/*)
+        # A unix socket forward (`-L local.sock:remote.sock`) joins two paths on
+        # this one machine: a small relay listens on the local one, as OpenSSH's
+        # does, until it is cancelled.
         local_socket="${spec%%:*}"
         relay="$state/relay-$(printf %s "$local_socket" | cksum | cut -d' ' -f1)"
         [ -e "$relay" ] && kill "$(cat "$relay")" 2>/dev/null
@@ -62,6 +74,27 @@ case " $* " in
             tries=$((tries + 1))
             sleep 0.05
           done
+        fi
+        ;;
+      *)
+        # A loopback TCP forward (`-L 127.0.0.1:L:127.0.0.1:R`) is a plain proxy
+        # on this machine (./forward.cjs), recorded in forward-L until it is
+        # cancelled. Like OpenSSH, it needs the master up, and answers only once
+        # the local end is listening.
+        local_port="$(printf '%s' "$spec" | cut -d: -f2)"
+        if [ "$action" = cancel ]; then
+          stop_forward "$local_port"
+        else
+          [ -e "$state/master" ] && [ ! -e "$state/host-down" ] || exit 255
+          remote_port="$(printf '%s' "$spec" | cut -d: -f4)"
+          node "$here/forward.cjs" "$local_port" "$remote_port" "$state/forward-$local_port" \
+            </dev/null >/dev/null 2>&1 &
+          tries=0
+          while [ ! -s "$state/forward-$local_port" ] && [ "$tries" -lt 50 ]; do
+            sleep 0.1
+            tries=$((tries + 1))
+          done
+          [ -s "$state/forward-$local_port" ] || exit 255
         fi
         ;;
     esac
