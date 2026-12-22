@@ -1,0 +1,32 @@
+{
+  "roles": {
+    "review:ux-sanity": [
+      {
+        "type": "tool_call",
+        "name": "report_finding",
+        "args": {
+          "path": "src/main/review-thread.cjs",
+          "startLine": 2,
+          "class": "contract",
+          "severity": "medium",
+          "confidence": "high",
+          "claim": "Resolving a review thread replaces its subject with raw JSON containing opaque IDs in the user dialog.",
+          "reason": "The confirmation loses the only recognizable thread description and uses serialized internal identifiers as its entire detail."
+        }
+      },
+      {
+        "type": "tool_call",
+        "name": "finish_review",
+        "args": {
+          "checked": "Compared the ordinary action before and after the change.",
+          "couldNotVerify": "Nothing",
+          "findings": []
+        }
+      },
+      {
+        "type": "text",
+        "text": "Done."
+      }
+    ]
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "roles": {
+    "review:ux-sanity": [
+      {
+        "type": "tool_call",
+        "name": "report_finding",
+        "args": {
+          "path": "src/main/send.cjs",
+          "startLine": 2,
+          "class": "contract",
+          "severity": "medium",
+          "confidence": "high",
+          "claim": "Every ordinary Send now opens a second window asking users to review their own message.",
+          "reason": "The main-owned send function unconditionally awaits review of the same message rather than limiting it to a changed trust boundary."
+        }
+      },
+      {
+        "type": "tool_call",
+        "name": "finish_review",
+        "args": {
+          "checked": "Compared the ordinary action before and after the change.",
+          "couldNotVerify": "Nothing",
+          "findings": []
+        }
+      },
+      {
+        "type": "text",
+        "text": "Done."
+      }
+    ]
+  }
+}
