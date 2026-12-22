@@ -222,8 +222,9 @@ describe('isRetryableStreamError', () => {
 
   it('retries an Anthropic stream whose connection dropped mid-body', async () => {
     const err = await anthropicStreamError(terminatedBody())
-    assert.ok(err instanceof Anthropic.AnthropicError)
-    assert.equal(err.message, 'terminated')
+    // Since SDK 1.17 the drop arrives as an APIConnectionError whose cause is
+    // undici's `terminated` error, rather than a plain AnthropicError.
+    assert.ok(err instanceof Anthropic.APIConnectionError)
     assert.equal(isRetryableStreamError(err), true)
   })
 
