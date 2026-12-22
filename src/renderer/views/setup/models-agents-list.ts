@@ -293,7 +293,7 @@ export function createModelsAgentsList(
 
   const root = el(
     'fieldset',
-    { 'data-testid': 'models-agents-fieldset' },
+    { 'data-testid': 'models-agents-fieldset', class: 'models-agents-fieldset' },
     el('legend', {}, 'Models & agents'),
     el(
       'p',
@@ -705,6 +705,47 @@ export function createModelsAgentsList(
     )
   }
 
+  function openForm(form: AddForm): void {
+    menuOpen = true
+    openId = ''
+    addForm = form
+    agentSetupId = form === 'agent' ? 'other' : ''
+    if (form === 'key') pasteKey.refreshChoices()
+    render()
+  }
+
+  root.addEventListener('settings-add-key', () => {
+    openForm('key')
+    pasteKey.root.querySelector('input')?.focus()
+  })
+  root.addEventListener('settings-add-server', (event) => {
+    const query =
+      event instanceof CustomEvent && typeof event.detail === 'string' ? event.detail : ''
+    const match = serversPanel
+      .providerIds()
+      .find((id) =>
+        [id, serversPanel.labelFor(id)].some(
+          (label) => label?.toLowerCase().replace(/[^a-z0-9]/g, '') === query,
+        ),
+      )
+    if (match && serverIds().includes(match)) {
+      closeMenu()
+      openId = 'server:' + match
+      render()
+      const field = serversPanel.root.querySelector<HTMLInputElement>(
+        'input[type="url"],input[type="text"]',
+      )
+      field?.scrollIntoView({ block: 'center' })
+      field?.focus()
+      return
+    }
+    if (match) serverChoice = match
+    else if (localServerTargets().some((target) => target.id === query)) serverChoice = 'other'
+    openForm('server')
+    menu.querySelector('.connections-add-form select')?.scrollIntoView({ block: 'center' })
+    menu.querySelector<HTMLSelectElement>('.connections-add-form select')?.focus()
+  })
+
   function addFormButton(form: AddForm, label: string): HTMLButtonElement[] {
     if (addForm === form) {
       const cancel = el('button', { type: 'button', class: 'acp-link' }, 'Cancel')
@@ -717,10 +758,7 @@ export function createModelsAgentsList(
     }
     const b = el('button', { type: 'button', class: 'ui-btn ui-btn-secondary' }, label)
     b.addEventListener('click', () => {
-      addForm = form
-      agentSetupId = form === 'agent' ? 'other' : ''
-      if (form === 'key') pasteKey.refreshChoices()
-      render()
+      openForm(form)
     })
     return [b]
   }

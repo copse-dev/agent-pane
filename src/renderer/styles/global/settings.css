@@ -97,7 +97,7 @@ dialog.settings-overlay::backdrop {
   overflow: clip;
 }
 .settings-nav {
-  width: calc(240px * var(--ui-scale));
+  width: min(34vw, calc(240px * var(--ui-scale)));
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -446,6 +446,31 @@ dialog.settings-overlay::backdrop {
    Top-level groups opt out of this entirely (below) — see the Usage section for
    the target: a heading and space do the grouping, so the only boxes on screen
    are the things that really are boxes. */
+.settings-content .models-agents-fieldset {
+  min-inline-size: 0;
+  container-type: inline-size;
+}
+@container (max-width: 480px) {
+  .models-agents-fieldset
+    :is(.acp-row-head, .provider-form-title, .provider-actions, .acp-list-bar) {
+    flex-wrap: wrap;
+  }
+  .models-agents-fieldset .acp-row-text {
+    flex-basis: 55%;
+  }
+  .models-agents-fieldset :is(.ui-badge, button) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+  }
+  .models-agents-fieldset :is(select, input, .acp-row-options, fieldset) {
+    min-inline-size: 0;
+    max-width: 100%;
+  }
+  .models-agents-fieldset .provider-panel-embedded {
+    padding-inline: 0;
+  }
+}
 .settings-content fieldset {
   border: 0;
   background: var(--bg-elevated);

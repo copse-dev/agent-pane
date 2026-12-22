@@ -12,13 +12,15 @@ real repository to a hosted model.
 
 ## Three ways in
 
-1. **Type a key in Settings → Providers.** Copse encrypts it with AES-256-GCM
+1. **Open Settings → General → Models & agents → + Add → API key → Add key.** Copse encrypts it with AES-256-GCM
    under a data key it keeps in the operating system's keyring — the macOS
    Keychain, Windows Credential Manager, or a Linux Secret Service keyring.
-2. **Scan the environment.** First-run setup and Settings both offer an explicit
-   scan of `process.env` and a fixed list of shell startup files. You see masked
-   previews only; nothing is stored until you import a key.
-3. **Connect a local server.** Point an OpenAI-compatible endpoint at LM Studio,
+2. **Scan the environment.** In first-run setup, select **Scan environment** to
+   preview detected keys and choose which to import. In **Settings → General →
+   Models & agents**, **Re-scan** immediately imports new keys from your
+   environment and shell startup files. Saved keys are preserved.
+3. **Connect a local server.** Choose **+ Add → Model server on this machine →
+   Connect** or search Settings for the server name. Options include LM Studio,
    Ollama, llama.cpp, Jan, vLLM, or similar. That traffic stays on the machine
    only when the URL you configured is local.
 

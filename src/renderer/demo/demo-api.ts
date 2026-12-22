@@ -1,3 +1,4 @@
+import { BUILTIN_EXTRA_PROVIDERS } from '@copse/llm/extra-providers.ts'
 import type { SettingsSnapshot } from '@shared/settings-contract.ts'
 import { emptyContainerStorage } from '../../shared/types/storage-cleanup.ts'
 import type { ActiveDiff, StreamChunk, Thread, TranscriptAnnotation } from '@shared/types'
@@ -1509,7 +1510,7 @@ export function createDemoApi(scenario: DemoScenario, options: DemoApiOptions = 
       validateKey: () => resolved({ ok: false, error: 'Unavailable in demo' }),
       scanEnvKeys: emptyArray,
       importEnvKeys: (_providers?: string[]) => resolved({ imported: [], skipped: [] }),
-      extraProviders: emptyArray,
+      extraProviders: () => resolved(BUILTIN_EXTRA_PROVIDERS.filter((provider) => provider.local)),
       // The demo's scenario models are all in the static cloud catalog, so the
       // footer prices them without any fetched rates.
       modelPricing: () => resolved({}),
