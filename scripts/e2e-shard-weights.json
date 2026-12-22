@@ -337,6 +337,7 @@
     "tests/e2e/selected-plugin-browser.e2e.ts": 14.8,
     "tests/e2e/selection-highlight.e2e.ts": 5.8,
     "tests/e2e/send-now-preserves-shell.e2e.ts": 128.7,
+    "tests/e2e/session-backup-recovery.e2e.ts": 61.6,
     "tests/e2e/settings-about.e2e.ts": 7.5,
     "tests/e2e/settings-acp-agents-list.e2e.ts": 8.2,
     "tests/e2e/settings-acp-permission-mode.e2e.ts": 6.5,
