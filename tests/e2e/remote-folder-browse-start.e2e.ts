@@ -66,6 +66,13 @@ describe('Open remote folder — where browsing starts', () => {
 
     assert.deepEqual(await listing('dev'), ['notes', 'projects'])
     assert.match(await dialog.$('.remote-folder-breadcrumbs').getText(), /copse-e2e-browse-start/)
+    const aligned = await browser.execute(() => {
+      const row = document.querySelector('#remote-folder-dialog .remote-folder-host-row')
+      const host = row?.querySelector('select')?.getBoundingClientRect()
+      const action = row?.querySelector('button')?.getBoundingClientRect()
+      return host && action && host.top === action.top && host.bottom === action.bottom
+    })
+    assert.ok(aligned, 'Host and its action must line up')
     // The root stays one click away.
     await expect(dialog.$('.remote-folder-up')).toBeEnabled()
     await saveElementScreenshot('#remote-folder-dialog', 'remote-folder-browse-start-home.png')
@@ -77,6 +84,11 @@ describe('Open remote folder — where browsing starts', () => {
       async () => (await dialog.$('.remote-folder-crumb-current').getText()) === 'api',
       { timeout: 10_000, timeoutMsg: 'the dialog never entered api' },
     )
+    await expect(dialog.$('.remote-folder-status')).toHaveText(
+      expect.stringContaining('No subfolders'),
+    )
+    await expect(dialog.$('.remote-folder-list')).not.toBeDisplayed()
+    await expect(dialog.$('.remote-folder-up')).toBeEnabled()
     await dialog.$('.remote-folder-open').click()
     await expect(dialog).not.toBeDisplayed()
     await browser.waitUntil(
