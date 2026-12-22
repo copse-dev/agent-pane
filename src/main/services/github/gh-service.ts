@@ -1,4 +1,8 @@
 import { runCommand } from '../exec/command-runner.ts'
+import {
+  type CommandLogOptions,
+  OUTPUT_SUMMARY_MIN_CAP_BYTES,
+} from '../exec/subprocess-output-cap.ts'
 import { getPrThreadProvenanceText } from './pr-thread-provenance.ts'
 import { isGhAvailable } from '../tool-availability.ts'
 import { decodeWithSchema, safeJsonParse, type JsonDecoder } from '@shared/safe-json.ts'
@@ -635,6 +639,7 @@ export async function runGh(
     cwd: string | null
     stdin?: Buffer
     stdoutMaxBytes?: number
+    stdoutLog?: CommandLogOptions
   },
 ): Promise<{ stdout: string; stderr: string; code: number }> {
   const { cwd } = opts
@@ -649,6 +654,7 @@ export async function runGh(
   if (opts.signal !== undefined) commandOpts.signal = opts.signal
   if (opts.stdin !== undefined) commandOpts.stdin = opts.stdin
   if (opts.stdoutMaxBytes !== undefined) commandOpts.stdoutMaxBytes = opts.stdoutMaxBytes
+  if (opts.stdoutLog !== undefined) commandOpts.stdoutLog = opts.stdoutLog
   const { stdout, stderr, code } = await runCommand('gh', args, commandOpts)
   return { stdout, stderr, code }
 }
@@ -872,11 +878,16 @@ export async function getGhRunLogText(
     String(opts.runId),
     opts.failedOnly === false ? '--log' : '--log-failed',
   ]
-  const { stdout, stderr, code } = await runGh(args, { cwd: context.root })
+  const maxChars = opts.maxChars ?? GH_RUN_LOG_MAX_CHARS
+  const { stdout, stderr, code } = await runGh(args, {
+    cwd: context.root,
+    // Very small previews have space for just the existing tail.
+    ...(maxChars >= OUTPUT_SUMMARY_MIN_CAP_BYTES ? { stdoutLog: { maxChars } } : {}),
+  })
   if (code !== 0) return formatGhError(stderr, code)
   const log = stdout.trim()
   if (!log) return '(no log output — the run may still be in progress or have no failing steps)'
-  return truncateLogTail(log, opts.maxChars ?? GH_RUN_LOG_MAX_CHARS)
+  return truncateLogTail(log, maxChars)
 }
 
 export async function getGhPrViewText(
