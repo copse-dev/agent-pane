@@ -1,3 +1,4 @@
+import { inspectReadOnlyCiRun } from './read-only-ci-pilot.ts'
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -549,5 +550,150 @@ describe('branch CI automations', () => {
       service.list('project-a').map((item) => item.name),
       ['Good, renamed'],
     )
+  })
+})
+
+describe('Studio read-only Branch CI automation entry point', () => {
+  it('opts in through the saved definition and persists one settled report with no agent draft', async (t) => {
+    storageSet(STORAGE_KEY, [])
+    const root = await mkdtemp(join(tmpdir(), 'copse-read-only-ci-'))
+    const env = { COPSE_WORKSPACE_DIR: root }
+    const supervisor = new TaskSupervisor({ store: new FileSupervisedTaskStore(env) })
+    const threads = new Map<string, Thread>()
+    const inspectionIds: number[] = []
+    const emitted: Array<{ threadId: string; headlessSettled?: true }> = []
+    let snapshot: BranchCiSnapshot = { headSha: SHA_A, runs: [run(1, SHA_A)] }
+    const targets = [{ slug: 'copse-dev/agent-pane', workflow: '.github/workflows/ci.yml' }]
+    let githubReads = 0
+    const service = createBranchCiAutomationService({
+      now: () => Date.parse('2026-12-19T00:00:00Z'),
+      isPluginEnabled: () => true,
+      repositoryForProject: () => Promise.resolve('github.com/copse-dev/agent-pane'),
+      snapshot: () => Promise.resolve(snapshot),
+      readOnlyCiTargets: targets,
+      inspectReadOnlyCi: (_definition, candidate) => {
+        const { runId, attempt, headSha } = candidate
+        inspectionIds.push(runId)
+        return inspectReadOnlyCiRun(
+          root,
+          'github.com/copse-dev/agent-pane',
+          candidate,
+          targets,
+          (args) => {
+            githubReads++
+            const jobs = args[3]?.includes('/jobs?')
+            const current = snapshot.runs.find(({ id }) => id === runId)
+            return Promise.resolve({
+              code: 0,
+              stderr: '',
+              stdout: JSON.stringify(
+                jobs
+                  ? {
+                      total_count: 1,
+                      jobs: [{ id: 81, name: 'private unit job', conclusion: current?.conclusion }],
+                    }
+                  : {
+                      id: runId,
+                      run_attempt: attempt,
+                      head_sha: headSha,
+                      head_branch: 'main',
+                      path: '.github/workflows/ci.yml',
+                      event: runId === 4 ? 'pull_request' : 'push',
+                      status: 'completed',
+                      conclusion: current?.conclusion,
+                    },
+              ),
+            })
+          },
+          {
+            fetcher: () => {
+              assert.fail('The default pilot must not contact a local model')
+            },
+          },
+        )
+      },
+      loadProjectThreadMetas: () => Promise.resolve([...threads.values()]),
+      getProjectThread: (_projectId, threadId) => Promise.resolve(threads.get(threadId) ?? null),
+      createProjectThread: (_projectId, thread) => {
+        threads.set(thread.id, thread)
+        return Promise.resolve()
+      },
+      releasePreviousRun: () => Promise.resolve({ released: true }),
+      supervisor: () => supervisor,
+      inboxStore: new FileEventInboxStore(env),
+    })
+    t.after(async () => {
+      service.stop()
+      await supervisor.shutdown()
+      await rm(root, { recursive: true, force: true })
+    })
+
+    service.start(
+      (event) => {
+        emitted.push(event)
+      },
+      () => false,
+      () => false,
+    )
+    const definition = await service.upsert('project-a', {
+      name: 'Studio CI assistant',
+      branch: 'main',
+      prompt: '@copse/read-only-ci-v1',
+      model: 'local/glimmer',
+      enabled: false,
+    })
+    snapshot = { headSha: SHA_A, runs: [run(2, SHA_A)] }
+    await service.poll()
+    assert.deepEqual(inspectionIds, [])
+    await service.upsert('project-a', {
+      id: definition.id,
+      name: definition.name,
+      branch: 'main',
+      prompt: '@copse/read-only-ci-v1',
+      model: 'local/glimmer',
+      enabled: true,
+    })
+    // #3 is a failed old run superseded by the latest run on the same current head.
+    // #4 is a PR workflow with the same branch name; the adapter refuses it.
+    snapshot = { headSha: SHA_A, runs: [run(4, SHA_A), run(3, SHA_A), run(2, SHA_A)] }
+    await service.poll()
+    assert.deepEqual(inspectionIds, [4])
+    assert.equal(threads.size, 0)
+
+    snapshot = {
+      headSha: SHA_B,
+      runs: [
+        { ...run(6, SHA_B), name: 'Cancelled workflow', conclusion: 'cancelled' },
+        { ...run(5, SHA_B), conclusion: 'timed_out' },
+        run(4, SHA_A),
+      ],
+    }
+    await service.poll()
+    await supervisor.waitForIdle()
+    await service.poll()
+    await supervisor.waitForIdle()
+    assert.deepEqual(inspectionIds, [4, 5])
+    assert.equal(githubReads, 4)
+    assert.equal(threads.size, 1)
+    const thread = [...threads.values()][0]
+    assert.ok(thread)
+    assert.equal(thread.status, 'idle')
+    assert.equal(emitted.length, 1)
+    assert.equal(emitted[0]?.threadId, thread.id)
+    assert.equal(emitted[0].headlessSettled, true)
+    assert.equal(thread.draftPrompt, undefined)
+    assert.equal(thread.worktree, undefined)
+    assert.deepEqual(await service.canStart('project-a', thread.id), {
+      allowed: false,
+      reason: 'A read-only CI report does not start an agent turn.',
+    })
+    assert.equal(thread.messages.length, 1)
+    const report = thread.messages[0]
+    assert.ok(report)
+    assert.equal(report.role, 'assistant')
+    assert.deepEqual(report.toolCalls, [])
+    assert.match(report.content, /github\.com\/copse-dev\/agent-pane\/actions\/runs\/5\/job\/81/)
+    assert.match(report.content, /GitHub marked the job as timed out/)
+    assert.doesNotMatch(report.content, /private unit job/)
   })
 })
