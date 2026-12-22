@@ -35,6 +35,7 @@ import {
   BRING_BACK_BEFORE_END_MS,
   bringPlacedThreadsBackBeforeEnd,
   forgetThreadsLeftOn,
+  recoverExpiredPlacedThreads,
   releasePlacedThreads,
 } from '../ssh-worker/thread-placements.ts'
 import { ScalewayApi, type ScalewayFetch } from './scaleway-api.ts'
@@ -894,9 +895,9 @@ export class CopseMachines {
    * The backstop for what a Scaleway machine bills while nobody looks, run at
    * launch, every 15 minutes and when Settings looks; one sweep at a time. A
    * Docker machine past its end time is left for the user to tear down (its
-   * work stays on it, and it costs nothing); a Scaleway one is torn down, since
-   * it bills until it is deleted. So is every Scaleway VM this profile tagged
-   * that is past the end time its tags carry, recorded or not. It powers off a VM
+   * work stays on it, and it costs nothing). Expired Scaleway machines and their
+   * tagged resources are deleted only once there is no unrecovered thread work.
+   * It powers off a VM
    * that halted itself, since a guest halt leaves it billing. It deletes
    * tagged volumes and IPs no record names whose server is gone. One failure
    * does not stop the rest. Returns the ids torn down. Before any of that, a
@@ -923,6 +924,41 @@ export class CopseMachines {
       } catch (error) {
         console.warn(`[copse-machines] sweep could not ${what}:`, String(error).slice(0, 300))
       }
+    }
+    // Keep a refused machine out of every automatic deletion path in this sweep,
+    // even if the later tag searches find its server or disks independently.
+    const deferred = new Set<string>()
+    const readyToDelete = async (id: string): Promise<boolean> => {
+      if (deferred.has(id)) return false
+      try {
+        if (await recoverExpiredPlacedThreads(machineHostId(id))) return true
+        console.warn(`[copse-machines] kept ${id}: thread work has not been brought back`)
+      } catch (error) {
+        console.warn(
+          `[copse-machines] kept ${id}: could not bring threads back:`,
+          String(error).slice(0, 300),
+        )
+      }
+      deferred.add(id)
+      return false
+    }
+    const powerOff = async (
+      api: ScalewayApi,
+      serverId: string,
+      expired = false,
+    ): Promise<boolean> => {
+      const state = (await api.server(serverId))?.state
+      if (state !== HALTED_STATE && !(expired && state === 'running')) return false
+      await api.action(serverId, 'poweroff')
+      return true
+    }
+    const powerOffRecorded = async (record: MachineRecord, expired = false): Promise<void> => {
+      const serverId = record.scaleway?.serverId
+      if (
+        serverId !== undefined &&
+        (await powerOff(await this.scalewayFor(record), serverId, expired))
+      )
+        this.update(record.id, { state: 'stopped' })
     }
     // No start survives a restart: a `starting` record no start here is making was cut off.
     if (!this.starting) {
@@ -951,6 +987,7 @@ export class CopseMachines {
           this.serial(async () => {
             const current = this.list().find((entry) => entry.id === record.id)
             if (current?.state !== 'failed' || current.scaleway?.cleaned) return
+            if (!(await readyToDelete(record.id))) return
             await deleteScalewayServer(
               await this.scalewayFor(current),
               { ...current.scaleway, id: current.id, profileId: this.profileId },
@@ -968,20 +1005,32 @@ export class CopseMachines {
           }),
         )
       } else if (record.endsAt > 0 && now >= record.endsAt) {
-        await attempt(`tear down ${record.id}`, async () => {
-          await this.teardown(record.id)
-          done.push(record.id)
-        })
-      } else if (record.scaleway?.serverId !== undefined) {
-        const serverId = record.scaleway.serverId
-        await attempt(`power off ${record.id}`, () =>
+        await attempt(`tear down ${record.id}`, () =>
           this.serial(async () => {
-            const api = await this.scalewayFor(record)
-            if ((await api.server(serverId))?.state !== HALTED_STATE) return
-            await api.action(serverId, 'poweroff')
-            this.update(record.id, { state: 'stopped' })
+            const current = this.list().find((entry) => entry.id === record.id)
+            if (current?.provider !== 'scaleway' || current.endsAt <= 0 || now < current.endsAt)
+              return
+            if (!(await readyToDelete(record.id))) {
+              const error =
+                'Copse could not bring back all thread work and kept this machine. Its disk and IP may still incur charges. Do not tear it down before recovering the work.'
+              if (current.error !== error) this.update(current.id, { error })
+              // This VM is past its approved runtime. Power it off without
+              // deleting its disk, even if the guest watchdog never halted it.
+              await powerOffRecorded(current, true)
+              return
+            }
+            if (current.scaleway?.cleaned !== true)
+              await deleteScalewayServer(
+                await this.scalewayFor(current),
+                { ...current.scaleway, id: current.id, profileId: this.profileId },
+                this.deps.waits,
+              )
+            await this.removeLocal(current.id)
+            done.push(current.id)
           }),
         )
+      } else if (record.scaleway?.serverId !== undefined) {
+        await attempt(`power off ${record.id}`, () => this.serial(() => powerOffRecorded(record)))
       }
     }
     if (recordsOnly || this.scalewaySettings()?.hasSecretKey !== true) return done
@@ -995,23 +1044,23 @@ export class CopseMachines {
       for (const server of await api.servers(tags)) {
         const read = mine(server.tags)
         if (read === null || now < read.endsAt || done.includes(read.id)) continue
-        // A thread still placed on it comes back first, or is let go of.
-        await attempt(`release threads on ${read.id}`, async () => {
-          await this.deps.releaseThreads?.(machineHostId(read.id))
-        })
         await attempt(`delete server ${server.id}`, () =>
-          this.serial(() =>
-            deleteScalewayServer(
+          this.serial(async () => {
+            // A recorded machine uses its own validated project and zone, above.
+            if (this.list().some((record) => record.id === read.id)) return
+            if (!(await readyToDelete(read.id))) {
+              await powerOff(api, server.id, true)
+              return
+            }
+            await deleteScalewayServer(
               api,
               { ...scalewayResourcesOf(server), id: read.id, profileId: this.profileId },
               this.deps.waits,
-            ),
-          ),
+            )
+            done.push(read.id)
+            await this.deps.forgetLeftOn?.(machineHostId(read.id))
+          }),
         )
-        done.push(read.id)
-        await attempt(`forget threads left on ${read.id}`, async () => {
-          await this.deps.forgetLeftOn?.(machineHostId(read.id))
-        })
       }
     })
     // Inside `serial`, so a start that has made its IP but not yet its server is never swept.
@@ -1019,16 +1068,16 @@ export class CopseMachines {
       this.serial(async () => {
         const api = this.scaleway()
         const known = new Set(this.list().map((record) => record.id))
-        const leftOver = (raw: readonly string[]): boolean => {
+        const leftOver = async (raw: readonly string[]): Promise<boolean> => {
           const read = mine(raw)
-          return read !== null && !known.has(read.id)
+          return read !== null && !known.has(read.id) && (await readyToDelete(read.id))
         }
         for (const volume of await api.volumes(tags)) {
-          if (volume.references.length === 0 && leftOver(volume.tags))
+          if (volume.references.length === 0 && (await leftOver(volume.tags)))
             await attempt(`delete volume ${volume.id}`, () => api.deleteVolume(volume.id))
         }
         for (const ip of await api.ips(tags)) {
-          if (!ip.server && leftOver(ip.tags))
+          if (!ip.server && (await leftOver(ip.tags)))
             await attempt(`delete IP ${ip.id}`, () => api.deleteIp(ip.id))
         }
       }),
