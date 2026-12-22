@@ -60332,6 +60332,7 @@ ${context}` : text;
   const checkoutPreparations = /* @__PURE__ */ new Set();
   const checkoutErrors = /* @__PURE__ */ new Map();
   let automaticCheckoutMode = "shared";
+  let automaticMayDefer = false;
   let automaticCheckoutPreviewSeq = 0;
   function shortModelLabel(option) {
     const name = option.shortLabel ?? option.label;
@@ -60529,15 +60530,18 @@ ${description}
     if (!thread || thread.messages.length > 0 || thread.worktreeChoice) return;
     const model = footerChatModel();
     let next = "shared";
+    let mayDefer = false;
     if (activeProjectId) {
       try {
         const preview = await api2.agent.previewCheckout(activeProjectId, "automatic", model);
         next = preview.checkoutMode === "worktree" ? "worktree" : "shared";
+        mayDefer = next === "worktree" && preview.mayDefer === true;
       } catch {
       }
     }
     if (seq !== automaticCheckoutPreviewSeq) return;
     automaticCheckoutMode = next;
+    automaticMayDefer = mayDefer;
     updateCheckoutControl();
   }
   function updateCheckoutControl() {
@@ -60560,7 +60564,13 @@ ${description}
       return;
     }
     checkoutBtn.disabled = checkoutPreparationInProgress;
-    checkoutBtn.textContent = checkoutPreparationInProgress ? "Preparing checkout\u2026" : checkoutLabel(checkoutChoice(thread.id));
+    const selectedCheckout = checkoutChoice(thread.id);
+    const deferred = !checkoutPreparationInProgress && selectedCheckout === "automatic" && automaticMayDefer;
+    const description = deferred ? "Copse can start by reading your checkout. It creates an isolated worktree for edits, or sooner if the base branch needs updating." : null;
+    setTooltip(checkoutBtn, description);
+    if (description) checkoutBtn.setAttribute("aria-description", description);
+    else checkoutBtn.removeAttribute("aria-description");
+    checkoutBtn.textContent = checkoutPreparationInProgress ? "Preparing checkout\u2026" : deferred ? "Worktree as needed" : checkoutLabel(selectedCheckout);
   }
   function hideCheckoutError() {
     const id = getActiveThreadId();
@@ -62121,6 +62131,7 @@ ${reply}`);
     onThreadPlacementsChange(updatePlacementChip),
     store2.on("settings_changed", () => {
       void refreshThreadPlacements(api2);
+      void refreshAutomaticCheckoutPreview();
       void refreshContainerRunsSetting();
       void refreshPlanModeSetting();
       modelPicker.refresh();
