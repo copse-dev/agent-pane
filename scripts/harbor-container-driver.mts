@@ -319,16 +319,14 @@ async function main(): Promise<void> {
  * (the sandbox runtime and its dependencies) into `<dir>/node_modules`, with the
  * product's own staging function, so the bundle can sit beside it in the container.
  */
-function stage(dir: string): void {
-  const staged = stageSandboxRuntime(resolve(dir), process.cwd())
+async function stage(dir: string): Promise<void> {
+  const staged = await stageSandboxRuntime(resolve(dir), process.cwd())
   console.log(`staged ${String(staged.length)} packages into ${resolve(dir)}/node_modules`)
 }
 
 const [command, argument] = process.argv.slice(2)
-if (command === 'stage' && argument !== undefined) {
-  stage(argument)
-} else
-  void main().catch((error: unknown) => {
-    console.error(error instanceof Error ? (error.stack ?? error.message) : error)
-    process.exitCode = 1
-  })
+const action = command === 'stage' && argument !== undefined ? stage(argument) : main()
+void action.catch((error: unknown) => {
+  console.error(error instanceof Error ? (error.stack ?? error.message) : error)
+  process.exitCode = 1
+})

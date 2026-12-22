@@ -35,7 +35,6 @@ import { createHash, randomBytes } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import {
   chmodSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -44,8 +43,10 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
+import { chmod, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
+import { pathExists } from '@copse/std/path-exists.ts'
 import { homedir, tmpdir } from 'node:os'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { createRequire } from 'node:module'
 import { threadContainerResultSchema } from '@shared/container-run-schema.ts'
@@ -981,6 +982,36 @@ function installedPackageDir(fromDir: string, name: string): string {
   throw new Error(`Cannot locate the installed package ${name} from ${fromDir}`)
 }
 
+function unpackedRuntimePath(path: string): string {
+  return path.replace(/([/\\])app\.asar([/\\])/, '$1app.asar.unpacked$2')
+}
+
+/** Copy actual package entries; Node's recursive cp bypasses Electron's ASAR fs shim. */
+async function copyRuntimePackage(source: string, destination: string): Promise<void> {
+  const info = await stat(source)
+  // Unpacked helpers have real executable modes; ASAR may synthesize its stat mode.
+  // Read bytes from the original path so the archive still controls which files exist.
+  const unpacked = unpackedRuntimePath(source)
+  const mode =
+    (unpacked !== source && (await pathExists(unpacked))
+      ? (await stat(unpacked)).mode
+      : info.mode) & 0o777
+  if (info.isDirectory()) {
+    await mkdir(destination, { recursive: true })
+    for (const name of await readdir(source)) {
+      // Nested dependencies are resolved and flattened by the package manifest walk.
+      if (name !== 'node_modules') {
+        await copyRuntimePackage(join(source, name), join(destination, name))
+      }
+    }
+  } else if (info.isFile()) {
+    await writeFile(destination, await readFile(source))
+  } else {
+    throw new Error(`Unsupported sandbox runtime entry: ${source}`)
+  }
+  await chmod(destination, mode)
+}
+
 /**
  * Copy the sandbox runtime and its transitive dependencies from the app's own
  * `node_modules` into the image context. The guest needs no other package: the
@@ -988,7 +1019,10 @@ function installedPackageDir(fromDir: string, name: string): string {
  * because it locates helper files by path at run time. No package manager runs
  * here, so a packaged app with no `npm` on the host builds the image too.
  */
-export function stageSandboxRuntime(contextDir: string, fromDir = __dirname): string[] {
+export async function stageSandboxRuntime(
+  contextDir: string,
+  fromDir = __dirname,
+): Promise<string[]> {
   const staged: string[] = []
   const queue: Array<{ name: string; fromDir: string }> = [
     { name: SANDBOX_RUNTIME_PACKAGE, fromDir },
@@ -998,15 +1032,16 @@ export function stageSandboxRuntime(contextDir: string, fromDir = __dirname): st
     if (!next || staged.includes(next.name)) continue
     const dir = installedPackageDir(next.fromDir, next.name)
     const target = join(contextDir, 'node_modules', ...next.name.split('/'))
-    mkdirSync(dirname(target), { recursive: true })
-    cpSync(dir, target, {
-      recursive: true,
-      dereference: true,
-      // A package's own nested node_modules are copied by the dependency walk
-      // below from wherever they really resolve; only look *below* the package
-      // (its own path is inside a node_modules tree).
-      filter: (source) => !relative(dir, source).split(sep).includes('node_modules'),
-    })
+    await mkdir(dirname(target), { recursive: true })
+    const unpacked = unpackedRuntimePath(dir)
+    // This dependency is explicitly unpacked in full. On macOS the packaging
+    // hook removes its unused Windows helpers from that real tree after packing,
+    // so the virtual archive directory can still contain stale entry names.
+    const fullyUnpacked =
+      next.name === SANDBOX_RUNTIME_PACKAGE &&
+      unpacked !== dir &&
+      (await pathExists(join(unpacked, 'package.json')))
+    await copyRuntimePackage(fullyUnpacked ? unpacked : dir, target)
     staged.push(next.name)
     const manifest: unknown = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
     const dependencies = isRecord(manifest) ? manifest['dependencies'] : undefined
@@ -1031,6 +1066,21 @@ function defaultBuildContextDir(engine: ThreadContainerEngine): string {
   return engine === 'apple'
     ? join(copseDataRoot(), 'cache', 'worker-context')
     : join(tmpdir(), 'copse-worker-context')
+}
+
+/** Materialize the production worker image context without starting a container engine. */
+export async function stageWorkerBuildContext(
+  contextDir: string,
+  workerBundle = defaultWorkerBundlePath(),
+): Promise<void> {
+  await writeFile(join(contextDir, 'worker.cjs'), await readFile(workerBundle))
+  await writeFile(join(contextDir, 'entrypoint.sh'), WORKER_ENTRYPOINT_SH, { mode: 0o755 })
+  await writeFile(join(contextDir, 'Dockerfile'), WORKER_DOCKERFILE)
+  await writeFile(
+    join(contextDir, 'package.json'),
+    `${JSON.stringify({ name: 'copse-worker-runtime', private: true }, null, 2)}\n`,
+  )
+  await stageSandboxRuntime(contextDir)
 }
 
 /**
@@ -1062,14 +1112,7 @@ export async function buildWorkerImage(options: BuildImageOptions = {}): Promise
     mkdirSync(contextDir, { recursive: true })
   }
   try {
-    cpSync(workerBundle, join(contextDir, 'worker.cjs'))
-    writeFileSync(join(contextDir, 'entrypoint.sh'), WORKER_ENTRYPOINT_SH, { mode: 0o755 })
-    writeFileSync(join(contextDir, 'Dockerfile'), WORKER_DOCKERFILE)
-    writeFileSync(
-      join(contextDir, 'package.json'),
-      `${JSON.stringify({ name: 'copse-worker-runtime', private: true }, null, 2)}\n`,
-    )
-    stageSandboxRuntime(contextDir)
+    await stageWorkerBuildContext(contextDir, workerBundle)
     const build = containerBuildCommand(engine, {
       file: join(contextDir, 'Dockerfile'),
       tag: image,

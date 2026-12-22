@@ -124,7 +124,7 @@ export async function buildSshWorkerPackage(
   ]
   const staging = await mkdtemp(join(tmpdir(), 'copse-ssh-worker-'))
   try {
-    stageSandboxRuntime(staging, fromDir)
+    await stageSandboxRuntime(staging, fromDir)
     await walk(staging, staging, entries)
   } finally {
     await rm(staging, { recursive: true, force: true })
