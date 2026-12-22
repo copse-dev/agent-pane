@@ -2,10 +2,9 @@
 
 Status: **Active (slice 1 landed).** Job 1's core — the Activity panel with Needs you,
 Working and Recently finished, and answering an approval without switching threads — is
-implemented; see [Slice 1 — what shipped](#slice-1--what-shipped). Everything else below is
-still specification. It covers R-04, R-06, R-20 and R-22 from
-[`user-control-surface-gaps.md`](user-control-surface-gaps.md), which collapse into a
-single surface and should be one issue rather than four.
+implemented. See [Slice 1 — what shipped](#slice-1--what-shipped). The new-thread screen also
+offers a project filter. This plan brings R-04, R-06, R-20 and R-22 from
+[`user-control-surface-gaps.md`](user-control-surface-gaps.md) together in one surface.
 
 > **Placement (resolved).** Slice 1 put the Activity panel in an overlay. The
 > [`new-thread-activity-screen.md`](new-thread-activity-screen.md) stack, merged on 2026-10-11, keeps
@@ -90,7 +89,7 @@ and its turn to finish while another thread keeps working (screenshots
 - User-set disposition (`working` / `ready` / `done` / `backlog` / `abandoned`), its store
   field and the `archivedAt` migration.
 - Delivery state (branch, PR, checks, review) and artifacts on the row.
-- Filter and search.
+- Search across threads. The screen already filters by project.
 - Notifications (one per stop, coalesced) — the panel is pull-only today.
 - Cross-window aggregation: a prompt routed to a pop-out window's renderer is listed there,
   not in the main window's panel.

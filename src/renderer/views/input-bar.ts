@@ -1,3 +1,4 @@
+import { watchSessionThreadDrafts } from '@shared/store/thread-helpers.ts'
 import {
   onThreadPlacementsChange,
   placementLabels,
@@ -968,6 +969,7 @@ export function mountInputBar(
   const checkoutPreparations = new Set<string>()
   const checkoutErrors = new Map<string, string>()
   let automaticCheckoutMode: 'shared' | 'worktree' = 'shared'
+  let automaticMayDefer = false
   let automaticCheckoutPreviewSeq = 0
 
   // Action text and description attribution use the undecorated name supplied
@@ -1215,10 +1217,12 @@ export function mountInputBar(
     if (!thread || thread.messages.length > 0 || thread.worktreeChoice) return
     const model = footerChatModel()
     let next: 'shared' | 'worktree' = 'shared'
+    let mayDefer = false
     if (activeProjectId) {
       try {
         const preview = await api.agent.previewCheckout(activeProjectId, 'automatic', model)
         next = preview.checkoutMode === 'worktree' ? 'worktree' : 'shared'
+        mayDefer = next === 'worktree' && preview.mayDefer === true
       } catch {
         // Main performs the authoritative check. Preview degrades to shared
         // when Git cannot be inspected rather than promising isolation.
@@ -1226,6 +1230,7 @@ export function mountInputBar(
     }
     if (seq !== automaticCheckoutPreviewSeq) return
     automaticCheckoutMode = next
+    automaticMayDefer = mayDefer
     updateCheckoutControl()
   }
 
@@ -1249,9 +1254,20 @@ export function mountInputBar(
       return
     }
     checkoutBtn.disabled = checkoutPreparationInProgress
+    const selectedCheckout = checkoutChoice(thread.id)
+    const deferred =
+      !checkoutPreparationInProgress && selectedCheckout === 'automatic' && automaticMayDefer
+    const description = deferred
+      ? 'Copse can start by reading your checkout. It creates an isolated worktree for edits, or sooner if the base branch needs updating.'
+      : null
+    setTooltip(checkoutBtn, description)
+    if (description) checkoutBtn.setAttribute('aria-description', description)
+    else checkoutBtn.removeAttribute('aria-description')
     checkoutBtn.textContent = checkoutPreparationInProgress
       ? 'Preparing checkout…'
-      : checkoutLabel(checkoutChoice(thread.id))
+      : deferred
+        ? 'Worktree as needed'
+        : checkoutLabel(selectedCheckout)
   }
 
   function hideCheckoutError(): void {
@@ -1390,6 +1406,31 @@ export function mountInputBar(
   }
 
   const draftAttachmentsByThread = new Map<string, DraftAttachments>()
+  // Even before a chip exists, a file picker, drop or clipboard read can be
+  // attaching to this composer. Conservatively retain blanks during intake.
+  let pendingAttachmentIntake = 0
+  async function whileAttaching<T>(work: () => Promise<T>): Promise<T> {
+    pendingAttachmentIntake += 1
+    try {
+      return await work()
+    } finally {
+      pendingAttachmentIntake -= 1
+    }
+  }
+
+  const stopWatchingSessionDrafts = watchSessionThreadDrafts(store, (threadId) => {
+    const active = threadId === activeComposerThreadId
+    if (active && composer.expandedValue() !== '') return true
+    const draft = active ? snapshotDraftAttachments() : draftAttachmentsByThread.get(threadId)
+    return (
+      pendingAttachmentIntake > 0 ||
+      recordingChips.childElementCount > 0 ||
+      (draft !== undefined &&
+        [draft.files, draft.images, draft.videos, draft.archives, draft.threads, draft.shells].some(
+          (items) => items.length > 0,
+        ))
+    )
+  })
 
   function emptyDraftAttachments(): DraftAttachments {
     return {
@@ -3036,12 +3077,14 @@ export function mountInputBar(
   const onFileInputChange = (): void => {
     const files = Array.from(fileInput.files ?? [])
     if (files.length === 0) return
-    void attachFiles(
-      files,
-      attachmentHandlers,
-      api,
-      store.getState().workspaceRoot,
-      getActiveThreadOwner(store),
+    void whileAttaching(() =>
+      attachFiles(
+        files,
+        attachmentHandlers,
+        api,
+        store.getState().workspaceRoot,
+        getActiveThreadOwner(store),
+      ),
     )
     // Reset so re-selecting the same file fires `change` again.
     fileInput.value = ''
@@ -3062,7 +3105,8 @@ export function mountInputBar(
       }
       const blob = img.getAsFile()
       if (!blob) return
-      void readAsDataUrl(blob).then((dataUrl) => {
+      void whileAttaching(async () => {
+        const dataUrl = await readAsDataUrl(blob)
         addImageChip(dataUrl, blob.type)
       })
       return
@@ -3084,6 +3128,7 @@ export function mountInputBar(
       workspaceRoot: store.getState().workspaceRoot,
       owner: getActiveThreadOwner(store),
     }),
+    whileAttaching,
   )
 
   initMentionPicker({
@@ -3270,6 +3315,7 @@ export function mountInputBar(
     onThreadPlacementsChange(updatePlacementChip),
     store.on('settings_changed', () => {
       void refreshThreadPlacements(api)
+      void refreshAutomaticCheckoutPreview()
       void refreshContainerRunsSetting()
       void refreshPlanModeSetting()
       modelPicker.refresh()
@@ -3353,6 +3399,7 @@ export function mountInputBar(
       window.removeEventListener('beforeunload', stopContextEstimates)
       stopContextEstimates()
       draftAutosave.cancel()
+      stopWatchingSessionDrafts()
       if (activeComposerThreadId) {
         setThreadDraftPrompt(store, activeComposerThreadId, composer.expandedValue())
       }

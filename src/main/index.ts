@@ -1662,6 +1662,10 @@ app
       registry,
       (projectId, threadId) => agentDispatcher.isActive(projectId, threadId),
       {
+        hasExternalWork: (projectId, threadId) =>
+          hostRunningThreadIds().includes(threadId) ||
+          getContainerRunService().isActive(threadId) ||
+          agentDispatcher.hasMachineOperationRecord(projectId, threadId),
         stopAndWaitForAgent: async (projectId, threadId) => {
           agentDispatcher.beginThreadDeletion(projectId, threadId)
           abortAgent(threadId)

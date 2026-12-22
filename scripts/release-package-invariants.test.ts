@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { describe, it } from 'node:test'
 import { resolve } from 'node:path'
 import { MAIN_EXTERNALS } from './main-externals.mts'
@@ -13,9 +14,48 @@ function dependencyNames(packageJson: Record<string, unknown>, field: string): s
   return Object.keys(record(packageJson[field], `package.json ${field}`)).sort()
 }
 
+interface PlistCodec {
+  parse(xml: string): unknown
+  build(data: unknown): string
+}
+
+function isPlistCodec(value: unknown): value is PlistCodec {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'parse' in value &&
+    typeof value.parse === 'function' &&
+    'build' in value &&
+    typeof value.build === 'function'
+  )
+}
+
 describe('release package invariants', () => {
   const parsed: unknown = JSON.parse(readFileSync(resolve('package.json'), 'utf8'))
   const packageJson = record(parsed, 'package.json')
+
+  it('round-trips Copse entitlements with the plist module each macOS packager loads', () => {
+    // Resolve from the actual consumers. A top-level import could test another
+    // copy or hide a broken CommonJS import until the macOS release job.
+    const builder = createRequire(createRequire(import.meta.url).resolve('electron-builder'))
+    const app = createRequire(builder.resolve('app-builder-lib'))
+    const xml = readFileSync(resolve('build/entitlements.mac.plist'), 'utf8')
+    for (const consumer of ['app-builder-lib', '@electron/universal', '@electron/osx-sign']) {
+      const from = consumer === 'app-builder-lib' ? app : createRequire(app.resolve(consumer))
+      const plist: unknown = from('plist')
+      assert.ok(isPlistCodec(plist), `${consumer} needs named build and parse exports`)
+      const data = plist.parse(xml)
+      assert.equal(record(data, consumer)['com.apple.security.cs.allow-jit'], true)
+      assert.deepEqual(plist.parse(plist.build(data)), data, consumer)
+      // osx-sign also uses a transpiled default import for provisioning profiles.
+      if (consumer === '@electron/osx-sign') {
+        const profile =
+          '__esModule' in plist && plist.__esModule ? record(plist, consumer)['default'] : plist
+        assert.ok(isPlistCodec(profile))
+        assert.deepEqual(profile.parse(xml), data)
+      }
+    }
+  })
 
   it('ships only main-process externals as ordinary production dependencies', () => {
     const expected = MAIN_EXTERNALS.filter((name) => name !== 'electron').sort()

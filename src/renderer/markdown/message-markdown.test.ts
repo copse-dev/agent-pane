@@ -129,6 +129,23 @@ for (const [name, markdown] of [
   })
 }
 
+test('live, settled and restored replies share the same wrapping class', async () => {
+  const el = document.createElement('div')
+  const text = 'A streamed answer'
+  paintAssistantMarkdown(el, text, true)
+  assert.ok(el.classList.contains('assistant-markdown'))
+  assert.ok(el.classList.contains('is-streaming'))
+  await new Promise<void>((resolve) => {
+    paintAssistantMarkdown(el, text, false, {}, resolve)
+  })
+  assert.equal(el.classList.contains('is-streaming'), false)
+  assert.ok(el.classList.contains('assistant-markdown'))
+
+  const history = document.createElement('div')
+  paintAssistantMarkdown(history, text, false)
+  assert.equal(history.className, el.className)
+})
+
 test('without runCommands a shell block is copy-only', () => {
   const el = document.createElement('div')
   paintAssistantMarkdown(el, '```sh\npnpm test\n```', false)
