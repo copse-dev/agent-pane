@@ -1,5 +1,5 @@
 import type { ApiClient } from '../../../preload/api.d.ts'
-import type { SettingsSnapshot } from '@shared/settings-contract.ts'
+import type { SettingsSecurityPatch, SettingsSnapshot } from '@shared/settings-contract.ts'
 import {
   inputControl,
   selectControl,
@@ -22,15 +22,15 @@ import {
   sanitizeTrustedPackageRegistries,
 } from '@shared/trusted-package-registries.ts'
 import { parseProductionTargets, sanitizeProductionTargets } from '@shared/production-targets.ts'
-import { DEFAULT_SAFETY_MODEL } from '@shared/lm-studio-defaults.ts'
 import { openEnvironmentSetupReview } from '../environment-setup.ts'
 
 export interface SecuritySection {
   load(snapshot: SettingsSnapshot): void
+  collect(data: FormData, dirty: ReadonlySet<string>): SettingsSecurityPatch
   save(data: FormData, dirty: ReadonlySet<string>): Promise<void>
 }
 
-/** Guarded preferences remain on the dedicated security API. */
+/** Collect dirty preferences; trust lists retain their individual save paths. */
 export function createSecuritySection(
   form: HTMLFormElement,
   api: ApiClient,
@@ -63,23 +63,6 @@ export function createSecuritySection(
       void refreshSuggestedSettings()
     })
   })
-  const names = [
-    'localServerUrl',
-    'safetyModel',
-    'reviewModel',
-    'safetyClassifierEnabled',
-    'safetyExternalDenyThreshold',
-    'autoRunSandboxCommands',
-    'cursorHooksEnabled',
-    'mcpAutoAllowReadOnly',
-    'defaultReadonlyMode',
-    'webAllowedOrigins',
-    'webAllowUserApproval',
-    'approvedProviderHosts',
-    'providerAllowUserApproval',
-    'trustedShellCommands',
-    'shellAutoApprovalLevel',
-  ]
   return {
     load(snapshot): void {
       textareaControl(form, 'webAllowedOrigins').value = (
@@ -113,60 +96,40 @@ export function createSecuritySection(
           inputControl(form, 'safetyExternalDenyThreshold').value,
         ).toFixed(2)
     },
-    async save(data, dirty): Promise<void> {
-      if (names.some((name) => dirty.has(name))) {
-        // Preserve security changes made while this dialog was open.
-        const latest = await api.settings.getSnapshot(),
-          routing = readModels()
-        const checked = (name: string, fallback: boolean): boolean =>
-          dirty.has(name) ? data.get(name) === 'on' : fallback
-        await api.settings.setSecurity({
-          localServerUrl: dirty.has('localServerUrl')
-            ? getLocalUrl()
-            : (latest.localServerUrl ?? ''),
-          safetyModel: dirty.has('safetyModel')
-            ? routing.safetyModel
-            : (latest.safetyModel ?? DEFAULT_SAFETY_MODEL),
-          reviewModel: dirty.has('reviewModel') ? routing.reviewModel : (latest.reviewModel ?? ''),
-          safetyClassifierEnabled: checked(
-            'safetyClassifierEnabled',
-            latest.safetyClassifierEnabled ?? true,
-          ),
-          safetyExternalDenyThreshold: dirty.has('safetyExternalDenyThreshold')
-            ? Number(formDataString(data, 'safetyExternalDenyThreshold'))
-            : (latest.safetyExternalDenyThreshold ?? 1),
-          autoRunSandboxCommands: checked(
-            'autoRunSandboxCommands',
-            latest.autoRunSandboxCommands ?? true,
-          ),
-          cursorHooksEnabled: checked('cursorHooksEnabled', latest.cursorHooksEnabled ?? false),
-          mcpAutoAllowReadOnly: checked(
-            'mcpAutoAllowReadOnly',
-            latest.mcpAutoAllowReadOnly ?? false,
-          ),
-          defaultReadonlyMode: checked('defaultReadonlyMode', latest.defaultReadonlyMode ?? false),
-          webAllowedOrigins: dirty.has('webAllowedOrigins')
-            ? parseWebAllowedOrigins(data.get('webAllowedOrigins'))
-            : (latest.webAllowedOrigins ?? [...DEFAULT_WEB_ALLOWED_ORIGINS]),
-          webAllowUserApproval: checked(
-            'webAllowUserApproval',
-            latest.webAllowUserApproval ?? true,
-          ),
-          approvedProviderHosts: dirty.has('approvedProviderHosts')
-            ? parseApprovedProviderHosts(data.get('approvedProviderHosts'))
-            : (latest.approvedProviderHosts ?? []),
-          providerAllowUserApproval: checked(
-            'providerAllowUserApproval',
-            latest.providerAllowUserApproval ?? true,
-          ),
-          trustedShellCommands: dirty.has('trustedShellCommands')
-            ? parseTrustedCommands(formDataString(data, 'trustedShellCommands'))
-            : (latest.trustedShellCommands ?? []),
-          shellAutoApprovalLevel: dirty.has('shellAutoApprovalLevel')
-            ? sanitizeAutoApprovalLevel(data.get('shellAutoApprovalLevel'))
-            : sanitizeAutoApprovalLevel(latest.shellAutoApprovalLevel),
-        })
+    collect(data, dirty): SettingsSecurityPatch {
+      const patch: SettingsSecurityPatch = {}
+      const routing = readModels()
+      for (const key of [
+        'safetyClassifierEnabled',
+        'autoRunSandboxCommands',
+        'cursorHooksEnabled',
+        'mcpAutoAllowReadOnly',
+        'defaultReadonlyMode',
+        'webAllowUserApproval',
+        'providerAllowUserApproval',
+      ] as const) {
+        if (dirty.has(key)) patch[key] = data.get(key) === 'on'
       }
+      if (dirty.has('localServerUrl')) patch.localServerUrl = getLocalUrl()
+      if (dirty.has('safetyModel')) patch.safetyModel = routing.safetyModel
+      if (dirty.has('reviewModel')) patch.reviewModel = routing.reviewModel
+      if (dirty.has('safetyExternalDenyThreshold'))
+        patch.safetyExternalDenyThreshold = Number(
+          formDataString(data, 'safetyExternalDenyThreshold'),
+        )
+      if (dirty.has('webAllowedOrigins'))
+        patch.webAllowedOrigins = parseWebAllowedOrigins(data.get('webAllowedOrigins'))
+      if (dirty.has('approvedProviderHosts'))
+        patch.approvedProviderHosts = parseApprovedProviderHosts(data.get('approvedProviderHosts'))
+      if (dirty.has('trustedShellCommands'))
+        patch.trustedShellCommands = parseTrustedCommands(
+          formDataString(data, 'trustedShellCommands'),
+        )
+      if (dirty.has('shellAutoApprovalLevel'))
+        patch.shellAutoApprovalLevel = sanitizeAutoApprovalLevel(data.get('shellAutoApprovalLevel'))
+      return patch
+    },
+    async save(data, dirty): Promise<void> {
       if (dirty.has('trustedSshHosts'))
         await api.settings.set(
           'trustedSshHosts',

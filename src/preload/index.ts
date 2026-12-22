@@ -1440,6 +1440,7 @@ const api: ApiClient = {
   settings: {
     getSnapshot: () => ipcRenderer.invoke('settings:get-snapshot'),
     update: (changes) => ipcRenderer.invoke('settings:update', changes),
+    savePreferences: (intent) => ipcRenderer.invoke('settings:save-preferences', intent),
     get: (key: string) => ipcRenderer.invoke('settings:get', key),
     set: (key: string, value: unknown) => ipcRenderer.invoke('settings:set', key, value),
     setSecurity: (prefs: {
