@@ -255,3 +255,81 @@ export function buildGateReport(
 export function gateEvidenceLinks(detailsUrl: string | null, summary: string | null): string[] {
   return [...(detailsUrl ? [detailsUrl] : []), ...(summary?.match(/https:\/\/[^\s<>]+/g) ?? [])]
 }
+type Snapshot = { manifestText: string; readRecord: (path: string) => string }
+type Entry = z.infer<typeof gateManifestSchema>[number]
+type GateWindow = GateReport & {
+  window: {
+    manifests: number
+    observations: number
+    distinctAttempts: number
+    repeated: number
+    lostRecords: number
+  }
+}
+
+/** Oldest to newest. Each attempt keeps its final observation, even if evidence disappeared. */
+export function buildGateWindow(snapshots: readonly Snapshot[]): GateWindow {
+  if (!snapshots.length) throw new Error('A gate window requires at least one manifest')
+  const identities = new Map<string, Entry>()
+  const observations = new Map<string, { entry: Entry; readRecord: Snapshot['readRecord'] }>()
+  const recorded = new Map<string, Entry>()
+  let count = 0
+  for (const { manifestText, readRecord } of snapshots) {
+    const entries = safeJsonParse(manifestText, decodeWithSchema(gateManifestSchema))
+    if (!entries) throw new Error('Invalid gate manifest')
+    const seen = new Set<string>()
+    for (const entry of entries) {
+      const key = entry.runId + '/' + entry.attempt
+      if (
+        !/^[1-9]\d*$/.test(entry.runId) ||
+        !/^[1-9]\d*$/.test(entry.attempt) ||
+        !Number.isSafeInteger(Number(entry.attempt))
+      ) {
+        throw new Error('Invalid run identity: ' + key)
+      }
+      if (seen.has(key)) throw new Error('Duplicate run attempt: ' + key)
+      seen.add(key)
+      const identity = identities.get(entry.runId)
+      if (identity && (identity.head !== entry.head || identity.createdAt !== entry.createdAt)) {
+        throw new Error('Conflicting run identity: ' + key)
+      }
+      identities.set(entry.runId, entry)
+      if (entry.record) {
+        const previous = recorded.get(key)
+        if (
+          previous &&
+          (entry.sha256 !== previous.sha256 ||
+            JSON.stringify(entry.classifications ?? []) !==
+              JSON.stringify(previous.classifications ?? []))
+        ) {
+          throw new Error('Conflicting evidence: ' + key)
+        }
+        recorded.set(key, entry)
+      }
+      observations.set(key, { entry, readRecord })
+      count++
+    }
+  }
+  // Use run/attempt as the lookup key. Local filenames can repeat in different directories.
+  let lostRecords = 0
+  const manifest = Array.from(observations, ([key, { entry }]) => {
+    if (entry.record) return { ...entry, record: key }
+    if (recorded.has(key)) lostRecords++
+    return entry
+  })
+  const report = buildGateReport(JSON.stringify(manifest), (key) => {
+    const selected = observations.get(key)
+    if (!selected?.entry.record) throw new Error('Missing record: ' + key)
+    return selected.readRecord(selected.entry.record)
+  })
+  return {
+    ...report,
+    window: {
+      manifests: snapshots.length,
+      observations: count,
+      distinctAttempts: observations.size,
+      repeated: count - observations.size,
+      lostRecords,
+    },
+  }
+}
