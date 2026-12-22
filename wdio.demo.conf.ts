@@ -12,6 +12,7 @@ import { buildMobileAssets } from './scripts/mobile-build.mts'
 import { MOBILE_CONTENT_SECURITY_POLICY } from './src/shared/mobile-content-security-policy.ts'
 import { mobileAssetRoutes } from './src/shared/mobile-asset-routes.ts'
 import { loadRemoteAssets } from './src/main/services/mobile/remote-assets.ts'
+import { CHATGPT_CALLBACK_PAGE } from './src/main/services/providers/chatgpt-plan-oauth.ts'
 import { createRemoteChatFixture } from './tests/demo/helpers/remote-chat-fixture.ts'
 import { installPageViewport } from './tests/demo/helpers/page-viewport.ts'
 import { DEMO_CHROME_PIN } from './scripts/lib/demo-chrome.mts'
@@ -84,6 +85,15 @@ async function startDemoServer(): Promise<void> {
       return
     }
     if (remoteFixture(pathname, request, response)) return
+    if (pathname === '/fixtures/chatgpt-callback') {
+      // Render the shipped fallback over loopback. A top-level data URL can
+      // be blocked by the browser, and the real page tries to close its tab.
+      const page = CHATGPT_CALLBACK_PAGE.replace(/<script>[\s\S]*?<\/script>/, '')
+      response
+        .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+        .end(page)
+      return
+    }
     if (pathname === '/mobile-fixture/reset') {
       mobileStep = 0
       mobileText = ''
