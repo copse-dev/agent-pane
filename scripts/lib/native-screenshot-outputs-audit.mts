@@ -149,7 +149,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     filenames: ['settings-automation-form-page-2.png', 'settings-automation-form.png'],
   },
   'tests/e2e/settings-classifiers-install.e2e.ts': {
-    sourceSha256: 'b6c290b2aba9a12d367d1a06e67630e35e90dcd32d2eb2bee367b9ac395c9cf2',
+    sourceSha256: '3ebb4b3c1ec865f891b339a78240166dac48b1cdc50a5fadfccbd475314260d9',
     filenames: [
       'settings-classifiers-install-bad-revision.png',
       'settings-classifiers-install-no-space.png',
