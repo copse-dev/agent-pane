@@ -32,21 +32,29 @@ export function attachTableCopyButtons(root: ParentNode): void {
     'table:not(.stream-table-forming):not([data-copy-attached])',
   )
   for (const table of tables) {
-    const parent = table.parentNode
+    // Reuse the renderer's keyboard-scrollable region. Nesting a second
+    // scroller would leave the first one focused but with no scroll range.
+    const container = table.parentElement
+    const region =
+      container?.matches('div.table-wrapper.table-copy-scroll') && container.childElementCount === 1
+        ? container
+        : null
+    const block = region ?? table
+    const parent = block.parentNode
     if (!parent) continue
 
     table.dataset['copyAttached'] = 'true'
 
     const shell = el('div', { class: 'table-copy-shell' })
-    parent.insertBefore(shell, table)
+    parent.insertBefore(shell, block)
     // A wide table (e.g. a long unbroken URL) scrolls inside this container
     // instead of stretching the whole conversation column. The copy button
     // stays outside it so it stays pinned while the table scrolls.
-    const scroll = el('div', { class: 'table-copy-scroll' })
-    shell.append(scroll)
+    const destination = region ? shell : el('div', { class: 'table-copy-scroll' })
+    if (!region) shell.append(destination)
     // Both parents must already be connected for a state-preserving move.
-    if (typeof scroll.moveBefore === 'function') scroll.moveBefore(table, null)
-    else scroll.append(table)
+    if (typeof destination.moveBefore === 'function') destination.moveBefore(block, null)
+    else destination.append(block)
 
     const copyBtn = el(
       'button',
