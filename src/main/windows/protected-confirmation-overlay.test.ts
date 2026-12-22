@@ -401,6 +401,91 @@ it('defers a window that loses focus while the view is loading, before it steals
   assert.equal(owner.views.size, 0)
 })
 
+it('reviews a fetch in the isolated view and shows only the available origin scope', async (t) => {
+  const { chooseNativeShellApproval } = await import('./desktop-shell-approval.ts')
+  const { webApprovalDetails } = await import('@shared/approval-copy.ts')
+  const owner = new Owner()
+  const sender = asElectronSender(owner.webContents)
+  const origin = 'https://review.example:443'
+  const url = 'https://review.example/a?change=1'
+  const { initApproval, requestApproval, setApprovalHandler } =
+    await import('../services/approval.ts')
+  const { BrowserWindow, ipcMain } = await import('electron')
+  const win = BrowserWindow.fromWebContents(sender)
+  assert.ok(win)
+  const native = t.mock.fn(async () => false)
+  initApproval(win, ipcMain, () => (): void => {}, native, chooseNativeShellApproval)
+  t.after(() => {
+    setApprovalHandler(null)
+  })
+  const openProtected = handlers.get('approval:open-protected')
+  assert.ok(openProtected)
+  const event = { sender: owner.webContents, senderFrame: owner.webContents.mainFrame }
+  interface Notice {
+    id: string
+    protectedGrantReview: boolean
+    bodyFooter: string
+  }
+  let notice = Promise.withResolvers<Notice>()
+  t.mock.method(owner.webContents, 'send', (channel: string, payload: Notice) => {
+    if (channel === 'agent:approval-request') notice.resolve(payload)
+  })
+  const web = {
+    type: 'web',
+    cause: 'web-origin',
+    scope: 'external',
+    interactiveClientApproval: 'once',
+    title: 'Allow web origin?',
+    subject: origin,
+    ...webApprovalDetails(origin, url, true),
+  } as const
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock)
+  for (const choice of ['once', 'remember', 'deny', 'close'] as const) {
+    // The turn host removes the remember fields but retains the original footer.
+    const offersRemember = choice === 'remember'
+    notice = Promise.withResolvers<Notice>()
+    const result = requestApproval(
+      offersRemember
+        ? { ...web, allowRemember: true, rememberLabel: 'Always allow ' + origin }
+        : web,
+    )
+    const { id, protectedGrantReview, bodyFooter } = await notice.promise
+    assert.equal(bodyFooter, webApprovalDetails(origin, url, offersRemember).bodyFooter)
+    assert.equal(protectedGrantReview, true)
+    owner.focused = false
+    assert.equal(await openProtected(event, id), 'deferred')
+    assert.equal(owner.views.size, 0)
+    owner.focused = true
+    const completed = openProtected(event, id)
+    await Promise.resolve()
+    const { webContents } = viewOf(owner)
+    webContents.emit('did-finish-load')
+    const page = webContents.pages[0]
+    assert.ok(page)
+    assert.ok(page.detail.includes(url))
+    assert.ok(page.detail.includes(origin))
+    assert.equal(page.detail.includes('Always allow'), offersRemember)
+    assert.deepEqual(
+      page.choices?.map((c) => c.id),
+      offersRemember ? ['once', 'remember'] : ['once'],
+    )
+    if (choice === 'close') webContents.close()
+    else if (choice === 'deny') invoke(webContents, 'decide', [false, 1])
+    else {
+      assert.equal(invoke(webContents, 'presented', [1]), true)
+      clock += PROTECTED_CONFIRMATION_SETTLE_MS
+      invoke(webContents, 'decide', [choice, 1])
+    }
+    await completed
+    const answer = await result
+    assert.equal(answer.approved, choice === 'once' || choice === 'remember')
+    assert.equal(answer.remember, offersRemember)
+    assert.equal(native.mock.callCount(), 0)
+    assert.equal(owner.views.size, 0)
+  }
+})
+
 for (const blockedBy of ['an unfocused window', 'an existing protected view'] as const) {
   it(`asks for a retry when a terminal confirmation is blocked by ${blockedBy}`, async () => {
     const { confirmProtectedAction } = await runtime

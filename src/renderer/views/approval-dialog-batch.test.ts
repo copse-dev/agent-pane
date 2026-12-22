@@ -1015,6 +1015,33 @@ describe('approval dialog coalescing', () => {
     cancel('deferred-shell')
   })
 
+  it('waits for focus and retries a deferred origin without a renderer prompt', async (t) => {
+    let focused = false
+    t.mock.method(document, 'hasFocus', () => focused)
+    deferNext()
+    emit({
+      id: 'fetch',
+      type: 'web',
+      threadId: 'focused',
+      protectedGrantReview: true,
+      title: 'Allow web origin?',
+      body: 'https://review.example/a',
+    })
+    fireWindow()
+    assert.equal(responses.length, 0)
+    focused = true
+    window.dispatchEvent(new window.Event('focus'))
+    await Promise.resolve()
+    assert.equal(responses.length, 1)
+    window.dispatchEvent(new window.Event('focus'))
+    assert.deepEqual(
+      responses.map((r) => r.id),
+      ['fetch', 'fetch'],
+    )
+    assert.equal(spy.showCalls, 0)
+    cancel('fetch')
+  })
+
   it('does not mix protected shell requests into an ordinary batch', (t) => {
     t.mock.method(document, 'hasFocus', () => true)
     emit({ id: 'ordinary', type: 'mcp' })
