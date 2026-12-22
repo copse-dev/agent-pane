@@ -75,7 +75,15 @@ describe('the host side of the SSH worker', () => {
     const ok = run(unpackArgv(node, dir, worker.hash), worker.archive.toString('base64'))
     assert.equal(ok.code, 0, ok.stderr)
     assert.equal(readFileSync(join(dir, 'ssh-worker.cjs'), 'utf8'), 'worker')
-    assert.equal(statSync(join(dir, 'node_modules/pkg/bin')).mode & 0o777, 0o755)
+    // A host may use a private umask. Compare with an ordinary file created
+    // under the same policy without reading or changing the process umask.
+    const reference = join(dir, 'mode-reference')
+    writeFileSync(reference, '', { mode: 0o755 })
+    const permitted = statSync(reference).mode & 0o777
+    const executable = statSync(join(dir, 'node_modules/pkg/bin')).mode & 0o777
+    assert.equal(executable & 0o700, 0o700)
+    assert.equal(executable, permitted)
+    assert.equal(statSync(join(dir, 'ssh-worker.cjs')).mode & 0o777, permitted & 0o644)
 
     const damaged = run(
       unpackArgv(node, join(scratch, 'damaged'), '0'.repeat(64)),
