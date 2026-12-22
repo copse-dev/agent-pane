@@ -969,6 +969,7 @@ export function mountInputBar(
   const checkoutPreparations = new Set<string>()
   const checkoutErrors = new Map<string, string>()
   let automaticCheckoutMode: 'shared' | 'worktree' = 'shared'
+  let automaticMayDefer = false
   let automaticCheckoutPreviewSeq = 0
 
   // Action text and description attribution use the undecorated name supplied
@@ -1216,10 +1217,12 @@ export function mountInputBar(
     if (!thread || thread.messages.length > 0 || thread.worktreeChoice) return
     const model = footerChatModel()
     let next: 'shared' | 'worktree' = 'shared'
+    let mayDefer = false
     if (activeProjectId) {
       try {
         const preview = await api.agent.previewCheckout(activeProjectId, 'automatic', model)
         next = preview.checkoutMode === 'worktree' ? 'worktree' : 'shared'
+        mayDefer = next === 'worktree' && preview.mayDefer === true
       } catch {
         // Main performs the authoritative check. Preview degrades to shared
         // when Git cannot be inspected rather than promising isolation.
@@ -1227,6 +1230,7 @@ export function mountInputBar(
     }
     if (seq !== automaticCheckoutPreviewSeq) return
     automaticCheckoutMode = next
+    automaticMayDefer = mayDefer
     updateCheckoutControl()
   }
 
@@ -1250,9 +1254,20 @@ export function mountInputBar(
       return
     }
     checkoutBtn.disabled = checkoutPreparationInProgress
+    const selectedCheckout = checkoutChoice(thread.id)
+    const deferred =
+      !checkoutPreparationInProgress && selectedCheckout === 'automatic' && automaticMayDefer
+    const description = deferred
+      ? 'Copse can start by reading your checkout. It creates an isolated worktree for edits, or sooner if the base branch needs updating.'
+      : null
+    setTooltip(checkoutBtn, description)
+    if (description) checkoutBtn.setAttribute('aria-description', description)
+    else checkoutBtn.removeAttribute('aria-description')
     checkoutBtn.textContent = checkoutPreparationInProgress
       ? 'Preparing checkout…'
-      : checkoutLabel(checkoutChoice(thread.id))
+      : deferred
+        ? 'Worktree as needed'
+        : checkoutLabel(selectedCheckout)
   }
 
   function hideCheckoutError(): void {
@@ -3300,6 +3315,7 @@ export function mountInputBar(
     onThreadPlacementsChange(updatePlacementChip),
     store.on('settings_changed', () => {
       void refreshThreadPlacements(api)
+      void refreshAutomaticCheckoutPreview()
       void refreshContainerRunsSetting()
       void refreshPlanModeSetting()
       modelPicker.refresh()

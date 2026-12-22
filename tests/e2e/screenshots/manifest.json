@@ -6365,6 +6365,14 @@
       "sha256": "ff00d728c0802a20aee551e9b3fd6640448df0a3294e278affbdeb7484b29282",
       "bytes": 19306
     },
+    "thread-deferred-worktree-preview-help.png": {
+      "sha256": "76c64f3db5349f4f34df1754c9a449b116c1d181393b553f4ed07677fd5a310e",
+      "bytes": 317913
+    },
+    "thread-deferred-worktree-preview.png": {
+      "sha256": "4d0ebcedacbab0f0ec3c2b77d9c0976d37240e031430ff03f8d100ec43956ae3",
+      "bytes": 288477
+    },
     "thread-deferred-worktree-reading-composer.png": {
       "sha256": "2f7c298595d4a27014d16c2345a461ac4755c0dbc7a4663bb8d2e652dc2a78fd",
       "bytes": 19479

@@ -382,7 +382,10 @@ const defaultDependencies: ThreadCheckoutTransactionDependencies = {
 }
 
 export function createThreadCheckoutPreview(
-  dependencies: Pick<ThreadCheckoutTransactionDependencies, 'getProject' | 'inspect'>,
+  dependencies: Pick<
+    ThreadCheckoutTransactionDependencies,
+    'getProject' | 'inspect' | 'getDeferredWorktreesEnabled' | 'canDeferAcpModel'
+  >,
 ): (input: PreviewThreadCheckoutInput) => Promise<ThreadCheckoutPreview> {
   return async (input) => {
     const project = dependencies.getProject(input.projectId)
@@ -398,11 +401,21 @@ export function createThreadCheckoutPreview(
     const isLocal = !project.sshHost && !(input.model && isRemoteAgentModel(input.model))
     const inspection = await dependencies.inspect(project, isLocal)
     const decision = decideThreadWorktreePolicy({
+      deferredWorktreesEnabled: dependencies.getDeferredWorktreesEnabled(),
       choice: input.choice,
       ...(project.worktreeMode ? { projectMode: project.worktreeMode } : {}),
       isLocal,
       ...inspection,
     })
+    // A base can still be selected or fall behind before send. Leave its
+    // resolution and freshness check to the first-message transaction.
+    if (
+      decision.checkoutMode === 'worktree' &&
+      decision.deferAllocation &&
+      canDeferAllocation(input.model, dependencies.canDeferAcpModel, isLocal)
+    ) {
+      return { checkoutMode: 'worktree', mayDefer: true }
+    }
     return { checkoutMode: decision.checkoutMode }
   }
 }

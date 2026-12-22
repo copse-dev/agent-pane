@@ -1173,6 +1173,76 @@ describe('input bar first-message checkout', () => {
     assert.equal(choice.textContent, 'Isolated worktree')
   })
 
+  it('explains a deferred worktree until the user explicitly chooses isolation', async () => {
+    const store = createStore({
+      workspaceRoot: '/repo',
+      projects: [{ id: 'project-1', name: 'Project', path: '/repo' }],
+      activeProjectId: 'project-1',
+      activeThreadId: 'thread-1',
+      threads: [thread()],
+    })
+    const host = document.createElement('div')
+    document.body.append(host)
+    mountInputBar(
+      host,
+      store,
+      createApi({
+        currentBranch: 'main',
+        onPreviewCheckout: async () => ({ checkoutMode: 'worktree', mayDefer: true }),
+      }),
+    )
+    await flush()
+    const button = host.querySelector<HTMLButtonElement>('.footer-checkout-btn')
+    assert.ok(button)
+    assert.equal(button.textContent, 'Worktree as needed')
+    assert.match(button.dataset['tooltip'] ?? '', /reading your checkout/)
+    assert.equal(button.getAttribute('aria-description'), button.dataset['tooltip'])
+    button.click()
+    const isolated = host.querySelector<HTMLButtonElement>('[data-checkout-choice="worktree"]')
+    assert.ok(isolated)
+    isolated.click()
+    assert.equal(button.textContent, 'Isolated worktree')
+    assert.equal(button.hasAttribute('aria-description'), false)
+    assert.equal(button.hasAttribute('data-tooltip'), false)
+  })
+
+  it('drops a deferred preview when settings change, ignoring an older response', async () => {
+    const store = createStore({
+      workspaceRoot: '/repo',
+      projects: [{ id: 'project-1', name: 'Project', path: '/repo' }],
+      activeProjectId: 'project-1',
+      activeThreadId: 'thread-1',
+      threads: [thread()],
+    })
+    const host = document.createElement('div')
+    document.body.append(host)
+    const older = deferred<ThreadCheckoutPreview>()
+    let preview: () => Promise<ThreadCheckoutPreview> = async () => ({
+      checkoutMode: 'worktree',
+      mayDefer: true,
+    })
+    mountInputBar(
+      host,
+      store,
+      createApi({ currentBranch: 'main', onPreviewCheckout: () => preview() }),
+    )
+    await flush()
+    const button = host.querySelector<HTMLButtonElement>('.footer-checkout-btn')
+    assert.ok(button)
+    assert.equal(button.textContent, 'Worktree as needed')
+    preview = (): Promise<ThreadCheckoutPreview> => older.promise
+    store.emit('git_branch_changed')
+    preview = async (): Promise<ThreadCheckoutPreview> => ({ checkoutMode: 'worktree' })
+    store.emit('settings_changed')
+    await flush()
+    assert.equal(button.textContent, 'Isolated worktree')
+    older.resolve({ checkoutMode: 'worktree', mayDefer: true })
+    await flush()
+    assert.equal(button.textContent, 'Isolated worktree')
+    assert.equal(button.hasAttribute('aria-description'), false)
+    assert.equal(button.hasAttribute('data-tooltip'), false)
+  })
+
   it('does not refresh the checkout preview after the picker is hidden', async () => {
     let previews = 0
     let branchReads = 0
