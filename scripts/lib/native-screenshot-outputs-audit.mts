@@ -181,7 +181,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/settings-provider-hosts.e2e.ts': {
-    sourceSha256: '71e7eb052280f9c1f2596e8a96c0729efaa0e5b5611334061f33c012785584e2',
+    sourceSha256: '7ff5347cb2b05ca314617b24a096189760c7bd1e6784578b49d2ed9a9eecf064',
     filenames: [
       'settings-provider-hosts-page-2.png',
       'settings-provider-hosts.png',

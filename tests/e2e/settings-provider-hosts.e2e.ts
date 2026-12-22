@@ -108,18 +108,37 @@ describe('provider host allowlist settings', () => {
       await $('#settings-dialog button[data-section="permissions"]').click()
     }
     await open()
-    const appended = [...hosts, 'new-host.test']
-    for (const [index, next] of [appended, appended.slice(1), []].entries()) {
-      const field = $('#settings-dialog textarea[name="approvedProviderHosts"]')
-      await field.setValue(next.join('\n'))
+    const selector = '#settings-dialog textarea[name="approvedProviderHosts"]'
+    assert.equal(await $(selector).getValue(), hosts.join('\n'))
+    const added = 'new-host.test'
+    const appended = [...hosts, added]
+    // Exercise small edits to the seeded list. Retyping every host on every
+    // save can exhaust a WebDriver command timeout on a busy runner.
+    for (const [edit, next] of [
+      ['append', appended],
+      ['remove first', appended.slice(1)],
+      ['clear', []],
+    ] as const) {
+      const field = $(selector)
+      if (edit === 'append') {
+        await field.addValue('\n' + added)
+      } else if (edit === 'remove first') {
+        await browser.execute((name) => {
+          const list = document.querySelector<HTMLTextAreaElement>(name)
+          if (!list) throw new Error('Provider hosts field missing')
+          list.focus()
+          list.setSelectionRange(0, list.value.indexOf('\n') + 1)
+        }, selector)
+        await browser.keys('Backspace')
+      } else {
+        await field.clearValue()
+      }
+      assert.equal(await field.getValue(), next.join('\n'))
       await $('#settings-dialog button[type="submit"]').click()
       await $('#settings-dialog').waitForDisplayed({ timeout: 30_000, reverse: true })
       await open()
-      assert.equal(
-        await $('#settings-dialog textarea[name="approvedProviderHosts"]').getValue(),
-        next.join('\n'),
-      )
-      if (index === 0) {
+      assert.equal(await $(selector).getValue(), next.join('\n'))
+      if (edit === 'append') {
         await saveSettingsSection(
           'fieldset:has(textarea[name="approvedProviderHosts"])',
           'settings-provider-hosts-long-list.png',
@@ -129,6 +148,6 @@ describe('provider host allowlist settings', () => {
     await browser.reloadSession()
     await $('.prompt-input').waitForDisplayed({ timeout: 30_000 })
     await open()
-    assert.equal(await $('#settings-dialog textarea[name="approvedProviderHosts"]').getValue(), '')
+    assert.equal(await $(selector).getValue(), '')
   })
 })
