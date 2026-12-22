@@ -298,6 +298,7 @@ import {
   isAutomationFailureCode,
   isAutomationPendingStart,
   isBestValueChatModel,
+  isBlankDiscardRefusal,
   isBlankThread,
   isChatGptPlanModel,
   isConfirmationDeclined,
@@ -309,6 +310,7 @@ import {
   isHumanUserPrompt,
   isLocalModel,
   isProjectSwitchInFlight,
+  isPrunableBlankThread,
   isRasterImagePath,
   isReasoningLevel,
   isRemoteAgentModel,
@@ -504,9 +506,10 @@ import {
   updateQueuedMessageText,
   updateToolCall,
   upsertAgent,
+  watchSessionThreadDrafts,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-YGZVPZUR.js";
+} from "./chunk-LHM5CKRR.js";
 import "./chunk-LAV3OMVH.js";
 import {
   init_actions,
@@ -4517,11 +4520,53 @@ var init_fork_thread3 = __esm({
 });
 
 // src/renderer/controller/delete-thread.ts
-async function deleteThreadAfterNativeReview(store2, api2, projectId, threadId) {
+async function deleteThreadAfterNativeReview(store2, api2, projectId, threadId, mode) {
   await flushPendingThreadPersistence();
-  await api2.threads.delete(projectId, threadId);
-  acknowledgeThreadDeletion(projectId, threadId);
-  deleteThread(store2, threadId);
+  const currentProject = () => store2.getState().activeProjectId === projectId;
+  if (!currentProject()) return;
+  const remove = async (id) => {
+    if (mode === "blank-only") await api2.threads.delete(projectId, id, mode);
+    else await api2.threads.delete(projectId, id);
+    acknowledgeThreadDeletion(projectId, id);
+    if (currentProject()) deleteThread(store2, id, "single");
+  };
+  const children = mode === "blank-only" ? [] : store2.getState().threads.filter(
+    (row2) => row2.sideChat?.parentThreadId === threadId && row2.archivedAt == null
+  );
+  await remove(threadId);
+  for (const child of children) {
+    if (!currentProject()) return;
+    const current = store2.getState().threads.find((row2) => row2.id === child.id);
+    if (current?.sideChat?.parentThreadId !== threadId || current.archivedAt != null) continue;
+    await remove(child.id);
+  }
+}
+async function closeThreadFromShortcut(store2, api2, composer, confirmDelete) {
+  if (composer.inert) return;
+  const { activeThreadId: id, activeProjectId: project, threads } = store2.getState();
+  if (!id || !project || threads.length <= 1) return;
+  const selected = () => store2.getState().activeProjectId === project && store2.getState().activeThreadId === id;
+  const thread = threads.find((row2) => row2.id === id);
+  if (!thread) return;
+  if (thread.title === "New Thread" && isPrunableBlankThread(store2, thread)) {
+    store2.emit("composer_draft_flush");
+    const current = store2.getState().threads.find((row2) => row2.id === id);
+    if (!current || !selected()) return;
+    if (isPrunableBlankThread(store2, current)) {
+      composer.inert = true;
+      try {
+        await deleteThreadAfterNativeReview(store2, api2, project, id, "blank-only");
+        return;
+      } catch (error) {
+        if (!isBlankDiscardRefusal(error)) throw error;
+      } finally {
+        composer.inert = false;
+      }
+    }
+  }
+  if (selected() && await confirmDelete() && selected()) {
+    await deleteThreadAfterNativeReview(store2, api2, project, id);
+  }
 }
 var init_delete_thread = __esm({
   "src/renderer/controller/delete-thread.ts"() {
@@ -55362,7 +55407,7 @@ async function handleFileDrop(e, handlers3, api2, workspaceRoot, owner = null) {
   const files = Array.from(e.dataTransfer?.files ?? []);
   await attachFiles(files, handlers3, api2, workspaceRoot, owner);
 }
-function bindFileDropTarget(el2, getHandlers, api2, getContext) {
+function bindFileDropTarget(el2, getHandlers, api2, getContext, trackIntake = (work) => work()) {
   const onDragOver = (e) => {
     if (!getHandlers()) return;
     e.preventDefault();
@@ -55379,7 +55424,7 @@ function bindFileDropTarget(el2, getHandlers, api2, getContext) {
     const handlers3 = getHandlers();
     if (!handlers3) return;
     const { workspaceRoot, owner } = getContext();
-    void handleFileDrop(e, handlers3, api2, workspaceRoot, owner);
+    void trackIntake(() => handleFileDrop(e, handlers3, api2, workspaceRoot, owner));
   };
   el2.addEventListener("dragover", onDragOver, true);
   el2.addEventListener("dragleave", onDragLeave, true);
@@ -60597,6 +60642,23 @@ ${description}
     hideImageCompatibilityWarning();
   }
   const draftAttachmentsByThread = /* @__PURE__ */ new Map();
+  let pendingAttachmentIntake = 0;
+  async function whileAttaching(work) {
+    pendingAttachmentIntake += 1;
+    try {
+      return await work();
+    } finally {
+      pendingAttachmentIntake -= 1;
+    }
+  }
+  const stopWatchingSessionDrafts = watchSessionThreadDrafts(store2, (threadId) => {
+    const active2 = threadId === activeComposerThreadId;
+    if (active2 && composer.expandedValue() !== "") return true;
+    const draft = active2 ? snapshotDraftAttachments() : draftAttachmentsByThread.get(threadId);
+    return pendingAttachmentIntake > 0 || recordingChips.childElementCount > 0 || draft !== void 0 && [draft.files, draft.images, draft.videos, draft.archives, draft.threads, draft.shells].some(
+      (items) => items.length > 0
+    );
+  });
   function emptyDraftAttachments() {
     return {
       files: [],
@@ -61844,12 +61906,14 @@ ${reply}`);
   const onFileInputChange = () => {
     const files = Array.from(fileInput.files ?? []);
     if (files.length === 0) return;
-    void attachFiles(
-      files,
-      attachmentHandlers,
-      api2,
-      store2.getState().workspaceRoot,
-      getActiveThreadOwner(store2)
+    void whileAttaching(
+      () => attachFiles(
+        files,
+        attachmentHandlers,
+        api2,
+        store2.getState().workspaceRoot,
+        getActiveThreadOwner(store2)
+      )
     );
     fileInput.value = "";
   };
@@ -61866,7 +61930,8 @@ ${reply}`);
       }
       const blob = img.getAsFile();
       if (!blob) return;
-      void readAsDataUrl2(blob).then((dataUrl) => {
+      void whileAttaching(async () => {
+        const dataUrl = await readAsDataUrl2(blob);
         addImageChip(dataUrl, blob.type);
       });
       return;
@@ -61885,7 +61950,8 @@ ${reply}`);
     () => ({
       workspaceRoot: store2.getState().workspaceRoot,
       owner: getActiveThreadOwner(store2)
-    })
+    }),
+    whileAttaching
   );
   initMentionPicker({
     input: composer,
@@ -62117,6 +62183,7 @@ ${reply}`);
       window.removeEventListener("beforeunload", stopContextEstimates);
       stopContextEstimates();
       draftAutosave.cancel();
+      stopWatchingSessionDrafts();
       if (activeComposerThreadId) {
         setThreadDraftPrompt(store2, activeComposerThreadId, composer.expandedValue());
       }
@@ -62160,6 +62227,7 @@ ${reply}`);
 var IMAGE_DETAIL_LABELS, STOP_PENDING_TIMEOUT_MS, STOP_SHORTCUT_PASSTHROUGH_KEYS;
 var init_input_bar = __esm({
   "src/renderer/views/input-bar.ts"() {
+    init_thread_helpers();
     init_thread_machine_placement();
     init_client_action_offers();
     init_last_exchange();
@@ -95043,17 +95111,17 @@ function registerKeyboardShortcuts() {
   });
 }
 async function confirmDeleteThread() {
-  const { activeThreadId, activeProjectId, threads } = store.getState();
-  if (!activeThreadId || !activeProjectId || threads.length <= 1) return;
-  if (!await showConfirmDialog({
-    message: "Delete this thread?",
-    confirmLabel: "Delete",
-    danger: true
-  })) {
-    return;
-  }
   try {
-    await deleteThreadAfterNativeReview(store, api, activeProjectId, activeThreadId);
+    await closeThreadFromShortcut(
+      store,
+      api,
+      requireElement("input-bar"),
+      () => showConfirmDialog({
+        message: "Delete this thread?",
+        confirmLabel: "Delete",
+        danger: true
+      })
+    );
   } catch (error) {
     if (!ipcErrorMessage(error, "Deletion failed").toLowerCase().includes("cancelled")) {
       showErrorToast("Could not delete conversation", error);
