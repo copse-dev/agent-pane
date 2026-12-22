@@ -12285,4 +12285,14 @@ export const INTELLECT_EQUATING_MAPS: readonly EquatingMap[] = [
     anchorMax: 58.4,
     fittedAsOf: '2026-11-01',
   },
+  {
+    from: 'v5.1',
+    to: 'v5',
+    a: 1.0509562594417465,
+    b: 1.245192465000322,
+    anchorCount: 86,
+    anchorMin: 3,
+    anchorMax: 62,
+    fittedAsOf: '2026-12-22',
+  },
 ]
