@@ -1999,8 +1999,8 @@ const api: ApiClient = {
       ipcRenderer.invoke('git:get-default-branch', projectId, threadId),
     sessionBackup: (projectId: string, threadId: string) =>
       ipcRenderer.invoke('git:session-backup', projectId, threadId),
-    restoreBackup: (projectId: string, threadId: string) =>
-      ipcRenderer.invoke('git:restore-backup', projectId, threadId),
+    restoreBackup: (projectId: string, threadId: string, expectedRef: string) =>
+      ipcRenderer.invoke('git:restore-backup', projectId, threadId, expectedRef),
     onWorkingTreeChanged: (handler: (root: string) => void) => {
       const listener = (_event: Electron.IpcRendererEvent, root: string): void => {
         handler(root)

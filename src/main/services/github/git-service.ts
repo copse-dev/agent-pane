@@ -37,6 +37,7 @@ import {
   type GitPromptState,
   type GitStageResult,
   type GitStatusResult,
+  type SessionBackup,
   type ThreadChangeSummary,
 } from '@shared/types/git.ts'
 import { isNonNull } from '@shared/nullish.ts'
@@ -442,6 +443,8 @@ function backupStage(args: string[]): BackupFailureStage {
       return 'add'
     case 'write-tree':
       return 'write-tree'
+    case 'update-ref':
+      return 'update-ref'
     case 'rev-parse':
       return 'inspect'
     default:
@@ -698,19 +701,22 @@ export async function createWorktreeBackup(
       indexPath: tempIndex.path,
       ...(options.snapshotHead ? { head: options.snapshotHead } : {}),
     })
-    const ref = `refs/copse/backups/${String(Date.now())}`
-    let updateRef: Awaited<ReturnType<typeof runGit>>
-    try {
-      updateRef = await runGit(['update-ref', ref, snapshot.sha], root, sandboxOptions)
-    } catch (error) {
-      reportBackupFailure(new WorktreeBackupFailure('update-ref', failureCode(error)))
-      return null
+    // Linked worktrees share refs. The empty expected value makes creation
+    // atomic, so a same-millisecond backup cannot replace a saved restore point.
+    const timestamp = Date.now()
+    for (let offset = 0; ; offset++) {
+      const ref = `refs/copse/backups/${String(timestamp + offset)}`
+      try {
+        await run(['update-ref', '--no-deref', ref, snapshot.sha, ''])
+        return ref
+      } catch (error) {
+        // Keep the numeric ordering used by pruning. Retry only a collision,
+        // at most once for each of the ten normally retained refs.
+        if (offset >= 10) throw error
+        const existing = await runGitRead(['show-ref', '--verify', '--quiet', ref], root)
+        if (existing.code !== 0) throw error
+      }
     }
-    if (updateRef.code !== 0) {
-      reportBackupFailure(new WorktreeBackupFailure('update-ref', updateRef.code))
-      return null
-    }
-    return ref
   } catch (error) {
     reportBackupFailure(error)
     return null
@@ -778,14 +784,70 @@ export async function restoreWorktreeBackup(
   return ok
 }
 
+// A verified pair of commit IDs is immutable. Keep it only as long as the
+// owning restore point, and still read both live refs before every edit.
+const verifiedBackups = new WeakMap<SessionBackup, { root: string; head: string; sha: string }>()
+
+/** Whether a retained snapshot still belongs to this checkout's current HEAD. */
+export async function getWorktreeBackupState(
+  backup: SessionBackup,
+  root: string,
+): Promise<'current' | 'stale' | 'unavailable'> {
+  if (!(await isGitAvailableForTarget())) return 'unavailable'
+  const { ref } = backup
+  const verified = verifiedBackups.get(backup)
+  if (verified?.root === root) {
+    // One round trip, especially on SSH. A mismatch, missing ref or unborn
+    // branch falls through to the precise checks below before retiring anything.
+    const live = await runGitRead(
+      ['rev-parse', '--is-inside-work-tree', 'HEAD^{commit}', `${ref}^{commit}`],
+      root,
+    )
+    if (live.code === 0 && live.stdout.trim() === `true\n${verified.head}\n${verified.sha}`)
+      return 'current'
+  }
+  if (!(await isInsideGitWorkTree(root))) return 'unavailable'
+  const snapshot = await runGitRead(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], root)
+  if (snapshot.code === 1) return (await isInsideGitWorkTree(root)) ? 'stale' : 'unavailable'
+  if (snapshot.code !== 0) return 'unavailable'
+  const sha = snapshot.stdout.trim()
+  const head = await runGitRead(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], root)
+  const current = (): 'current' => {
+    verifiedBackups.set(backup, { root, head: head.stdout.trim(), sha })
+    return 'current'
+  }
+  if (head.code === 0 && sha === head.stdout.trim()) return current()
+  if (head.code !== 0) {
+    if (head.code !== 1) return 'unavailable'
+    // A failed HEAD read alone is not proof of an unborn repository. Confirm
+    // that HEAD names a branch whose ref has not been created yet.
+    const branch = await runGitRead(['symbolic-ref', '--quiet', 'HEAD'], root)
+    if (branch.code !== 0) return 'unavailable'
+    const branchRef = await runGitRead(
+      ['show-ref', '--verify', '--quiet', branch.stdout.trim()],
+      root,
+    )
+    if (branchRef.code !== 1 || !(await isInsideGitWorkTree(root))) return 'unavailable'
+  }
+  const commit = await runGitRead(['show', '-s', '--format=%P%x00%s', sha], root)
+  if (commit.code !== 0) return 'unavailable'
+  const [parents, subject] = commit.stdout.trim().split('\0')
+  // A clean/index-only snapshot can be HEAD itself. Its ordinary first parent
+  // is not the snapshot's baseline if the user later checks out that parent.
+  if (!subject?.startsWith('copse backup: ')) return 'stale'
+  if (head.code === 0) return parents === head.stdout.trim() ? current() : 'stale'
+  return parents === '' ? 'current' : 'stale'
+}
+
 /**
- * Delete all but the newest `keep` `refs/copse/backups/*` refs so per-turn
- * snapshots don't pile up unboundedly in the user's repository. Refs are named
- * by creation timestamp; the newest `keep` are retained and the rest deleted
- * (their now-unreferenced commits become eligible for git's own GC). No-op when
- * git is unavailable or there is nothing to prune.
+ * Keep at most `keep` snapshots, counting the just-published ref first even
+ * when the clock moved backwards. Fill the remaining slots by timestamp.
  */
-export async function pruneWorktreeBackups(keep: number, root: string | null): Promise<void> {
+export async function pruneWorktreeBackups(
+  keep: number,
+  root: string | null,
+  currentRef?: string,
+): Promise<void> {
   if (!(await isGitAvailableForTarget()) || !root || !(await isInsideGitWorkTree(root))) return
   const { stdout, code } = await runGitRead(
     ['for-each-ref', '--format=%(refname)', 'refs/copse/backups'],
@@ -797,10 +859,10 @@ export async function pruneWorktreeBackups(keep: number, root: string | null): P
     .map((line) => line.trim())
     .filter(Boolean)
   if (refs.length <= keep) return
-  // Sort by the trailing timestamp so "newest" is robust even if ref names ever
-  // vary in length; fall back to lexicographic when a name has no numeric tail.
   const stamp = (ref: string): number => Number.parseInt(ref.split('/').pop() ?? '', 10) || 0
-  const stale = refs.sort((a, b) => stamp(b) - stamp(a)).slice(keep)
+  const stale = refs
+    .sort((a, b) => Number(b === currentRef) - Number(a === currentRef) || stamp(b) - stamp(a))
+    .slice(keep)
   for (const ref of stale) {
     await runGit(['update-ref', '-d', ref], root)
   }

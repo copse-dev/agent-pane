@@ -12,16 +12,16 @@ import {
 import { mountGitChangesPane } from './git-changes-pane.ts'
 import { createFakeApi } from '../fake-api.test-support.ts'
 
-// Coverage for the "Restore pre-session changes" affordance (#699): when Copse
+// Coverage for the "Restore saved changes" affordance (#699): when Copse
 // auto-applied edits over the user's uncommitted work this session, the changes
 // pane surfaces the session backup and lets the user one-click revert it.
 
 const emptyStatus: GitStatusResult = { staged: [], unstaged: [] }
+type RestoreCall = Parameters<ApiClient['git']['restoreBackup']>
 
 function makeApi(opts: {
   sessionBackup: SessionBackup | null
-  restore?: () => Promise<boolean>
-  restoreCalls?: { count: number }
+  restoreCalls?: RestoreCall[]
 }): ApiClient {
   const noopUnsub = (): (() => void) => () => {}
   return ((): ApiClient => {
@@ -34,9 +34,9 @@ function makeApi(opts: {
         status: async () => emptyStatus,
         fileDiff: async () => null,
         sessionBackup: async () => opts.sessionBackup,
-        restoreBackup: async (): Promise<boolean> => {
-          if (opts.restoreCalls) opts.restoreCalls.count++
-          return opts.restore ? opts.restore() : true
+        restoreBackup: async (...args): Promise<boolean> => {
+          opts.restoreCalls?.push(args)
+          return true
         },
       },
       diff: {
@@ -73,7 +73,7 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-function mount(api: ApiClient): HTMLElement {
+function mount(api: ApiClient): { listRoot: HTMLElement; store: ReturnType<typeof createStore> } {
   const store = createStore({
     activeProjectId: 'project-1',
     activeThreadId: 'thread-1',
@@ -84,7 +84,7 @@ function mount(api: ApiClient): HTMLElement {
   const viewerRoot = document.createElement('div')
   document.body.append(listRoot, viewerRoot)
   mountGitChangesPane(listRoot, viewerRoot, store, api, null)
-  return listRoot
+  return { listRoot, store }
 }
 
 async function settle(): Promise<void> {
@@ -93,7 +93,7 @@ async function settle(): Promise<void> {
 
 describe('git changes pane restore affordance (#699)', () => {
   it('hides the restore banner when there is no session backup', async () => {
-    const listRoot = mount(makeApi({ sessionBackup: null }))
+    const { listRoot } = mount(makeApi({ sessionBackup: null }))
     await settle()
     const banner = listRoot.querySelector<HTMLElement>('.git-changes-restore')
     assert.ok(banner, 'banner element should exist')
@@ -101,7 +101,7 @@ describe('git changes pane restore affordance (#699)', () => {
   })
 
   it('shows the banner with a file count when a session backup exists', async () => {
-    const listRoot = mount(
+    const { listRoot } = mount(
       makeApi({
         sessionBackup: { ref: 'refs/copse/backups/1', createdAt: 1, paths: ['a.ts', 'b.ts'] },
       }),
@@ -111,12 +111,12 @@ describe('git changes pane restore affordance (#699)', () => {
     assert.ok(banner)
     assert.equal(banner.hidden, false, 'banner should be visible when a backup exists')
     const label = listRoot.querySelector('.git-changes-restore-label')?.textContent ?? ''
-    assert.match(label, /2 files/, 'label should reflect the captured file count')
+    assert.equal(label, 'Restore point for 2 files')
   })
 
   it('restores on click after confirmation and re-refreshes', async () => {
-    const restoreCalls = { count: 0 }
-    const listRoot = mount(
+    const restoreCalls: RestoreCall[] = []
+    const { listRoot } = mount(
       makeApi({
         sessionBackup: { ref: 'refs/copse/backups/1', createdAt: 1, paths: ['a.ts'] },
         restoreCalls,
@@ -129,12 +129,47 @@ describe('git changes pane restore affordance (#699)', () => {
     await settle()
     clickActiveConfirmDialogConfirm()
     await settle()
-    assert.equal(restoreCalls.count, 1, 'restore should be invoked once')
+    assert.deepEqual(restoreCalls, [['project-1', 'thread-1', 'refs/copse/backups/1']])
   })
 
+  for (const change of ['thread', 'snapshot']) {
+    it(`keeps a confirmation from restoring a different ${change}`, async () => {
+      const restoreCalls: RestoreCall[] = []
+      const options = {
+        sessionBackup: { ref: 'refs/copse/backups/1', createdAt: 1, paths: ['a.ts'] },
+        restoreCalls,
+      }
+      const { listRoot, store } = mount(makeApi(options))
+      await settle()
+      const button = listRoot.querySelector<HTMLButtonElement>('.git-changes-restore-btn')
+      assert.ok(button)
+      button.click()
+      await settle()
+      assert.ok(document.querySelector<HTMLDialogElement>('#confirm-dialog')?.open)
+      if (change === 'thread') {
+        store.setState({ activeThreadId: 'thread-2' })
+      } else {
+        options.sessionBackup = {
+          ref: 'refs/copse/backups/2',
+          createdAt: 2,
+          paths: ['b.ts', 'c.ts'],
+        }
+        listRoot.querySelector<HTMLButtonElement>('.git-changes-refresh-btn')?.click()
+        await settle()
+        assert.equal(
+          listRoot.querySelector('.git-changes-restore-label')?.textContent,
+          'Restore point for 2 files',
+        )
+      }
+      clickActiveConfirmDialogConfirm()
+      await settle()
+      assert.deepEqual(restoreCalls, [])
+    })
+  }
+
   it('does not restore when the user cancels the confirmation', async () => {
-    const restoreCalls = { count: 0 }
-    const listRoot = mount(
+    const restoreCalls: RestoreCall[] = []
+    const { listRoot } = mount(
       makeApi({
         sessionBackup: { ref: 'refs/copse/backups/1', createdAt: 1, paths: ['a.ts'] },
         restoreCalls,
@@ -145,6 +180,6 @@ describe('git changes pane restore affordance (#699)', () => {
     await settle()
     clickActiveConfirmDialogCancel()
     await settle()
-    assert.equal(restoreCalls.count, 0, 'restore must not run when cancelled')
+    assert.deepEqual(restoreCalls, [], 'restore must not run when cancelled')
   })
 })
