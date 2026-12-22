@@ -17,7 +17,8 @@ import {
 } from '../services/security/environment-setup.ts'
 import { getProjectRoot } from '../services/workspace.ts'
 import { getMainWindowNavigation } from '../windows/create-main-window.ts'
-import { confirmNativeAction } from '../services/native-human-confirmation.ts'
+import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
+import { environmentPermissionsConfirmation } from '../services/high-risk-confirmations.ts'
 
 /** The project open in the asking window, not whichever window opened last. */
 function senderProject(sender: WebContents): EnvironmentSetupProject {
@@ -45,11 +46,10 @@ export function registerEnvironmentSetupHandlers(win: BrowserWindow): void {
       const project = senderProject(sender)
       const changes = previewEnvironmentSetupApply(project.projectId, reviewId, ids)
       if (changes.length > 0) {
-        const confirmed = await confirmNativeAction(sender, {
-          title: 'Apply environment permissions?',
-          detail: `Project: ${JSON.stringify(project.root)}\n\nApply these permission changes?\n\n${changes.map((change) => `${change.kind}: ${JSON.stringify(change.value)} (${change.label})`).join('\n')}`,
-          approveLabel: 'Apply permissions',
-        })
+        const confirmed = await confirmHighRiskAction(
+          sender,
+          environmentPermissionsConfirmation(project.root ?? '(no project)', changes),
+        )
         if (!confirmed) throw new Error('Environment permission changes were not confirmed')
       }
       return applyEnvironmentSetup(project.projectId, reviewId, ids)

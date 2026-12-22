@@ -39,8 +39,9 @@ import {
 import { storageGet } from '../services/storage/storage.ts'
 import { recordArrayOrEmpty } from '@shared/unknown-value.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
-import { reviewableWorkspaceTrustDetail } from '../services/workspace-trust-detail.ts'
 import { isProjectSandboxEnabled } from '../project-sandbox/spawn.ts'
+import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
+import { workspaceTrustConfirmation } from '../services/high-risk-confirmations.ts'
 import { broadcastToAppWindows } from '../windows/app-window-broadcast.ts'
 import {
   assertMainFrameSender,
@@ -56,17 +57,6 @@ export function storedWorkspaceProjects(): WorkspaceProjectRef[] {
     if (typeof path !== 'string') return []
     return [typeof sshHost === 'string' ? { path, sshHost } : { path }]
   })
-}
-
-function workspaceTrustConfirmation(
-  root: string,
-  configs: unknown,
-  hooks: readonly { event: string; command: string }[],
-): { title: string; detail: string; approveLabel: string } {
-  const details = reviewableWorkspaceTrustDetail(root, configs, hooks, isProjectSandboxEnabled())
-  if (details === null)
-    throw new IpcValidationError('Project trust details are too long to confirm safely')
-  return { title: 'Trust this project?', detail: details, approveLabel: 'Trust project' }
 }
 
 export function registerWorkspaceHandlers(
@@ -259,9 +249,14 @@ export function registerWorkspaceHandlers(
         if (getWorkspaceRoot() !== root)
           throw new IpcValidationError('Workspace changed before confirmation')
         if (
-          !(await confirmNativeAction(
+          !(await confirmHighRiskAction(
             event.sender,
-            workspaceTrustConfirmation(root, consent.configs, unsandboxedHooks),
+            workspaceTrustConfirmation(
+              root,
+              consent.configs,
+              unsandboxedHooks,
+              isProjectSandboxEnabled(),
+            ),
           ))
         )
           throw new IpcValidationError('Workspace trust was not confirmed')
@@ -305,9 +300,14 @@ export function registerWorkspaceHandlers(
     if (pendingWorkspaceTrustOffer(id) !== root)
       throw new IpcValidationError('That prompt no longer offers trust')
     if (
-      !(await confirmNativeAction(
+      !(await confirmHighRiskAction(
         event.sender,
-        workspaceTrustConfirmation(root, consent.configs, unsandboxedHooks),
+        workspaceTrustConfirmation(
+          root,
+          consent.configs,
+          unsandboxedHooks,
+          isProjectSandboxEnabled(),
+        ),
       ))
     )
       throw new IpcValidationError('Workspace trust was not confirmed')

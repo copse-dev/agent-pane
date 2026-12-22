@@ -3,11 +3,15 @@ import { createThreadResource } from '../services/thread-resource-fence.ts'
 import { ipcMain, type BrowserWindow, type WebContents } from 'electron'
 import { runWithRendererPromptTarget } from '../services/renderer-prompt-target.ts'
 import { ensureTerminalPermitted } from '../services/security/permission-gate.ts'
+import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
+import {
+  unsandboxedHostApprovals,
+  unsandboxedTerminalConfirmation,
+} from '../services/high-risk-confirmations.ts'
 import {
   confirmProtectedAction,
   supportsProtectedActionConfirmation,
 } from '../windows/protected-confirmation-overlay.ts'
-import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import {
   inspectThreadReadContext,
   resolveThreadTerminalExecutionContext,
@@ -139,6 +143,25 @@ export function initTerminal(win: BrowserWindow): () => void {
     return runWithRendererPromptTarget(event.sender, async () => {
       const projectRoot = getProjectRoot(meta.projectId)
       const explicitLocalRoot = meta.executionTarget === 'local' ? homedir() : null
+      // Asked in Copse's own window. A project terminal is asked once per
+      // folder per run, because an open terminal already takes typed input. An
+      // explicit local-home console, or any ask carrying a gate warning (such
+      // as a sandbox that failed to start), is asked for each launch and never
+      // answered from an earlier yes.
+      const askFullAccountAccess = (root: string, warning?: string): Promise<boolean> =>
+        confirmHighRiskAction(
+          event.sender,
+          unsandboxedTerminalConfirmation(root, {
+            warning,
+            remembered: explicitLocalRoot === null && !warning,
+          }),
+        )
+      const confirmFullAccountAccess = (root: string, warning?: string): Promise<boolean> =>
+        explicitLocalRoot !== null || warning
+          ? askFullAccountAccess(root, warning)
+          : unsandboxedHostApprovals.confirm('terminal', root, () =>
+              askFullAccountAccess(root, warning),
+            )
       const fullAccountAccessDetails = (
         root: string,
         warning?: string,
@@ -149,17 +172,20 @@ export function initTerminal(win: BrowserWindow): () => void {
           : `Open a terminal in ${JSON.stringify(root)}? Commands in this terminal run with your account’s filesystem and network access outside the project sandbox.`,
         approveLabel: 'Open terminal',
       })
-      const confirmFullAccountAccess = (root: string, warning?: string): Promise<boolean> =>
-        confirmNativeAction(event.sender, fullAccountAccessDetails(root, warning))
       const { execution, confined, revalidateProjectConsent } = await authorizeTerminalOpening(
         { projectRoot, explicitLocalRoot },
         {
           checkGate: ensureTerminalPermitted,
           confirmFullAccountAccess,
+          // Main's protected Copse view where it exists; otherwise Copse's own
+          // window. Either way this is asked for each launch, never remembered.
           confirmUnconfinedProject: (root, warning) =>
             supportsProtectedActionConfirmation()
               ? confirmProtectedAction(event.sender, fullAccountAccessDetails(root, warning))
-              : confirmFullAccountAccess(root, warning),
+              : confirmHighRiskAction(
+                  event.sender,
+                  unsandboxedTerminalConfirmation(root, { warning, remembered: false }),
+                ),
           resolveExecution: () => resolveTerminalRoot(meta),
           ...(meta.executionTarget !== 'local' &&
           projectRoot &&
