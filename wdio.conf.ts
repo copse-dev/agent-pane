@@ -351,6 +351,10 @@ export const config: WebdriverIO.Config = {
       const { seedCoordinationDemo } = await import('./tests/e2e/helpers/coordination-fixture.ts')
       await seedCoordinationDemo()
     }
+    if (specs.some((spec) => spec.endsWith('aged-profile.smoke.ts'))) {
+      const { seedAgedProfile } = await import('./tests/e2e/helpers/aged-profile.ts')
+      seedAgedProfile()
+    }
   },
   async beforeCommand(commandName) {
     // beforeSession runs once per worker, but every spec calls

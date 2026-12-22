@@ -287,6 +287,46 @@ list rather than adding e2e specs for DOM-only behavior.
 Accessibility has its own lane in this tier: axe-core scans of representative surfaces against a
 shrink-only baseline plus keyboard-only journeys. See [accessibility acceptance](accessibility.md).
 
+### Startup and recovery on an aged profile
+
+Run `pnpm run build` followed by `pnpm run test:aged-profile` on an idle machine.
+This manual check for [#994](https://github.com/copse-dev/agent-pane/issues/994) runs
+outside the screenshot shards. Run one instance at a time. It uses the WebdriverIO
+profile and mock provider and cleans up its own temporary workspace.
+
+The fixture creates three projects with 80 threads each. Three threads contain 480
+messages, the others contain 24, and each has a small image. The first project
+also has 3,000 files and 300 ignored directories. On each launch the test checks
+the selected thread and composer, finds a request outside the first sidebar page,
+checks the thread picker catalog and sends a mock turn. The second launch checks
+that the first reply survived.
+
+- `COPSE_AGED_RESTORE=1 pnpm run test:aged-profile` adds a recovery rehearsal.
+  A temporary blank session lets the second app stop before copying its settings,
+  config and thread stores. The test restores these into a fresh directory and
+  simulates an interrupted write to the restored project's derived catalog.
+  The picker must rebuild all 80 entries. The test checks the original attachment,
+  both saved replies, the relocated path and another turn. The source profile,
+  backup and project repositories stay separate. See [recovery](recovery.md) for
+  real backups and credential re-entry. The fixture has no account keys.
+- `COPSE_AGED_STALE_CONFIG=1 pnpm run test:aged-profile` adds 3 MiB of obsolete
+  configuration to stress loading. The old history migration was removed in
+  [#1219](https://github.com/copse-dev/agent-pane/pull/1219). This run measures
+  load cost and does not exercise an upgrade.
+
+Keep the `[aged-profile]` JSON lines, revision, OS, CPU and runner load together.
+`readyMs` is Copse's timestamp at the end of the renderer boot span relative to
+main's performance trace origin. Displaying and using the composer are separate
+assertions. The Process Manager samples the largest process and main process at
+restore, search and reply. Samples use resident memory or macOS physical footprint.
+They cannot detect a peak between samples or measure the whole process tree.
+
+Optional positive limits `COPSE_AGED_MAX_STARTUP_MS` and
+`COPSE_AGED_MAX_PROCESS_MIB` apply to the worst measured launch or sample. The
+test prints the observations before evaluating limits. No default release budget
+is set. Collect repeated runs for each runner class and review those distributions
+with the storage owner before proposing a gate.
+
 ## CI cost is a design input
 
 ### Env-gate and manual-script inventory
