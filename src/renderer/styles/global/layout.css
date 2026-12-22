@@ -1739,10 +1739,31 @@
 /* Free-text filter over the PR list (issue #2482), matching the model picker's
    `.model-picker-filter` input so search boxes read as one control across the
    app. Sits between the pane header and the scrollable list. */
-.pr-pane-filter {
+.pr-list-toolbar {
+  display: flex;
   flex-shrink: 0;
+  gap: var(--spacing-xs);
   margin: var(--spacing-sm);
-  width: calc(100% - var(--spacing-sm) * 2);
+}
+.pr-inbox-toggle {
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+}
+.pr-inbox-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.pr-inbox-toggle[aria-pressed='true'] {
+  background: var(--bg-selected);
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+.pr-pane-filter {
+  min-width: 0;
+  flex: 1;
   color: var(--text-primary);
   background: var(--bg-base);
   border: 1px solid var(--border);

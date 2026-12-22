@@ -960,3 +960,258 @@ describe('pr pane filter (issue #2482)', () => {
     assert.equal(document.activeElement, filter)
   })
 })
+
+describe('optional pull request inbox', () => {
+  function inboxToggle(root: HTMLElement): HTMLButtonElement {
+    const toggle = root.querySelector<HTMLButtonElement>('.pr-inbox-toggle')
+    assert.ok(toggle)
+    return toggle
+  }
+
+  function headings(root: HTMLElement): string[] {
+    return [...root.querySelectorAll('.pr-inbox-group > .git-changes-section-title')].map(
+      (node) => node.textContent,
+    )
+  }
+
+  it('leaves the list as the default and groups the same rows without loading other repositories', async () => {
+    let reads = 0
+    const { listRoot, dispose } = mount([], {
+      workspacePrs: [
+        { ...LINKED_PR, checks: 'success' },
+        { ...WORKSPACE_PR, checks: 'failure' },
+      ],
+      gh: {
+        listMyOpenPrs: async () => {
+          reads++
+          return [LINKED_PR, { ...OTHER_PR, checks: 'pending' }]
+        },
+      },
+    })
+    try {
+      await settle()
+      const toggle = inboxToggle(listRoot)
+      assert.equal(toggle.getAttribute('aria-pressed'), 'false')
+      const groups = sectionTitles(listRoot)
+      assert.deepEqual(rowTitles(listRoot), [LINKED_PR.title, WORKSPACE_PR.title])
+      toggle.focus()
+      toggle.click()
+      assert.equal(document.activeElement, toggle)
+      assert.equal(toggle.getAttribute('aria-pressed'), 'true')
+      assert.deepEqual(headings(listRoot), ['Needs a fix (1)', 'For review (1)'])
+      assert.deepEqual(rowTitles(listRoot), [WORKSPACE_PR.title, LINKED_PR.title])
+      assert.deepEqual(relatedNumbers(listRoot), ['#42'])
+      assert.equal(reads, 0)
+      toggle.click()
+      assert.deepEqual(sectionTitles(listRoot), groups)
+      toggle.click()
+      listRoot.querySelector<HTMLButtonElement>('.pr-other-toggle')?.click()
+      await settle()
+      assert.equal(reads, 1)
+      assert.deepEqual(headings(listRoot), [
+        'Needs a fix (1)',
+        'For review (1)',
+        'Waiting on CI (1)',
+      ])
+      assert.deepEqual(rowTitles(listRoot), [WORKSPACE_PR.title, LINKED_PR.title, OTHER_PR.title])
+      listRoot.querySelector<HTMLButtonElement>('.pr-other-toggle')?.click()
+      assert.deepEqual(rowTitles(listRoot), [WORKSPACE_PR.title, LINKED_PR.title])
+      assert.equal(reads, 1)
+    } finally {
+      dispose()
+    }
+  })
+
+  it('keeps a search when switching views, clears with Escape and resets for the next project', async () => {
+    const { listRoot, store, dispose } = mount([], {
+      workspacePrs: [
+        { ...LINKED_PR, checks: 'success' },
+        { ...WORKSPACE_PR, checks: 'pending' },
+      ],
+    })
+    try {
+      await settle()
+      const filter = listRoot.querySelector<HTMLInputElement>('.pr-pane-filter')
+      assert.ok(filter)
+      filter.value = 'docs-update'
+      filter.dispatchEvent(new Event('input'))
+      const toggle = inboxToggle(listRoot)
+      toggle.click()
+      assert.deepEqual(headings(listRoot), ['Waiting on CI (1)'])
+      assert.deepEqual(rowTitles(listRoot), [WORKSPACE_PR.title])
+      listRoot.querySelector<HTMLButtonElement>('.pr-pane-refresh-btn')?.click()
+      await settle()
+      assert.equal(toggle.getAttribute('aria-pressed'), 'true')
+      assert.equal(filter.value, 'docs-update')
+      filter.value = 'no-such-inbox-title'
+      filter.dispatchEvent(new Event('input'))
+      assert.deepEqual(headings(listRoot), [])
+      assert.equal(
+        listRoot.querySelector('.pr-filter-empty')?.textContent,
+        'No pull requests match',
+      )
+      filter.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      assert.equal(document.activeElement, filter)
+      assert.deepEqual(headings(listRoot), ['For review (1)', 'Waiting on CI (1)'])
+      store.setState({ activeProjectId: 'project-2' })
+      await settle()
+      assert.equal(toggle.getAttribute('aria-pressed'), 'false')
+      assert.deepEqual(headings(listRoot), [])
+    } finally {
+      dispose()
+    }
+  })
+
+  it('regroups a delayed check without dropping keyboard focus or taking a past failure as current', async () => {
+    const first = Promise.withResolvers<GhPrChecksState>()
+    const second = Promise.withResolvers<GhPrChecksState>()
+    let reads = 0
+    const { listRoot, dispose } = mount([], {
+      linkedUrls: '',
+      workspacePrs: [{ ...WORKSPACE_PR, number: 8221 }],
+      prChecks: () => (++reads === 1 ? first.promise : second.promise),
+    })
+    try {
+      await settle()
+      inboxToggle(listRoot).click()
+      assert.deepEqual(headings(listRoot), ['Check status (1)'])
+      listRoot.querySelector<HTMLButtonElement>('.pr-pane-refresh-btn')?.click()
+      await settle()
+      assert.equal(reads, 2)
+      first.resolve('failure')
+      await settle()
+      assert.deepEqual(headings(listRoot), ['Check status (1)'])
+      listRoot.querySelector<HTMLButtonElement>('.pr-list-row')?.focus()
+      second.resolve('pending')
+      await settle()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      assert.deepEqual(headings(listRoot), ['Waiting on CI (1)'])
+      assert.equal(document.activeElement, listRoot.querySelector('.pr-list-row'))
+      inboxToggle(listRoot).click()
+      assert.equal(reads, 2)
+    } finally {
+      dispose()
+    }
+  })
+
+  it('separates incomplete evidence and finished work from active failures', async () => {
+    const { listRoot, dispose } = mount([], {
+      linkedUrls: '',
+      workspacePrs: [
+        { ...WORKSPACE_PR, number: 8251, checks: 'no_checks' },
+        { ...WORKSPACE_PR, number: 8252, state: 'CLOSED', checks: 'failure' },
+        { ...WORKSPACE_PR, number: 8253, state: 'MERGED', checks: 'failure' },
+        { ...WORKSPACE_PR, number: 8254 },
+      ],
+      prChecks: async () => {
+        throw new Error('offline')
+      },
+    })
+    try {
+      await settle()
+      inboxToggle(listRoot).click()
+      assert.deepEqual(headings(listRoot), ['Check status (2)', 'Closed or merged (2)'])
+      assert.match(listRoot.textContent, /CI unavailable/)
+      assert.match(listRoot.textContent, /No CI checks/)
+      assert.doesNotMatch(listRoot.textContent, /Ready to merge/)
+    } finally {
+      dispose()
+    }
+  })
+
+  it('updates a passing row when the details identify a draft or a merge conflict', async () => {
+    const workspacePrs: GhPrSummary[] = [
+      { ...WORKSPACE_PR, number: 8271, title: 'Open draft', checks: 'success' },
+      { ...WORKSPACE_PR, number: 8272, title: 'Conflicting draft', checks: 'success' },
+      { ...WORKSPACE_PR, number: 8273, title: 'Merged change', checks: 'failure' },
+    ]
+    const ready = Promise.withResolvers<boolean>()
+    const { listRoot, dispose } = mount([], {
+      linkedUrls: '',
+      workspacePrs,
+      prDetails: async (_owner, _repo, number) => {
+        await ready.promise
+        const row = workspacePrs.find((pr) => pr.number === number)
+        assert.ok(row)
+        return {
+          ...row,
+          body: '',
+          files: [],
+          state: number === 8273 ? 'MERGED' : 'OPEN',
+          isDraft: number !== 8273,
+          mergeable: number === 8272 ? 'CONFLICTING' : 'MERGEABLE',
+        }
+      },
+    })
+    try {
+      await settle()
+      inboxToggle(listRoot).click()
+      ready.resolve(true)
+      await settle()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      assert.deepEqual(headings(listRoot), [
+        'Needs a fix (1)',
+        'Drafts (1)',
+        'Closed or merged (1)',
+      ])
+      assert.deepEqual(rowTitles(listRoot), ['Conflicting draft', 'Open draft', 'Merged change'])
+      assert.match(
+        listRoot.querySelector('.pr-list-status')?.getAttribute('aria-label') ?? '',
+        /merge conflicts/,
+      )
+    } finally {
+      dispose()
+    }
+  })
+
+  it('never says there are no matches above or below a matching row in the combined inbox', async () => {
+    const { listRoot, dispose } = mount()
+    try {
+      await settle()
+      inboxToggle(listRoot).click()
+      listRoot.querySelector<HTMLButtonElement>('.pr-other-toggle')?.click()
+      await settle()
+      const filter = listRoot.querySelector<HTMLInputElement>('.pr-pane-filter')
+      assert.ok(filter)
+      filter.value = '#55'
+      filter.dispatchEvent(new Event('input'))
+      assert.deepEqual(rowTitles(listRoot), [WORKSPACE_PR.title])
+      assert.doesNotMatch(listRoot.textContent, /No pull requests match/)
+      filter.value = 'zzz-unused'
+      filter.dispatchEvent(new Event('input'))
+      assert.deepEqual(rowTitles(listRoot), [])
+      assert.equal(listRoot.querySelectorAll('.git-changes-empty').length, 1)
+      assert.match(listRoot.textContent, /No pull requests match/)
+    } finally {
+      dispose()
+    }
+  })
+
+  it('drops a late cross-repository response after switching workspaces', async () => {
+    const first = Promise.withResolvers<GhPrSummary[]>()
+    let reads = 0
+    const { listRoot, store, dispose } = mount([], {
+      gh: { listMyOpenPrs: async () => (++reads === 1 ? first.promise : []) },
+    })
+    try {
+      await settle()
+      inboxToggle(listRoot).click()
+      listRoot.querySelector<HTMLButtonElement>('.pr-other-toggle')?.click()
+      store.setState({ activeProjectId: 'project-2' })
+      await settle()
+      inboxToggle(listRoot).click()
+      listRoot.querySelector<HTMLButtonElement>('.pr-other-toggle')?.click()
+      await settle()
+      assert.equal(reads, 2)
+      first.resolve([OTHER_PR])
+      await settle()
+      assert.deepEqual(rowTitles(listRoot), [LINKED_PR.title, WORKSPACE_PR.title])
+      assert.equal(
+        listRoot.querySelector('.pr-other-toggle')?.getAttribute('aria-expanded'),
+        'true',
+      )
+    } finally {
+      dispose()
+    }
+  })
+})
