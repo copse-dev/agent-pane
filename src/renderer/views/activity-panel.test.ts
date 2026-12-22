@@ -276,6 +276,32 @@ describe('activity panel', () => {
     resetProjectSwitchStateForTest()
   })
 
+  it('clears a search before closing and keeps a restored approval behind its settle window', () => {
+    mount([thread('focused'), thread('auth'), thread('deps')])
+    setThreadStatus(store, 'deps', 'running')
+    emitApproval(shell('q1', 'auth'))
+    panel.open()
+    time.advance(APPROVAL_SETTLE_MS)
+    const field = qsRequired<HTMLInputElement>(document, '#activity-panel .activity-search input')
+    field.focus()
+    field.value = 'deps'
+    field.dispatchEvent(new window.Event('input'))
+    key(field, 'Home')
+    assert.equal(document.activeElement, field)
+    assert.equal(detail().dataset['rowKey'], 'thread:deps')
+    key(field, 'Escape')
+    assert.equal(panel.isOpen(), true)
+    assert.equal(field.value, '')
+    assert.equal(detail().dataset['rowKey'], 'approval:q1')
+    const approve = qsRequired<HTMLButtonElement>(detail(), '.activity-approve')
+    assert.equal(approve.disabled, true)
+    time.advance(APPROVAL_SETTLE_MS)
+    assert.equal(approve.disabled, false)
+    key(field, 'ArrowDown')
+    assert.equal(document.activeElement, rowFor('approval:q1').querySelector('.activity-row-open'))
+    assert.equal(responses.length, 0)
+  })
+
   it('explains itself when nothing is running or waiting', () => {
     mount([thread('only')])
     openActivityPanel()

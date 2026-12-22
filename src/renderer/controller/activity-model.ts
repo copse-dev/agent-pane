@@ -103,6 +103,8 @@ export interface ActivityGroup {
 }
 
 export interface ActivityInput {
+  /** Match names before folding schedules and capping recently finished threads. */
+  query?: string
   threads: readonly ActivityThread[]
   approvals: readonly PendingApprovalSummary[]
   questions: readonly PendingQuestionSummary[]
@@ -335,11 +337,25 @@ export function deriveActivity(input: ActivityInput): ActivityGroup[] {
   working.sort(newestFirst)
   recent.sort((a, b) => (a.state === b.state ? newestFirst(a, b) : a.state === 'failed' ? -1 : 1))
 
-  const { folds: folded, rest: single } = foldScheduleRuns(recent, scheduleOf)
+  // Search only labels the reader can see. A command or a transcript containing a
+  // word shouldn't make an unrelated thread appear in these results.
+  const words = input.query?.toLowerCase().match(/\S+/gu)
+  function matching(rows: ActivityRow[]): ActivityRow[] {
+    if (!words) return rows
+    return rows.filter((row) => {
+      const schedule = row.threadId ? scheduleOf.get(row.threadId)?.name : undefined
+      const names = [row.threadTitle, row.projectName, schedule].join(' ').toLowerCase()
+      return words.every((word) => names.includes(word))
+    })
+  }
+
+  const requests = matching(needsYou)
+  const active = matching(working)
+  const { folds: folded, rest: single } = foldScheduleRuns(matching(recent), scheduleOf)
 
   const groups: ActivityGroup[] = [
-    { id: 'needs-you', label: GROUP_LABELS['needs-you'], rows: needsYou, total: needsYou.length },
-    { id: 'working', label: GROUP_LABELS.working, rows: working, total: working.length },
+    { id: 'needs-you', label: GROUP_LABELS['needs-you'], rows: requests, total: requests.length },
+    { id: 'working', label: GROUP_LABELS.working, rows: active, total: active.length },
     {
       id: 'recent',
       label: GROUP_LABELS.recent,

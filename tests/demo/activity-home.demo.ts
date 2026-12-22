@@ -93,9 +93,9 @@ describe('browser-hosted Activity home', () => {
     // The strip: All projects first, then every project, the one that needs you first.
     expect(probe.strip).toHaveLength(3)
     expect(probe.strip[0]).toContain('All projects')
-    expect(probe.strip[0]).toContain('1 need you')
+    expect(probe.strip[0]).toContain('1 needs you')
     expect(probe.strip[1]).toContain('copse-demo')
-    expect(probe.strip[1]).toContain('1 need you')
+    expect(probe.strip[1]).toContain('1 needs you')
     expect(probe.strip[2]).toContain('docs-site')
     expect(probe.strip[2]).toContain('All clear')
     // The card ends above the caption, which sits just over the composer, so
@@ -569,5 +569,72 @@ describe('browser-hosted Activity home with nothing to list', () => {
     expect(Math.abs(probe.barMid - probe.paneMid)).toBeLessThanOrEqual(2)
     expect(Math.abs(probe.barLeftGap - probe.barRightGap)).toBeLessThanOrEqual(2)
     expect(probe.composerFocused).toBe(true)
+  })
+})
+
+describe('Activity filtering', () => {
+  beforeEach(async () => {
+    await pinDemoClock()
+    await browser.url('about:blank')
+    await browser.url('/?scenario=activity-home')
+    await $('#activity-home .activity-approve').waitForEnabled({ timeout: 10_000 })
+  })
+
+  it('reveals matching work, keeps attention visible and recovers from no matches in a narrow pane', async () => {
+    const field = $('#activity-home .activity-search input')
+    const feedback = $('#activity-home .activity-search-feedback')
+    await field.setValue('audit')
+    await expect(field).toBeFocused()
+    await expect($('#activity-home .activity-detail-title')).toHaveText('Dependency audit')
+    await expect(feedback).toHaveText('1 request outside this filter.')
+    await expect($('#activity-home .activity-approve')).not.toBeExisting()
+    await expect($('#activity-home .activity-strip-card[data-project="all"]')).toHaveText(
+      expect.stringContaining('1 needs you'),
+    )
+    await saveAppScreenshot('activity-home-filter.png')
+    await $('.titlebar-btn[aria-label="Toggle right panel"]').click()
+    try {
+      await browser.waitUntil(async () => (await probeHome())?.twoColumns === false)
+      await field.setValue('no match')
+      await expect(field).toBeFocused()
+      await expect(feedback).toHaveText('1 request outside this filter.')
+      await expect($('#activity-home .activity-search-empty .activity-empty-title')).toHaveText(
+        'No matching activity',
+      )
+      await expect($('#activity-home .activity-row')).not.toBeExisting()
+      expect((await probeHome())?.overflowsSideways).toBe(false)
+      await saveAppScreenshot('activity-home-filter-empty.png')
+      await $('#activity-home .activity-search-all').click()
+      await expect(field).toBeFocused()
+      await expect(field).toHaveValue('')
+      await expect($('#activity-home .activity-detail-title')).toHaveText('Refactor auth')
+      await expect($('#activity-home [data-group-toggle="working"]')).toHaveAttribute(
+        'aria-expanded',
+        'false',
+      )
+    } finally {
+      await $('.titlebar-btn[aria-label="Toggle right panel"]').click()
+    }
+  })
+
+  it('keeps the overlay open on the first Escape and closes on the second', async () => {
+    await browser.execute(() => {
+      document.documentElement.dataset['theme'] = 'light'
+    })
+    await $('.projects-activity-btn').click()
+    const panel = $('#activity-panel')
+    await panel.waitForDisplayed()
+    const field = $('#activity-panel .activity-search input')
+    await field.setValue('onboarding')
+    await expect(field).toBeFocused()
+    await expect($('#activity-panel .activity-detail-title')).toHaveText('Update onboarding copy')
+    await expect($('#activity-panel .activity-age')).not.toHaveText(expect.stringContaining('d'))
+    await saveAppScreenshot('activity-panel-filter.png')
+    await browser.keys('Escape')
+    await expect(panel).toBeDisplayed()
+    await expect(field).toHaveValue('')
+    await expect($('#activity-panel .activity-detail-title')).toHaveText('Refactor auth')
+    await browser.keys('Escape')
+    await panel.waitForDisplayed({ reverse: true })
   })
 })
