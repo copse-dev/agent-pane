@@ -3,6 +3,7 @@ import {
   serializeScreenshotManifest,
   SCREENSHOT_PUBLIC_URL,
 } from './lib/screenshot-manifest.mts'
+import * as manifestModule from './lib/screenshot-manifest.mts'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -1705,6 +1706,7 @@ async function publish(
   env: Record<string, string> = {},
   liveParent = parent(),
   previous = false,
+  accepted: { parentSha?: string; invalid?: boolean } = {},
 ): Promise<{ bodies: string[]; deleted: string[]; disposition: string | undefined }> {
   let disposition: string | undefined
   const bodies: string[] = []
@@ -1713,6 +1715,31 @@ async function publish(
     bodies.push(body)
   }
   await execute('Link screenshot evidence from the parent', {
+    require: (path: string) => {
+      if (path.endsWith('/screenshot-manifest.mts')) return manifestModule
+      assert.match(path, /\/\.screenshot-policy\/scripts\/lib\/screenshot-review-manifest\.mts$/)
+      return {
+        validateManifestCompare: async () => {
+          if (accepted.invalid) throw new Error('Non-manifest change')
+          const entry = (name: string, old = false) => ({
+            sha256: previewHash(name, old),
+            bytes: 1,
+          })
+          return {
+            before: {
+              screenshots: { 'accepted-existing.png': entry('accepted-existing.png', true) },
+            },
+            after: {
+              screenshots: {
+                'accepted-existing.png': entry('accepted-existing.png'),
+                'accepted-new.png': entry('accepted-new.png'),
+              },
+            },
+            changed: ['accepted-existing.png', 'accepted-new.png'],
+          }
+        },
+      }
+    },
     context,
     core: {
       ...core,
@@ -1722,6 +1749,7 @@ async function publish(
     },
     process: {
       env: {
+        GITHUB_WORKSPACE: '/workspace',
         PARENT_NUMBER: '123',
         EXPECTED_HEAD_SHA: SHA,
         ARTIFACT_ID: '42',
@@ -1743,6 +1771,12 @@ async function publish(
       rest: {
         pulls: { get: async () => ({ data: liveParent }) },
         git: {
+          getCommit: async ({ commit_sha }: { commit_sha: string }) => ({
+            data: {
+              parents: commit_sha === SHA ? [{ sha: accepted.parentSha ?? COMPARE_COMMIT }] : [],
+              tree: { sha: commit_sha },
+            },
+          }),
           deleteRef: async ({ ref }: { ref: string }) => {
             deleted.push(ref)
           },
@@ -2116,6 +2150,40 @@ describe('parent screenshot evidence comment', () => {
     })
     const unpushed = await publish({ COMPARE_PUSHED: '' }, parent({ state: 'closed' }), true)
     assert.deepEqual(unpushed, { bodies: [], deleted: [], disposition: 'superseded' })
+  })
+
+  it('links only accepted before/after images from a manifest-only follow-up', async () => {
+    const decision = 'Accepted by @maintainer; screenshot-only follow-up of def456def456'
+    const { bodies } = await publish(
+      {
+        ARTIFACT_ID: '',
+        SCREENSHOT_EVIDENCE: 'reference-followup',
+        REVIEW_DECISION: decision,
+        TRUSTED_REVIEW_DECISION: decision,
+      },
+      parent(),
+      true,
+    )
+    const body = bodies[0] ?? ''
+    assert.match(body, /Accepted reference screenshots/)
+    assert.ok(body.includes(`/commit/${SHA}`))
+    assert.ok(body.includes(`${RAW}/${previewHash('accepted-existing.png', true)}.png`))
+    assert.ok(body.includes(`${RAW}/${previewHash('accepted-existing.png')}.png`))
+    assert.match(body, /accepted-new\.png.*\*new\*/)
+    assert.doesNotMatch(body, /cherry-pick|compare\/|Commit the ticked|a-changed\.png|no filtered/)
+  })
+
+  it('does not publish accepted images from an untrusted or mismatched decision', async () => {
+    const env = { ARTIFACT_ID: '', SCREENSHOT_EVIDENCE: 'reference-followup' }
+    const decision = 'Accepted by @maintainer; screenshot-only follow-up of def456def456'
+    const untrusted = await publish({ ...env, REVIEW_DECISION: decision }, parent(), true)
+    const trusted = { ...env, TRUSTED_REVIEW_DECISION: decision }
+    const mismatch = await publish(trusted, parent(), true, { parentSha: 'a'.repeat(40) })
+    const invalid = await publish(trusted, parent(), true, { invalid: true })
+    for (const result of [untrusted, mismatch, invalid]) {
+      assert.match(result.bodies[0] ?? '', /no filtered screenshot candidates/)
+      assert.doesNotMatch(result.bodies[0] ?? '', /Accepted reference screenshots|<img/)
+    }
   })
 
   it('does not add no-change comments, but replaces an older evidence comment', async () => {
