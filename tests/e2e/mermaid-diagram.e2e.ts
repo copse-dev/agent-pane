@@ -498,6 +498,10 @@ describe('isolated mermaid diagram rendering', () => {
         const interaction: unknown = await guest.executeJavaScript(
           'document.querySelector("#normal").click(); document.querySelector("#normal").textContent',
         )
+        // The click updates the DOM synchronously, but capturePage reads the painted frame.
+        await guest.executeJavaScript(
+          'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))',
+        )
         return { interaction, image: (await guest.capturePage()).toDataURL() }
       })
       expect(guestCapture.interaction).toBe('Preview interaction works')
