@@ -739,10 +739,25 @@
 .message-body {
   position: relative;
 }
+/* Reserve the actual action height, including wrapped labels at large text
+   sizes. This keeps both ends of a reply selectable even on hover. */
+.message-body:has(> .msg-reply-actions, > .msg-copy) {
+  display: flex;
+  flex-direction: column;
+}
+.message-body > .msg-reply-actions,
+.message-body > .msg-copy {
+  order: -1;
+  align-self: flex-end;
+  margin-bottom: var(--spacing-xs);
+}
+.msg-assistant:not(.msg-concise):not(:has(.tool-card))
+  > .message-body:first-child
+  > :is(.msg-reply-actions, .msg-copy) {
+  /* Reuse the breathing room above a plain response. */
+  margin-top: calc(-1 * var(--spacing-sm));
+}
 .msg-copy {
-  position: absolute;
-  top: 0;
-  right: 0;
   opacity: 0;
   font-size: var(--font-size-xs);
   color: var(--text-muted);
@@ -752,6 +767,7 @@
   padding: 2px 8px;
   transition: opacity 0.1s;
 }
+.msg-copy:focus-visible,
 .message-body:hover .msg-copy {
   opacity: 1;
 }
@@ -761,17 +777,11 @@
 .message-body:hover:has(.code-block-shell:focus-within) .msg-reply-actions .msg-action {
   opacity: 0;
 }
-/* A reply's actions share Copy's top-right corner, so none of them covers the
-   reply's last line (where a drag that selects text ends). */
 .msg-reply-actions {
-  position: absolute;
-  top: 0;
-  right: 0;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--spacing-xs);
-}
-.msg-reply-actions .msg-copy {
-  position: static;
 }
 .msg-reply-actions .msg-action {
   opacity: 0;
@@ -1644,6 +1654,7 @@ span.acp-resource-title {
 }
 /* Chip under a message that has side chats branched from it (prototype #3538). */
 .msg-side-chat-chip {
+  align-self: flex-start;
   display: inline-flex;
   align-items: center;
   gap: 5px;

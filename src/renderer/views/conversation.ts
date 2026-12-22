@@ -170,7 +170,11 @@ import type { ToolRun } from '@shared/tools/tool-runs.ts'
 import { isCopseToolCall } from '@shared/tools/copse-tool-call.ts'
 import { navigateToChange } from '../controller/panels.ts'
 import { mountThreadRoadmapOrigin } from './thread-roadmap-origin.ts'
-import { hydrationFailed, needsHydration } from '../controller/thread-hydration.ts'
+import {
+  ensureThreadMessages,
+  hydrationFailed,
+  needsHydration,
+} from '../controller/thread-hydration.ts'
 import { createPluginPanelEl } from './plugin-panel.ts'
 import { todosToPanelListData, type PanelListData } from '@copse/agent/plugins/plugin-panel.ts'
 import { TODOS_PLUGIN_ID, TODOS_PANEL_CONTRIBUTION_ID } from '@copse/agent/plugins/todos-plugin.ts'
@@ -2715,11 +2719,52 @@ function hydrationNoticeEl(running: boolean): HTMLElement {
  * spinner, rather than a "Loading…" that will never finish. `messagesLoaded`
  * stays false, so selecting the thread again retries.
  */
-function hydrationFailureEl(): HTMLElement {
+function hydrationFailureEl(store: AppStore, thread: Thread): HTMLElement {
+  const projectId = store.getState().activeProjectId
+  const reload = el(
+    'button',
+    { type: 'button', class: 'ui-btn ui-btn-secondary' },
+    'Reload messages',
+  )
+  reload.addEventListener('click', () => {
+    const state = store.getState()
+    if (
+      !projectId ||
+      projectId !== state.activeProjectId ||
+      state.activeThreadId !== thread.id ||
+      reload.disabled
+    )
+      return
+    const focused = document.activeElement === reload
+    const list = reload.closest('.messages-list')
+    reload.disabled = true
+    reload.textContent = 'Reloading…'
+    void ensureThreadMessages(projectId, thread.id).finally(() => {
+      reload.disabled = false
+      reload.textContent = 'Reload messages'
+      // A second read failure replaces the notice. Return keyboard focus only
+      // if the user has stayed here and has not moved on to another control.
+      const current = store.getState()
+      if (
+        focused &&
+        document.activeElement === document.body &&
+        current.activeProjectId === projectId &&
+        current.activeThreadId === thread.id
+      )
+        list?.querySelector<HTMLButtonElement>('.conversation-hydrating-failed button')?.focus()
+    })
+  })
   return el(
     'div',
     { class: 'conversation-hydrating conversation-hydrating-failed', role: 'status' },
-    el('span', { class: 'conversation-hydrating-label' }, 'Couldn’t load the conversation.'),
+    el(
+      'span',
+      { class: 'conversation-hydrating-label' },
+      thread.status === 'running'
+        ? 'The agent is still working. We couldn’t load earlier messages.'
+        : 'Couldn’t load earlier messages.',
+    ),
+    reload,
   )
 }
 
@@ -3615,7 +3660,7 @@ export function mountConversation(
     // While the transcript is still loading, the hydration notice already says
     // the agent is working — a second live "Reasoning…" row under it would be
     // noise. The post-hydration threads_changed re-syncs and shows it then. A
-    // FAILED hydration is exempt: its notice makes no working claim, and the
+    // FAILED hydration is exempt: the
     // agent may still be running (see hydrationFailureEl).
     if (thread && needsHydration(thread) && !hydrationFailed(thread.id)) {
       setActivity(null)
@@ -4971,7 +5016,7 @@ export function mountConversation(
         // A read that failed must not keep claiming "Loading…" — render the
         // honest failure line instead (reselecting the thread retries).
         hydrationFailed(thread.id)
-          ? hydrationFailureEl()
+          ? hydrationFailureEl(store, thread)
           : hydrationNoticeEl(thread.status === 'running'),
       )
     }

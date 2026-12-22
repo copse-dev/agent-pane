@@ -551,7 +551,10 @@
 }
 /* A narrow split must leave room to type rather than reserve almost the whole
    editor for overlaid controls. Keep the action row below the draft. */
-@container chat-pane (max-width: 300px) {
+@container chat-pane (max-width: 300px) or (max-width: 21em) {
+  #input-bar {
+    width: calc(100% - 16px);
+  }
   .input-footer {
     flex-wrap: wrap;
   }
@@ -569,7 +572,11 @@
     align-self: stretch;
     justify-content: flex-end;
     flex-wrap: wrap;
-    margin: 0 var(--spacing-md) var(--spacing-md) 40px;
+    margin: 0 8px var(--spacing-md) 40px;
+  }
+  .submit-row > :is(.composer-target, .submit-btn, .stop-btn) {
+    max-width: 100%;
+    padding-inline: 8px;
   }
 }
 .agent-execution-mode-badge {

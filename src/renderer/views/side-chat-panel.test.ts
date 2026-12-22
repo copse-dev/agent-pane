@@ -52,6 +52,10 @@ test('shows the remembered live side chat, else the first live one, else an arch
     selection.rows.map((row) => row.id),
     ['a', 'b', 'old'],
   )
+  assert.equal(
+    resolveSideChatSelection(threads, 'main', new Map([['main', 'old']]), 'old').selectedId,
+    'old',
+  )
   const onlyArchived = [threads[0], threads[3]].filter((t): t is Thread => t !== undefined)
   assert.equal(resolveSideChatSelection(onlyArchived, 'main', none).selectedId, 'old')
   assert.equal(resolveSideChatSelection([thread('main')], 'main', none).selectedId, null)
@@ -371,6 +375,47 @@ test('a side chat whose transcript is not read yet shows loading, not the empty-
     onArchive: () => undefined,
   })
   assert.match(failed.body.textContent, /Couldn’t load this side chat/)
+})
+
+test('the side composer keeps a separate draft for each project and chat', () => {
+  const store = createStore({
+    activeProjectId: 'project-1',
+    activeThreadId: 'main',
+    filesPaneOpen: true,
+    rightPanelMode: 'side-chat',
+    threads: [
+      thread('main'),
+      thread('one', { sideChat: link }),
+      thread('two', { sideChat: link }),
+      thread('old', { sideChat: link, archivedAt: 1 }),
+    ],
+  })
+  const list = document.createElement('div')
+  const viewer = document.createElement('div')
+  const dispose = mountSideChatPane(list, viewer, store, createFakeApi())
+  try {
+    store.emit('side_chat_open_requested', 'one')
+    const input = viewer.querySelector<HTMLInputElement>('.side-chat-input')
+    assert.ok(input)
+    input.value = 'original question'
+    store.emit('side_chat_open_requested', 'two')
+    assert.equal(input.value, '')
+    input.value = 'different question'
+    store.emit('side_chat_open_requested', 'old')
+    assert.equal(input.value, '')
+    assert.equal(input.disabled, true)
+    assert.ok(viewer.querySelector('[data-action="restore-side-chat"]'))
+    store.emit('side_chat_open_requested', 'one')
+    assert.equal(input.value, 'original question')
+    store.setState({ activeProjectId: 'project-2' })
+    store.emit('side_chat_open_requested', 'one')
+    assert.equal(input.value, '')
+    store.setState({ activeProjectId: 'project-1' })
+    store.emit('side_chat_open_requested', 'two')
+    assert.equal(input.value, 'different question')
+  } finally {
+    dispose()
+  }
 })
 
 test('after a restart the mounted pane reads the selected side chat transcript from disk', async () => {

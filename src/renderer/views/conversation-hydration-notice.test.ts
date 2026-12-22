@@ -99,11 +99,15 @@ describe('conversation hydration notice', () => {
     createThread(store)
     store.setState({ activeProjectId: 'p' })
     const api = createFakeApi()
+    let reads = 0
     const failing: ApiClient = {
       ...api,
       threads: {
         ...api.threads,
-        loadMessages: () => Promise.reject(new Error('disk gone')),
+        loadMessages: async () => {
+          if (++reads < 3) throw new Error('disk gone')
+          return []
+        },
       },
     }
     const host = document.createElement('div')
@@ -115,7 +119,7 @@ describe('conversation hydration notice', () => {
 
     const failure = document.querySelector('.conversation-hydrating-failed')
     assert.ok(failure, 'failed hydration renders the failure line')
-    assert.equal(failure.textContent, 'Couldn’t load the conversation.')
+    assert.match(failure.textContent, /agent is still working/)
     assert.equal(
       document.querySelectorAll('.conversation-hydrating').length,
       1,
@@ -124,6 +128,17 @@ describe('conversation hydration notice', () => {
     const activity = document.querySelector<HTMLElement>('.agent-activity')
     assert.ok(activity, 'activity row is mounted')
     assert.equal(activity.hidden, false, 'failure stops suppressing the live activity row')
+    for (let attempt = 2; attempt <= 3; attempt++) {
+      const retry = document.querySelector<HTMLButtonElement>(
+        '.conversation-hydrating-failed button',
+      )
+      assert.ok(retry)
+      retry.click()
+      retry.click()
+      await new Promise((r) => setTimeout(r, 0))
+      assert.equal(reads, attempt)
+    }
+    assert.equal(document.querySelector('.conversation-hydrating-failed'), null)
     detach()
   })
 

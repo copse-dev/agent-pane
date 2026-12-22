@@ -158,6 +158,38 @@ describe('find bar across rendered formatting', () => {
     assert.equal(countText(), '1/1')
   })
 
+  it('skips action labels and hidden elements without dropping the same words in text', () => {
+    mountTranscript(
+      '<p>Copy this.</p><button class="msg-copy">Copy</button><div hidden>Copy</div><div class="msg-actions"><span>Copy</span></div>',
+    )
+    openConversationSearch('copy')
+    assert.equal(countText(), '1/1')
+    openConversationSearch('unknown')
+    assert.equal(countText(), 'No matches')
+  })
+
+  it('flushes a changed query on Enter and only restores focus if the bar still owns it', () => {
+    const root = mountTranscript('<p>one two two two</p>')
+    const editor = document.createElement('input')
+    root.append(editor)
+    editor.focus()
+    openConversationSearch('one')
+    const input = root.querySelector<HTMLInputElement>('.chat-search-input')
+    assert.ok(input)
+    input.value = 'two'
+    input.dispatchEvent(new Event('input'))
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', shiftKey: true }))
+    assert.equal(countText(), '3/3')
+    closeConversationSearch()
+    assert.equal(document.activeElement, editor)
+    openConversationSearch()
+    const other = document.createElement('button')
+    root.append(other)
+    other.focus()
+    closeConversationSearch()
+    assert.equal(document.activeElement, other)
+  })
+
   it('starts a new prefilled query from its first match', () => {
     mountTranscript('<p>foo one</p><p>foo two</p><p>foo three</p>')
     openConversationSearch('foo')

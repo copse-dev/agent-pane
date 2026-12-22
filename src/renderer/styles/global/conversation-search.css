@@ -1,10 +1,9 @@
-/* In-conversation find bar (Cmd/Ctrl+F). Floats over the top-right of the chat
-   transcript; positioned against `.pane-chat` (the nearest positioned ancestor). */
+/* Keep the first line of results visible, including beside a wide side panel. */
 .chat-search {
-  position: absolute;
-  top: var(--spacing-sm);
-  right: var(--spacing-lg);
-  z-index: 20;
+  flex: none;
+  align-self: flex-end;
+  max-width: calc(100% - 16px);
+  margin: 8px 8px 0;
   display: flex;
   align-items: center;
   gap: var(--spacing-xs);
@@ -23,6 +22,7 @@
 }
 .chat-search-input {
   width: 200px;
+  min-width: 0;
   padding: 2px 4px;
   border: none;
   background: transparent;
@@ -63,7 +63,32 @@
   color: var(--text-secondary, var(--text-muted));
   cursor: pointer;
 }
-.chat-search-nav:hover,
+.chat-search-nav:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+@container chat-pane (max-width: 360px) {
+  .chat-search {
+    display: grid;
+    width: calc(100% - 8px);
+    max-width: none;
+    margin: 4px 4px 0;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 4px;
+  }
+  .chat-search-icon {
+    display: none;
+  }
+  .chat-search-input {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+  .chat-search-count {
+    font-size: var(--font-size-xs);
+    text-align: left;
+  }
+}
+.chat-search-nav:hover:not(:disabled),
 .chat-search-close:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
