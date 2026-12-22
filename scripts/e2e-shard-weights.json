@@ -79,6 +79,7 @@
     "tests/e2e/background-start-rejected.e2e.ts": 10.4,
     "tests/e2e/background-task-lifecycle.e2e.ts": 8.9,
     "tests/e2e/balanced-acp-default.e2e.ts": 6,
+    "tests/e2e/blank-thread-close.e2e.ts": 3.1,
     "tests/e2e/browser-cursor-agent-thread.e2e.ts": 4.7,
     "tests/e2e/browser-display.e2e.ts": 6,
     "tests/e2e/browser-form-entry.e2e.ts": 8.4,
