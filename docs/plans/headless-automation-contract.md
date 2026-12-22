@@ -184,9 +184,10 @@ source of truth, so they must agree on what a consumer may send or expect:
       frozen v1 event envelope) is checked by a round trip back to them, so the
       replayable artifact and the live stream share one model (decided in
       [acp-v2-execution-boundary.md](acp-v2-execution-boundary.md)).
-      Prerequisite fix: `projectStreamChunk` drops `text_replace`, so the envelope
-      can keep text the loop later stripped.
-- [ ] **Phase 3 — ACP adapter conformance.** Route the ACP agent server's
+      [#4058](https://github.com/copse-dev/agent-pane/pull/4058) fixed the projection of
+      `text_replace`. It updates the same assistant item so the benchmark consumes the
+      corrected text. A complete turn still needs the round-trip check.
+- [ ] **Phase 3 — ACP adapter conformance.**
       The ACP agent server emits ACP directly from the runtime and consumes this
       contract only for policy, budgets and ownership. Conformance is the round
       trip to the thread store, not a type mapping (decided in

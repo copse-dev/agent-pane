@@ -1,6 +1,6 @@
 # Linux sandbox rollout — follow-ups
 
-**Status: Active (items 4–6 open).** The rollout itself is done and on `main`:
+**Active.** Items 4 and 6 remain open. The rollout itself is done and on `main`:
 [#1440](https://github.com/copse-dev/agent-pane/pull/1440) (lift the macOS-only gate,
 install `bubblewrap`), [#1441](https://github.com/copse-dev/agent-pane/pull/1441)
 (`seccomp=unconfined` so bwrap can create a user namespace), and
@@ -267,18 +267,12 @@ Options, roughly in increasing order of effort:
 The middle option is probably the right cost/benefit, but this is a judgement call about
 how much baseline stability is worth.
 
-## 5. `dist.tar` is uploaded after `test:demo`
+## 5. Desktop artifacts and browser checks (resolved)
 
-In the `build` job, `tar -cf dist.tar dist` and its upload sit **after**
-`npm run test:demo`. A flaky demo browser session therefore withholds the artifact that all
-eight e2e shards download, and the entire e2e tier reports `skipped` rather than running.
-This cost a full ~40-minute cycle during the rollout when a chromedriver session failed to
-start.
-
-Moving the tar + upload before `test:demo` (leaving `test:demo` still failing the job) makes
-the artifact independent of demo-tier flake. The trade is that a build whose demo tier fails
-would publish `dist.tar`, weakening "don't publish artifacts from a failing build" — which
-is why this was left alone rather than changed unilaterally.
+[#4735](https://github.com/copse-dev/agent-pane/pull/4735) moved the desktop build and
+`dist.tar` upload to `native-dist` in [the CI workflow](../../.github/workflows/ci.yml).
+Desktop shards depend on that artifact and `precheck`, so a slow browser run no longer
+holds them back. The final gate still evaluates the required browser and desktop results.
 
 ## 6. Sweep for other `process.platform` sandbox proxies
 
