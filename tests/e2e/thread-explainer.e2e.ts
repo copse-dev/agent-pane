@@ -162,10 +162,6 @@ describe('thread explainer', () => {
         card.scrollIntoView({ block: 'center' })
       })
       await waitForPlayer(1)
-      await guest(
-        'document.getElementById("seek").value=10;document.getElementById("seek").dispatchEvent(new Event("input"))',
-        1,
-      )
       await waitForSettledLayout('#app')
       assert.equal(
         await guest(
@@ -184,7 +180,25 @@ describe('thread explainer', () => {
         const view = card.querySelector<Electron.WebviewTag>('webview')
         if (!view) throw new Error('Expected a live guest')
         const id = view.getWebContentsId()
+        // Transcript reconciliation can replace the guest. Seek the one we
+        // capture and wait for its own compositor, independent of the host.
+        const initial = await window.api.browser.captureScreenshot(id)
+        const pausedAtTen: unknown = await view.executeJavaScript(`(async () => {
+          await window.explainerReady
+          const seek = document.getElementById('seek')
+          seek.value = 10
+          seek.dispatchEvent(new Event('input'))
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+          return document.getElementById('time').textContent === '0:10 / 0:24'
+            && document.getElementById('play').textContent === 'Play'
+            && document.getElementById('style').textContent === 'Paper desk'
+        })()`)
+        if (pausedAtTen !== true) throw new Error('Expected the paused Paper desk frame at 0:10')
         const screenshot = await window.api.browser.captureScreenshot(id)
+        if (!view.isConnected || view.getWebContentsId() !== id)
+          throw new Error('The captured explainer guest was replaced')
+        if (screenshot.dataUrl === initial.dataUrl)
+          throw new Error('The 0:10 explainer frame still shows the initial scene')
         const preview = card.querySelector('img')
         if (!preview) throw new Error('Expected preview and guest')
         preview.src = screenshot.dataUrl

@@ -16,7 +16,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/browser-network-policy.e2e.ts': {
-    sourceSha256: 'a40ad6a906edce36bdd95649d98c2725fe1008a6de8eedac1444eb47c0485fb3',
+    sourceSha256: '3967ac00add56e2e67a5c1dde6230a08d884038b33ee613992420dbe1e21c4dc',
     filenames: ['browser-preview-network-policy.png', 'browser-user-new-tab.png'],
   },
   'tests/e2e/composer-surface.e2e.ts': {
@@ -237,7 +237,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/thread-explainer.e2e.ts': {
-    sourceSha256: 'f682b677eb11d19326b3046ea7a3edfb1dff28442fe8274ea8e17dddd2994dc8',
+    sourceSha256: '83fa60ab9644a7f33c01deba74366add753396685d39a7a3d3c00a26bb475ecc',
     filenames: ['thread-explainer-player.png'],
   },
 }
