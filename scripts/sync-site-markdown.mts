@@ -6,7 +6,10 @@
  * gets the copy without the chrome. Everything under `site/*.md` and
  * `site/llms.txt` is a build artifact: the HTML is the only source of truth.
  *
- *   pnpm run site:md              write the twins into site/ for local preview
+ * The user guide has its own Markdown sources in docs/user. The same command
+ * generates its pages under docs/ in the output tree and lists them in llms.txt.
+ *
+ *   pnpm run site:md              write the twins and guide into site/ for local preview
  *   pnpm run site:md -- --out DIR write them into a built tree instead
  *
  * None of it is committed. `.gitignore` covers `site/*.md` and `site/llms.txt`,
@@ -50,6 +53,7 @@ import { JSDOM } from 'jsdom'
 import Turndown from 'turndown'
 import { z } from 'zod'
 import { formatGenerated } from './lib/generated-file.mts'
+import { buildUserGuide } from './build-user-guide.mts'
 
 export const SITE_DIR = 'site'
 export const SITE_ORIGIN = 'https://copse.dev'
@@ -461,7 +465,10 @@ function required(dir: string): string {
 async function main(): Promise<void> {
   const outDir = readOutDir(process.argv.slice(2))
   const generated = await renderSite(SITE_DIR, outDir)
-  for (const { path, content } of generated) await writeFile(path, content, 'utf8')
+  const guide = await buildUserGuide(outDir, false)
+  for (const { path, content } of generated) {
+    await writeFile(path, basename(path) === 'llms.txt' ? content + guide : content, 'utf8')
+  }
   console.log(`[sync-site-markdown] wrote ${String(generated.length)} files to ${outDir}/`)
 }
 

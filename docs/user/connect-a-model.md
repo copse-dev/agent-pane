@@ -10,17 +10,20 @@ the provider you choose. Read [Privacy and data flow](../privacy-data-flow.md)
 and [Provider data policies](../provider-data-policies.md) before sending a
 real repository to a hosted model.
 
-## Three ways in
+## Choose a connection
 
-1. **Type a key in Settings → Providers.** Copse encrypts it with AES-256-GCM
-   under a data key it keeps in the operating system's keyring — the macOS
-   Keychain, Windows Credential Manager, or a Linux Secret Service keyring.
-2. **Scan the environment.** First-run setup and Settings both offer an explicit
-   scan of `process.env` and a fixed list of shell startup files. You see masked
-   previews only; nothing is stored until you import a key.
-3. **Connect a local server.** Point an OpenAI-compatible endpoint at LM Studio,
-   Ollama, llama.cpp, Jan, vLLM, or similar. That traffic stays on the machine
-   only when the URL you configured is local.
+Open **Settings** and select **General**. Find **Models & agents**.
+
+1. **Add a key.** Choose **+ Add**, then **Add key** beside **API key**.
+   Copse normally encrypts the key using a data key kept in the operating
+   system's keyring.
+2. **Import available keys.** Choosing **Re-scan** also imports new API keys
+   from your environment and shell startup files. It leaves existing keys
+   alone. To add just one key, use **Add key** instead.
+3. **Connect a local server.** Running servers can appear automatically.
+   To enter a URL, choose **+ Add**, then **Connect** beside **Model server
+   on this machine**. Traffic stays on this computer only if the endpoint is
+   local.
 
 **You should see** the model picker list at least one model, and a first prompt
 should stream a reply (or a clear provider error).
