@@ -234,6 +234,24 @@ describe('openRemoteFolderDialog', () => {
     assert.deepEqual<RemoteFolderPick | null>(await picked, { hostId: 'a', path: '/home/a' })
   })
 
+  it('does not choose a remote project when the user cancels after selecting a saved host', async () => {
+    const betaConnect = held<SshConnectionState[]>()
+    const harness = stubApi(
+      (hostId) =>
+        hostId === 'a' ? Promise.resolve(connected('a', '/home/a')) : betaConnect.promise,
+      (hostId, path) => Promise.resolve(folders(path, hostId === 'a' ? 'alpha-src' : 'beta-src')),
+    )
+    const picked = openRemoteFolderDialog(harness.api)
+    await settle()
+    chooseHost('b')
+    await settle()
+    cancelDialog()
+    assert.equal(await picked, null)
+    betaConnect.resolve(connected('b', '/home/b'))
+    await settle()
+    assert.deepEqual(harness.listings, ['a:/home/a'], 'cancel ignores the late beta connection')
+  })
+
   it('tries an unreachable host once and shows why', async () => {
     const harness = stubApi(
       () => Promise.reject(new Error('Host is down.')),

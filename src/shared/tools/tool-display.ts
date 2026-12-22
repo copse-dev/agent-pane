@@ -91,6 +91,10 @@ const TOOL_DISPLAY_NAMES: Record<string, DualLabel | string> = {
   ask_user: { running: 'Asking user', done: 'Asked user' },
   request_review_input: { running: 'Saving question', done: 'Saved question' },
   propose_thread: { running: 'Proposing a thread', done: 'Proposed a thread' },
+  lookup_saved_machine: {
+    running: 'Looking up a saved machine',
+    done: 'Looked up a saved machine',
+  },
   update_todos: { running: 'Updating plan', done: 'Updated plan' },
   run_checkup: { running: 'Running checkup', done: 'Ran checkup' },
   container_run: {
