@@ -171,13 +171,13 @@ for implementation ownership. Earlier task briefs are in [spikes](../spikes/).
 | [Codex OSS architecture comparison](codex-oss-architecture-comparison.md)   | Reference (2026-07-19)     | Historical comparison ([#1036]); ownership moved to [execution runtime security](execution-runtime-security.md).                                               |
 | [Codex workflow audit](recent-codex-workflow-audit-2026-11-06.md)           | Reference (2026-11-06)     | [#4210] records conversation-read and SSH prompt fixes and the remaining live evaluation gaps.                                                                 |
 | [Competitive landscape](competitive-landscape.md)                           | Reference (2026-07-27)     | Snapshot of seven products next to Copse, supporting the [control-surface audit](user-control-surface-gaps.md). Mixed source confidence.                       |
-| [Default-on readiness](default-on-readiness.md)                             | Reference (2026-09-25)     | Dated inventory. Recheck each switch against current defaults. The canvas graduated in [#4082].                                                                |
-| [Grok Build architecture comparison](grok-build-architecture-comparison.md) | Reference                  | Comparison and follow-up ownership map ([#1078]). Of its follow-ups, [#1081] is closed and [#1079], [#1080] and [#1082] are open.                              |
+| [Default-on readiness](default-on-readiness.md)                             | Reference (2026-09-25)     | The canvas graduated in [#4082]. Check the [plugin registry](../../packages/agent/src/plugins/first-party-plugins.ts) for current opt-in plugins.              |
+| [Grok Build architecture comparison](grok-build-architecture-comparison.md) | Reference                  | Comparison and follow-up ownership map ([#1078]). [#1079] and [#1080] remain open. [#1081] and [#1082] closed.                                                 |
 | [Native SVG layout in Servo](servo-svg-layout.md)                           | Reference                  | Prior art and cost for SVG in Servo ([#1906]); the prototype it costed landed in [#1909]. Part of the dormant [Tauri + Servo](tauri-servo-migration.md) track. |
 | [Risk classifier measurements](risk-classifier.md)                          | Reference (2026-12-01)     | [#4528] records measured prompt outcomes and specific release rules. Evaluate further changes against the held-out set.                                        |
 | [Sandbox consent audit](sandbox-consent-audit-2026-11-05.md)                | Reference (2026-11-05)     | [#4159] covers background-task consent and explicit retry. Retain the audit as a dated decision record.                                                        |
-| [Unowned capability gaps](unowned-capability-gaps.md)                       | Reference audit, dispersed | 2026-08-07 audit. Its findings moved to [#1570], [#1571], [#1572] (closed) and [#1573] (open), plus amendments to eight documents.                             |
-| [User control surface gaps](user-control-surface-gaps.md)                   | Reference (dated audit)    | R-01–R-22 ownership audit. Many owners have closed since; [mission control](mission-control.md) and the open issues own what remains.                          |
+| [Unowned capability gaps](unowned-capability-gaps.md)                       | Reference audit, dispersed | The 2026-08-07 audit led to eight document updates. [#1570], [#1571], [#1572] and the named profiles issue ([#1573]) have all closed.                          |
+| [User control surface gaps](user-control-surface-gaps.md)                   | Reference (dated audit)    | R-08 shipped in [#1512]. Copse asks before quitting with active chats. See [mission control](mission-control.md) and the open issues for the remaining work.   |
 
 [#264]: https://github.com/copse-dev/agent-pane/issues/264
 [#415]: https://github.com/copse-dev/agent-pane/issues/415
@@ -251,6 +251,7 @@ for implementation ownership. Earlier task briefs are in [spikes](../spikes/).
 [#1442]: https://github.com/copse-dev/agent-pane/issues/1442
 [#1446]: https://github.com/copse-dev/agent-pane/issues/1446
 [#1476]: https://github.com/copse-dev/agent-pane/issues/1476
+[#1512]: https://github.com/copse-dev/agent-pane/pull/1512
 [#1570]: https://github.com/copse-dev/agent-pane/issues/1570
 [#1571]: https://github.com/copse-dev/agent-pane/issues/1571
 [#1572]: https://github.com/copse-dev/agent-pane/issues/1572
