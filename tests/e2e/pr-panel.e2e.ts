@@ -8,7 +8,11 @@ import {
   seedE2eViewport,
   seedPrPanelChatFixture,
 } from './helpers/seed-config.ts'
-import { E2E_SCREENSHOT_DIR, saveElementScreenshot } from './helpers/screenshot.ts'
+import {
+  E2E_SCREENSHOT_DIR,
+  saveAppScreenshot,
+  saveElementScreenshot,
+} from './helpers/screenshot.ts'
 import { isDisplayFace, readHeadingStyle } from './helpers/heading-style.ts'
 
 describe('PR panel (mock gh)', () => {
@@ -66,6 +70,41 @@ describe('PR panel (mock gh)', () => {
     await expect(
       await $('.pr-list-title*=Tidy up workspace status polling').getElement(),
     ).toBeDisplayed()
+
+    const inbox = $('.pr-inbox-toggle')
+    const narrow = $('.pr-pane-filter')
+    await expect(inbox).toHaveAttribute('aria-pressed', 'false')
+    await saveAppScreenshot('pr-panel-list-default.png')
+    await saveElementScreenshot('.review-subject-choices', 'pr-panel-list-picker.png')
+    await narrow.click()
+    await browser.keys('Tab')
+    await expect(inbox).toBeFocused()
+    await browser.keys('Enter')
+    await expect(inbox).toBeFocused()
+    await expect(inbox).toHaveAttribute('aria-pressed', 'true')
+    await expect($('.pr-inbox-group .git-changes-section-title')).toHaveText('Needs a fix (1)')
+    await expect($('.pr-inbox-group .pr-list-number')).toHaveText('#88')
+    await expect($('.pr-inbox-group .pr-list-row[aria-pressed="true"] .pr-list-number')).toHaveText(
+      '#42',
+    )
+    await expect($$('.pr-list-row')).toBeElementsArrayOfSize(2)
+    await saveAppScreenshot('pr-panel-inbox.png')
+    await saveElementScreenshot('.review-subject-choices', 'pr-panel-inbox-picker.png')
+
+    await narrow.setValue('chore/workspace-status')
+    await expect($$('.pr-inbox-group')).toBeElementsArrayOfSize(1)
+    await expect($('.pr-inbox-group .pr-list-number')).toHaveText('#88')
+    await saveAppScreenshot('pr-panel-inbox-search.png')
+    await inbox.click()
+    await expect(narrow).toHaveValue('chore/workspace-status')
+    await expect($$('.pr-inbox-group')).toBeElementsArrayOfSize(0)
+    await inbox.click()
+    await narrow.click()
+    await browser.keys('Escape')
+    await expect(narrow).toBeFocused()
+    await expect($$('.pr-list-row')).toBeElementsArrayOfSize(2)
+    await inbox.click()
+    await expect(inbox).toHaveAttribute('aria-pressed', 'false')
 
     // Issue #2482: a free-text filter narrows the visible groups. The workspace
     // PR's branch name hides the now-empty "From chat" group entirely, leaving
@@ -132,6 +171,23 @@ describe('PR panel (mock gh)', () => {
       await $('.pr-list-status[aria-label="PR #17 open; CI running"]').getElement(),
     ).toBeDisplayed()
 
+    // The same three rows can be grouped, searched, and restored in place.
+    await inbox.click()
+    await expect($$('.pr-list-row')).toBeElementsArrayOfSize(3)
+    await expect($$('.pr-inbox-group')).toBeElementsArrayOfSize(3)
+    await expect($('.git-changes-section-title*=Waiting on CI')).toHaveText('Waiting on CI (1)')
+    await expect(
+      $('.pr-inbox-group .pr-list-row[data-pr-section="mine"] .pr-list-number'),
+    ).toHaveText('#17')
+    await expect($('.pr-other-toggle')).toHaveAttribute('aria-expanded', 'true')
+    await saveAppScreenshot('pr-panel-inbox-expanded.png')
+    await narrow.setValue('#42')
+    await expect($$('.pr-list-row')).toBeElementsArrayOfSize(1)
+    await expect($('.pr-list-body .git-changes-empty')).not.toBeExisting()
+    await browser.keys('Escape')
+    await expect($$('.pr-inbox-group')).toBeElementsArrayOfSize(3)
+    await inbox.click()
+
     // A viewed PR remains visible when its lazy cross-repo group is collapsed.
     await openReviewPicker()
     await $('.pr-list-title*=Polish footer branch status').click()
@@ -145,6 +201,10 @@ describe('PR panel (mock gh)', () => {
     await expect(await $('.pr-viewer-description-fill')).toBeDisplayed()
     await expect(await $('#pr-viewer-host .panel-empty')).not.toBeDisplayed()
     await saveElementScreenshot('#pane-files', 'pr-panel-viewing-collapsed-pr.png')
+    await inbox.click()
+    await expect($$('.pr-list-row.is-selected')).toBeElementsArrayOfSize(1)
+    await expect($('.pr-inbox-group .pr-list-row.is-selected .pr-list-number')).toHaveText('#17')
+    await inbox.click()
     await openReviewPicker()
     await $('.pr-other-toggle').click()
     await expect(await $('.pr-list-row[data-pr-section="viewing"]')).not.toBeExisting()
