@@ -62,7 +62,15 @@ export function toolCallBlobBase(messageId: string, toolIndex: number): string {
   return `blobs/${idPathSegment(messageId)}.tool-${String(toolIndex)}`
 }
 
-/** The blob a tool call's result image at `imageIndex` is written to. */
-export function toolImageBlobRef(messageId: string, toolIndex: number, imageIndex: number): string {
-  return `${toolCallBlobBase(messageId, toolIndex)}-img-${String(imageIndex)}.dataurl`
+export type ToolBlobPart = 'args.json' | 'result.txt' | 'acp-content.json' | { imageIndex: number }
+
+/** Shared by the writer and the window when a fork adopts its own image blobs. */
+export function toolBlobRef(
+  messageId: string,
+  toolIndex: number,
+  digest: string,
+  part: ToolBlobPart,
+): string {
+  const suffix = typeof part === 'string' ? part : `img-${String(part.imageIndex)}.dataurl`
+  return `${toolCallBlobBase(messageId, toolIndex)}/${idPathSegment(digest)}.${suffix}`
 }

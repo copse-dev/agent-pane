@@ -18,7 +18,7 @@
  * recorded, which a read checks before it returns the image.
  */
 
-import { toolImageBlobRef } from './blob-names.ts'
+import { toolBlobRef } from './blob-names.ts'
 import type { Message } from './thread-types.ts'
 
 const STORED_TOOL_IMAGE_SCHEME = 'copse-stored-image:'
@@ -27,7 +27,7 @@ const SHA256_HEX = /^[0-9a-f]{64}$/
 export interface StoredToolImageAddress {
   readonly projectId: string
   readonly threadId: string
-  /** The spine ref of the image blob, `blobs/<name>.dataurl`. */
+  /** The image blob's thread-relative spine ref, including legacy flat paths. */
   readonly ref: string
   readonly sha256: string
 }
@@ -88,7 +88,7 @@ export function withStoredImagesOwnedBy(
       const dataUrl = storedToolImageUrl({
         projectId: owner.projectId,
         threadId: owner.threadId,
-        ref: toolImageBlobRef(message.id, toolIndex, imageIndex),
+        ref: toolBlobRef(message.id, toolIndex, address.sha256, { imageIndex }),
         sha256: address.sha256,
       })
       moved.set(image.dataUrl, dataUrl)
