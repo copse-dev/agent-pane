@@ -17,10 +17,10 @@ describe('ACP config options in the model picker', () => {
     resetUserData()
     seedEmptyProject(process.cwd(), 'e2e-acp-config-options', {
       windowBounds: { width: 1280, height: 800 },
-      model: 'acp:fixture-agent',
+      model: 'acp:codex-acp#fixture-sonnet',
       registeredAcpAgents: [
         {
-          id: 'fixture-agent',
+          id: 'codex-acp',
           title: 'Fixture ACP Agent',
           command: 'fixture-acp',
           enabled: true,
@@ -41,14 +41,14 @@ describe('ACP config options in the model picker', () => {
               ],
             },
             {
-              configId: 'thinking',
-              name: 'Thinking effort',
+              configId: 'reasoning_effort',
+              name: 'Reasoning effort',
               category: 'thought_level',
               currentValue: 'medium',
               choices: [
                 { value: 'low', label: 'Low' },
                 { value: 'medium', label: 'Medium' },
-                { value: 'high', label: 'High' },
+                { value: 'persistent', label: 'Persistent' },
               ],
             },
           ],
@@ -73,7 +73,7 @@ describe('ACP config options in the model picker', () => {
     await $('.model-picker-trigger').click()
     const rows = await $$('.model-picker-group-row').getElements()
     expect(rows.length).toBe(2)
-    await expect(at([...rows], 0).$('.model-picker-group-row-label')).toHaveText('Thinking effort')
+    await expect(at([...rows], 0).$('.model-picker-group-row-label')).toHaveText('Reasoning effort')
     await expect(at([...rows], 0).$('.model-picker-group-row-value')).toHaveText('Medium')
     await expect(at([...rows], 1).$('.model-picker-group-row-label')).toHaveText('Mode')
 
@@ -90,9 +90,12 @@ describe('ACP config options in the model picker', () => {
 
     // The pick persists to the agent config, so it survives a reopen.
     await $('.model-picker-trigger').click()
-    await expect($('.model-picker-group-row .model-picker-group-row-value')).toHaveText('High', {
-      wait: 10_000,
-    })
+    await expect($('.model-picker-group-row .model-picker-group-row-value')).toHaveText(
+      'Persistent',
+      {
+        wait: 10_000,
+      },
+    )
     await $('.model-picker-trigger').click()
     await expect($('.model-picker-menu')).not.toBeDisplayed()
   })
@@ -119,12 +122,12 @@ describe('ACP config options in the model picker', () => {
     })
 
     expect(opened.pickerMenuOpen).toBe(false)
-    expect(opened.headings).toEqual(['Thinking effort', 'Mode'])
+    expect(opened.headings).toEqual(['Reasoning effort', 'Mode'])
     expect(opened.items).toEqual([
       { label: 'Low', checked: 'false' },
       { label: 'Medium', checked: 'false' },
       // The reasoning level picked in the previous test is the checked one.
-      { label: 'High', checked: 'true' },
+      { label: 'Persistent', checked: 'true' },
       { label: 'Default', checked: 'true' },
       { label: 'Plan', checked: 'false' },
     ])

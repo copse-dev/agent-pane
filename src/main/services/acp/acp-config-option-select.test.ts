@@ -150,16 +150,24 @@ function makeConfigAgent(opts: {
   configOptions: SessionConfigOption[]
   calls: SetConfigCall[]
   promptModels: string[]
+  resume?: boolean
+  onFirstPrompt?: () => void
+  effortAfterSwitch?: (model: string) => SessionConfigOption
   driftAfterFirstPrompt?: boolean
   captureCatalogUpdate?: (send: () => Promise<void>) => void
   switchResult?: 'reject' | 'ignore'
 }): AgentApp {
   let advertised = opts.configOptions
+  const cancelled = Promise.withResolvers<string>()
   return agent({ name: 'config-option-test-agent' })
     .onRequest('initialize', () => ({
       protocolVersion: PROTOCOL_VERSION,
-      agentCapabilities: { loadSession: false },
+      agentCapabilities: {
+        loadSession: false,
+        ...(opts.resume ? { sessionCapabilities: { resume: {} } } : {}),
+      },
     }))
+    .onRequest('session/resume', () => ({ configOptions: advertised }))
     .onRequest('session/new', () => ({
       sessionId: 'sess-1',
       configOptions: advertised,
@@ -177,10 +185,22 @@ function makeConfigAgent(opts: {
           ? { ...option, currentValue: value }
           : option,
       )
+      if (configId === 'model' && typeof value === 'string' && opts.effortAfterSwitch) {
+        const effort = opts.effortAfterSwitch(value)
+        advertised = advertised.map((option) => (option.id === effort.id ? effort : option))
+      }
       return { configOptions: advertised }
+    })
+    .onNotification('session/cancel', (ctx) => {
+      cancelled.resolve(ctx.params.sessionId)
     })
     .onRequest('session/prompt', async (ctx) => {
       opts.promptModels.push(modelSelectorFrom({ configOptions: advertised })?.currentValue ?? '')
+      if (opts.onFirstPrompt && opts.promptModels.length === 1) {
+        opts.onFirstPrompt()
+        assert.equal(await cancelled.promise, ctx.params.sessionId)
+        return { stopReason: 'cancelled' }
+      }
       const reportDrift = async (): Promise<void> => {
         advertised = advertised.map((option) =>
           option.id === 'model' && option.type === 'select'
@@ -226,7 +246,12 @@ async function openWith(
   advertised: SessionConfigOption[] = SESSION_CONFIG,
   options: Pick<
     Parameters<typeof makeConfigAgent>[0],
-    'driftAfterFirstPrompt' | 'switchResult' | 'captureCatalogUpdate'
+    | 'resume'
+    | 'onFirstPrompt'
+    | 'effortAfterSwitch'
+    | 'driftAfterFirstPrompt'
+    | 'switchResult'
+    | 'captureCatalogUpdate'
   > = {},
 ): Promise<{
   calls: SetConfigCall[]
@@ -240,9 +265,142 @@ async function openWith(
     { command: 'x', cwd: '/tmp/config-option-test', ...(configOptions ? { configOptions } : {}) },
     { current: null },
     transportFor(app),
+    options.resume
+      ? { sessionId: 'sess-1', cwd: '/tmp/config-option-test', hasHistory: true }
+      : undefined,
   )
   return { calls, promptModels, open }
 }
+
+describe('Codex model-scoped reasoning effort', () => {
+  const desired = { reasoning_effort: 'persistent' }
+  function effort(offered: boolean): SessionConfigOption {
+    return {
+      id: 'reasoning_effort',
+      name: 'Reasoning effort',
+      type: 'select',
+      category: 'thought_level',
+      currentValue: 'medium',
+      options: [
+        { value: 'medium', name: 'Medium' },
+        ...(offered ? [{ value: 'persistent', name: 'Persistent' }] : []),
+      ],
+    }
+  }
+  for (const resume of [false, true]) {
+    for (const offered of [false, true]) {
+      it(`validates the saved effort against ${resume ? 'resume' : 'new'} ${offered ? 'with' : 'without'} support`, async () => {
+        const { open, calls, promptModels } = await openWith(desired, [effort(offered)], { resume })
+        try {
+          assert.equal(open.resumed, resume)
+          await runAcpSessionPrompt(open, 'one', undefined)
+          assert.deepEqual(
+            calls,
+            offered ? [{ configId: 'reasoning_effort', value: 'persistent' }] : [],
+          )
+          assert.equal(
+            configOptionsFrom(open.session.response)[0]?.currentValue,
+            offered ? 'persistent' : 'medium',
+          )
+          assert.equal(promptModels.length, 1)
+        } finally {
+          await open.dispose()
+        }
+      })
+    }
+  }
+  it('refreshes only the model and effort offer and never opts in by default', async () => {
+    const config = { id: 'codex-acp', title: 'Codex', command: 'codex-acp', enabled: true }
+    const mode: SessionConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      type: 'select',
+      category: 'mode',
+      currentValue: 'ask',
+      options: [
+        { value: 'ask', name: 'Ask' },
+        { value: 'auto', name: 'Auto' },
+      ],
+    }
+    const options = [...SESSION_CONFIG.slice(0, 1), effort(true), mode]
+    const cached = configOptionsFrom({ configOptions: options })
+    await setSetting('registeredAcpAgents', [{ ...config, availableConfigOptions: cached }])
+    const { open, calls } = await openWith(undefined, options)
+    try {
+      await runAcpSessionPrompt(open, 'one', undefined)
+      assert.deepEqual(calls, [])
+      const models = modelSelectorFrom(open.session.response)
+      const refreshed = configOptionsFrom({
+        configOptions: [...SESSION_CONFIG.slice(0, 1), { ...mode, currentValue: 'auto' }],
+      })
+      assert.equal(
+        await rememberAcpCatalog(
+          config,
+          { models, modes: null, configOptions: refreshed },
+          200,
+          'session',
+        ),
+        true,
+      )
+      const saved = listAcpAgents()[0]?.availableConfigOptions
+      assert.equal(saved?.find((option) => option.category === 'mode')?.currentValue, 'ask')
+      assert.equal(
+        saved.some((option) => option.configId === 'reasoning_effort'),
+        false,
+      )
+    } finally {
+      await open.dispose()
+      await setSetting('registeredAcpAgents', [])
+    }
+  })
+  it('cancels a resumed Persistent turn without restarting or changing modes', async () => {
+    const controller = new AbortController()
+    const { open, calls, promptModels } = await openWith(desired, [effort(true)], {
+      resume: true,
+      onFirstPrompt: () => {
+        controller.abort()
+      },
+    })
+    try {
+      const stopped = await runAcpSessionPrompt(open, 'stop', undefined, controller.signal, 1000)
+      assert.equal(stopped.stopReason, 'cancelled')
+      assert.equal(open.isClosed(), false)
+      const next = await runAcpSessionPrompt(open, 'next', undefined)
+      assert.equal(next.stopReason, 'end_turn')
+      assert.equal(promptModels.length, 2)
+      assert.deepEqual(calls, [{ configId: 'reasoning_effort', value: 'persistent' }])
+    } finally {
+      await open.dispose()
+    }
+  })
+  it('keeps a v1 prompt free of effort requests without a selector', async () => {
+    const { open, calls, promptModels } = await openWith(desired, [])
+    try {
+      await runAcpSessionPrompt(open, 'one', undefined)
+      assert.deepEqual(calls, [])
+      assert.equal(promptModels.length, 1)
+    } finally {
+      await open.dispose()
+    }
+  })
+  it('checks each model echo and restores an offered effort after switching back', async () => {
+    const { open, calls } = await openWith(desired, [...SESSION_CONFIG.slice(0, 1), effort(true)], {
+      effortAfterSwitch: (model) => effort(model === 'sonnet'),
+    })
+    try {
+      await runAcpSessionPrompt(open, 'one', 'opus')
+      await runAcpSessionPrompt(open, 'two', 'sonnet')
+      assert.deepEqual(calls, [
+        { configId: 'reasoning_effort', value: 'persistent' },
+        { configId: 'model', value: 'opus' },
+        { configId: 'model', value: 'sonnet' },
+        { configId: 'reasoning_effort', value: 'persistent' },
+      ])
+    } finally {
+      await open.dispose()
+    }
+  })
+})
 
 describe('openAcpSession applies stored config options', () => {
   it('sends set_config_option for a stored, offered, non-current value', async () => {
