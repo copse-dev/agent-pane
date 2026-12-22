@@ -18,7 +18,7 @@
     "@copse/agent": "workspace:*",
     "@copse/llm": "workspace:*",
     "@copse/std": "workspace:*",
-    "js-yaml": "5.4.3",
+    "js-yaml": "5.6.0",
     "zod": "^4.6.7"
   }
 }
