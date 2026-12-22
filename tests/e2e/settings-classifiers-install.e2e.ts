@@ -101,9 +101,8 @@ describe('Download and run a local classifier', function () {
   }
 
   async function waitForPhase(expected: string, timeout = 30_000): Promise<void> {
-    await browser.waitUntil(async () => (await phase()) === expected, {
-      timeout,
-      timeoutMsg: `Winnow never reached phase ${expected}; it is ${await phase()}`,
+    await expect($('[data-local-id="winnow"]')).toHaveAttribute('data-phase', expected, {
+      wait: timeout,
     })
   }
 
@@ -111,11 +110,6 @@ describe('Download and run a local classifier', function () {
     await $('[data-local-id="winnow"] .classifier-local-install').click()
     await $('#confirm-dialog[open]').waitForDisplayed()
     await $('#confirm-dialog .confirm-dialog-confirm').click()
-  }
-
-  /** The detail line of the row, as one string. */
-  async function rowText(): Promise<string> {
-    return $('[data-local-id="winnow"]').getText()
   }
 
   it('asks first, then sets up at the pinned revision, starts, and saves the connection', async () => {
@@ -155,10 +149,8 @@ describe('Download and run a local classifier', function () {
     await waitForPhase('installing')
     await expect(row.$('.classifier-local-stop')).toHaveText('Cancel')
     assert.equal(await row.$('.classifier-local-install').isExisting(), false)
-    await browser.waitUntil(async () => (await rowText()).includes('Downloading model'), {
-      timeout: 15_000,
-      timeoutMsg: `setup output never reached the row: ${await rowText()}`,
-    })
+    // On failure, report the last row text, including any setup error.
+    await expect(row).toHaveText(expect.stringContaining('Downloading model'), { wait: 15_000 })
     await saveElementScreenshot(
       '[data-local-id="winnow"]',
       'settings-classifiers-install-progress.png',
