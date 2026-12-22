@@ -1602,6 +1602,21 @@
   color: var(--text-secondary);
   line-height: var(--line-height-base);
 }
+.git-changes-restore-paths {
+  display: grid;
+  gap: var(--spacing-xs);
+  max-height: min(30vh, 12em);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  margin: var(--spacing-md) 0;
+  padding: var(--spacing-sm) var(--spacing-md);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  user-select: text;
+}
 .git-changes-restore-btn {
   max-width: 100%;
   margin-left: 0;
