@@ -146,17 +146,12 @@ Moving parts:
    the same `SSH_ASKPASS`/`GIT_ASKPASS` vars to the shell tool's child env
    (`shell-tool.ts:306`) so `sh -c "git push"` can prompt too. The integrated
    terminal already has a real tty and needs nothing.
-4. **Secret caching (done — session-scoped, memory only).**
-   `ssh-workspace/ssh-credential-cache.ts` sits between the bridge and the
-   modal: the dialog's "Remember for this session" box (on by default, hidden
-   for host-key confirmations) lets the main process replay the answer to every
-   later spawn, and concurrent asks for the same prompt collapse into one
-   dialog instead of one per racing `ssh`. Nothing is persisted — no
-   `apiKey.<slug>` entry, no `safeStorage` record — so the secret dies with the
-   app, and it is dropped as soon as the client that received it asks again
-   (OpenSSH's way of reporting a rejected password). ssh-agent remains the
-   recommended path for key-based hosts; this is for password auth and
-   passphrase-protected keys not loaded into an agent.
+4. **Secret caching.** SSH authentication starts with remembering turned off.
+   A checked box requests session retention, or device retention for a configured
+   host when the OS keyring is available. Main independently confirms retention
+   requested by the ordinary renderer. Host-key confirmations never offer caching.
+   `ssh-workspace/ssh-credential-cache.ts` coalesces concurrent asks for the same
+   host and prompt and drops an answer when the same client asks again.
 
 Sizing: small (days). No architectural change; fully local.
 
