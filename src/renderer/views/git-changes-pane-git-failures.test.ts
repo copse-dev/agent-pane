@@ -118,7 +118,7 @@ describe('git changes pane survives failing git IPC reads (#1880)', () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    assert.equal(emptyMessage(listRoot), 'Not a git repository')
+    assert.equal(emptyMessage(listRoot), 'Couldn’t read Git changes')
 
     dispose()
   })
@@ -129,7 +129,7 @@ describe('git changes pane survives failing git IPC reads (#1880)', () => {
     await Promise.resolve()
     await Promise.resolve()
     await Promise.resolve()
-    assert.equal(emptyMessage(listRoot), 'Not a git repository')
+    assert.equal(emptyMessage(listRoot), 'Couldn’t read Git changes')
 
     // The next refresh arrives when the pane comes back on screen; the debounced
     // timer only re-probes while fs/working-tree events keep coming.
@@ -182,7 +182,7 @@ describe('git changes pane survives failing git IPC reads (#1880)', () => {
     await Promise.resolve()
     await Promise.resolve()
 
-    assert.equal(emptyMessage(listRoot), 'Not a git repository')
+    assert.equal(emptyMessage(listRoot), 'Couldn’t read Git changes')
 
     dispose()
   })

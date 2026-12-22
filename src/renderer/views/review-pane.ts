@@ -5,9 +5,9 @@ import { el, qsRequired } from '../dom/helpers.ts'
 import { sameItems } from '@shared/store/store.ts'
 import { getActiveThread } from '@shared/store/thread-helpers.ts'
 import { chevronDownIcon } from '../dom/icons.ts'
-import { openRightPanel, selectRightPanel } from '../controller/panels.ts'
+import { openPullRequest, openRightPanel, selectRightPanel } from '../controller/panels.ts'
 import { mountGitChangesPane } from './git-changes-pane.ts'
-import { mountPrPane } from './pr-pane.ts'
+import { collectLinkedPrs, mountPrPane } from './pr-pane.ts'
 
 /** One review destination; the old modes remain the local/remote subject identity
  * for deep links, detached windows and retained editor selections. */
@@ -21,7 +21,8 @@ export function mountReviewPane(
   const localViewer = qsRequired(root, '#git-diff-viewer-host')
   const prList = qsRequired(root, '#pr-list-host')
   const prViewer = qsRequired(root, '#pr-viewer-host')
-  const destroyLocal = mountGitChangesPane(localList, localViewer, store, api, monaco)
+  const browse = el('button', { type: 'button', class: 'ui-btn ui-btn-secondary review-browse-pr' })
+  const destroyLocal = mountGitChangesPane(localList, localViewer, store, api, monaco, browse)
   const prPane = mountPrPane(prList, prViewer, store, api, monaco)
 
   const label = el('span', { class: 'review-subject-label pane-header-title' })
@@ -80,6 +81,14 @@ export function mountReviewPane(
   function closeChoices(): void {
     if (choices.matches(':popover-open')) choices.hidePopover()
   }
+  browse.addEventListener('click', () => {
+    const links = collectLinkedPrs(store)
+    const only = links.length === 1 ? links[0] : undefined
+    if (only && browse.dataset['target'] === JSON.stringify(only)) {
+      openPullRequest(store, only)
+      picker.focus()
+    } else picker.click()
+  })
   choices.addEventListener('beforetoggle', (event) => {
     if (event.newState !== 'open') return
     const rect = picker.getBoundingClientRect()
@@ -140,6 +149,10 @@ export function mountReviewPane(
   }
   function syncLocalSubject(): void {
     const thread = getActiveThread(store)
+    const links = collectLinkedPrs(store)
+    const only = links.length === 1 ? links[0] : undefined
+    browse.textContent = only ? 'Open related PR #' + String(only.number) : 'Browse pull requests'
+    browse.dataset['target'] = only ? JSON.stringify(only) : ''
     title.textContent = thread?.title.trim() ? thread.title : 'Local changes'
     const branch = thread?.worktree?.branch ?? thread?.gitBranch
     location.textContent = branch ? `${branch} · Only on this machine` : 'Only on this machine'
@@ -156,6 +169,9 @@ export function mountReviewPane(
         thread?.title,
         thread?.worktree?.branch,
         thread?.gitBranch,
+        thread?.prRefs,
+        thread?.prProductions,
+        thread?.messages.length,
       ] as const
     },
     syncLocalSubject,
