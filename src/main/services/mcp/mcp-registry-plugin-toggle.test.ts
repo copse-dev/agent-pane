@@ -10,6 +10,7 @@ import type { PluginRegistry } from '@copse/agent/plugins/plugin-registry.ts'
 import { storageDelete, storageSet } from '../storage/storage.ts'
 import { pluginSettingsKey } from '../plugins/plugin-settings-read.ts'
 import { ANIMATED_EXPLAINERS_SETTING_ID } from '@copse/agent/canvas-settings.ts'
+import { activeBridgeToolNames } from '../acp/acp-native-bridge.ts'
 import { ToolRegistry } from '../tool-registry.ts'
 import { CANVAS_SERVER_NAME } from './bundled-mcp-server.ts'
 import { mcpToolName } from './mcp-config.ts'
@@ -226,6 +227,33 @@ describe('reloadMcpServersForPluginToggle', () => {
       releaseFirstClose?.()
       listTools.mock.restore()
       close.mock.restore()
+    }
+  })
+
+  it('keeps app-only tools out of native and ACP execution without dropping model tools', async () => {
+    plugins.enable(MCP_UI_CANVAS_PLUGIN_ID)
+    const list = mock.method(Client.prototype, 'listTools', async () => ({
+      tools: ['app', 'model'].map((name) => ({
+        name,
+        inputSchema: { type: 'object' },
+        _meta: { ui: { visibility: [name] } },
+      })),
+    }))
+    try {
+      await loadMcpServers(tools)
+      const model = mcpToolName(CANVAS_SERVER_NAME, 'model')
+      const app = mcpToolName(CANVAS_SERVER_NAME, 'app')
+      assert.equal(tools.has(app), false)
+      for (const names of [
+        tools.names(),
+        tools.toLLMTools().map((tool) => tool.name),
+        activeBridgeToolNames(undefined, tools),
+      ]) {
+        assert.ok(names.includes(model))
+        assert.ok(!names.includes(app))
+      }
+    } finally {
+      list.mock.restore()
     }
   })
 
