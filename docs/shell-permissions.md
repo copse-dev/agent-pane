@@ -980,6 +980,12 @@ approvals run on the desktop whatever host the bytes land on. User-authored `ssh
 stay hard-external; the SSH transport is injected below command routing, so classification still
 reads the original command.
 
+- **SSH authentication** uses a secret once by default. In Electron, each new host-key
+  question goes directly to the isolated Copse view for the requesting window. Only an
+  explicit approval there returns `yes` to OpenSSH, which still checks and records host
+  keys. Choosing Remember for a secret requires a separate protected decision for the
+  displayed session or device scope. Escape, expiry or an unavailable review cancels the
+  request without a second prompt. The non-Electron shell keeps its native confirmation.
 - **Integrated terminals** targeting SSH always ask first (“Open remote terminal?”), and the
   approval cannot be remembered. A shell Copse adds on its own (a new thread or worktree while the
   Shells pane is open, or the pane restored at launch) waits for a click or keypress before it

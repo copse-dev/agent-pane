@@ -149,13 +149,18 @@ export function supportsProtectedActionConfirmation(): boolean {
 export async function confirmProtectedAction(
   sender: WebContents,
   options: { title: string; detail: string; approveLabel: string },
+  signal?: AbortSignal,
 ): Promise<boolean | 'deferred'> {
-  const selected = await withNativeConfirmationQueue(sender, undefined, null, () =>
-    showProtectedChoices(sender, {
-      title: options.title,
-      detail: options.detail,
-      choices: [{ id: 'once', label: options.approveLabel }],
-    }),
+  const selected = await withNativeConfirmationQueue(sender, signal, null, () =>
+    showProtectedChoices(
+      sender,
+      {
+        title: options.title,
+        detail: options.detail,
+        choices: [{ id: 'once', label: options.approveLabel }],
+      },
+      signal,
+    ),
   )
   return selected === 'deferred' ? selected : selected === 'once'
 }
