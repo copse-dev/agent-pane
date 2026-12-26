@@ -201,6 +201,7 @@ describe('Settings appearance and SSH decisions', () => {
         await browser.waitUntil(async () => (await browser.getWindowHandles()).length === 1)
         if (!approve) {
           await expect($('#settings-save-status')).toHaveText(expect.stringContaining('Cancelled'))
+          await expect($('#settings-dialog button[type="submit"]')).toBeFocused()
           assert.deepEqual(readSeededSettings(), before)
         }
       }

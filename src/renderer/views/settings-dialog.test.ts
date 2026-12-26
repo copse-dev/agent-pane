@@ -933,6 +933,37 @@ describe('Settings snapshot and submitted draft lifecycle', () => {
     assert.equal(document.documentElement.dataset['theme'], 'dark')
   })
 
+  it('restores focus lost during review without overriding a new keyboard target', async () => {
+    const base = createFakeApi()
+    const dialog = mounted({
+      ...base,
+      settings: {
+        ...base.settings,
+        savePreferences: async () => {
+          throw new Error(
+            "Error invoking remote method 'settings:save-preferences': Error: Setting change was not confirmed",
+          )
+        },
+      },
+    })
+    openSettingsDialog('appearance')
+    await tick()
+    const save = qsRequired<HTMLButtonElement>(dialog, 'button[type=submit]')
+    const other = document.createElement('button')
+    document.body.append(other)
+    for (const moveFocus of [false, true]) {
+      save.focus()
+      submit(dialog)
+      // happy-dom ignores blur() on a disabled button. Move focus outside
+      // the inert form, then either drop it or keep the new target.
+      other.focus()
+      if (!moveFocus) other.blur()
+      assert.ok(document.activeElement === (moveFocus ? other : document.body))
+      await tick()
+      assert.ok(document.activeElement === (moveFocus ? other : save))
+    }
+  })
+
   it('keeps failed ordinary saves open and never starts dedicated writes', async () => {
     const base = createFakeApi()
     let securityWrites = 0
