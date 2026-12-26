@@ -1,87 +1,36 @@
 import '../../../tests/setup-dom.ts'
 import assert from 'node:assert/strict'
-import { describe, it } from 'node:test'
-import type { ApiClient } from '../../preload/api.d.ts'
+import { it } from 'node:test'
 import { createFakeApi } from '../fake-api.test-support.ts'
-import {
-  SSH_WORKSPACE_CONSENT_BODY,
-  SSH_WORKSPACE_CONSENT_TITLE,
-  createSshWorkspaceConsent,
-} from './ssh-workspace-consent.ts'
+import { ensureSshWorkspacesEnabled } from '../controller/ssh-workspace-ui.ts'
 
-const settle = (): Promise<void> => new Promise<void>((resolve) => setImmediate(resolve))
+it('requests only SSH enablement once and never reads or connects to a host', async () => {
+  const api = createFakeApi()
+  const proposals: unknown[] = []
+  const original = api.settings.set
+  api.settings.set = async (key, value): Promise<void> => {
+    proposals.push([key, value])
+    await original(key, value)
+  }
+  api.sshWorkspace.connect = (): Promise<never> =>
+    Promise.reject(new Error('unexpected connection'))
+  await ensureSshWorkspacesEnabled(api)
+  await ensureSshWorkspacesEnabled(api)
+  assert.deepEqual(proposals, [['sshWorkspaceEnabled', true]])
+})
 
-describe('createSshWorkspaceConsent', () => {
-  it('says what turning SSH workspaces on means, including the missing sandbox', () => {
-    const consent = createSshWorkspaceConsent(createFakeApi(), { onEnabled: () => {} })
-    const text = consent.root.textContent
-    assert.ok(text.includes(SSH_WORKSPACE_CONSENT_TITLE))
-    assert.ok(text.includes(SSH_WORKSPACE_CONSENT_BODY))
-    assert.match(SSH_WORKSPACE_CONSENT_BODY, /no sandbox/)
-    assert.match(text, /turn it off again in Settings → Machines/)
-  })
-
-  it('turns the setting on only when asked, then hands back', async () => {
-    const api = createFakeApi()
-    await api.settings.set('sshWorkspaceEnabled', false)
-    let enabled = 0
-    const consent = createSshWorkspaceConsent(api, {
-      onEnabled: () => {
-        enabled += 1
-      },
-    })
-    assert.equal(await api.settings.get('sshWorkspaceEnabled'), false, 'showing it changes nothing')
-
-    consent.root.querySelector<HTMLButtonElement>('.ssh-consent-turn-on')?.click()
-    await settle()
-    assert.equal(await api.settings.get('sshWorkspaceEnabled'), true)
-    assert.equal(enabled, 1)
-  })
-
-  it('leaves the setting alone when declined', async () => {
-    const api = createFakeApi()
-    await api.settings.set('sshWorkspaceEnabled', false)
-    let cancelled = 0
-    const consent = createSshWorkspaceConsent(api, {
-      onEnabled: () => {
-        assert.fail('declining must not turn it on')
-      },
-      onCancel: () => {
-        cancelled += 1
-      },
-    })
-    consent.root.querySelector<HTMLButtonElement>('.ssh-consent-cancel')?.click()
-    await settle()
-    assert.equal(cancelled, 1)
-    assert.equal(await api.settings.get('sshWorkspaceEnabled'), false)
-  })
-
-  it('offers no Cancel when the caller has its own', () => {
-    const consent = createSshWorkspaceConsent(createFakeApi(), { onEnabled: () => {} })
-    assert.equal(consent.root.querySelector('.ssh-consent-cancel'), null)
-  })
-
-  it('reports a failed save and does not hand back', async () => {
-    const base = createFakeApi()
-    const api: ApiClient = {
-      ...base,
-      settings: {
-        ...base.settings,
-        set: async (): Promise<void> => Promise.reject(new Error('settings are read-only')),
-      },
-    }
-    let enabled = 0
-    const consent = createSshWorkspaceConsent(api, {
-      onEnabled: () => {
-        enabled += 1
-      },
-    })
-    consent.root.querySelector<HTMLButtonElement>('.ssh-consent-turn-on')?.click()
-    await settle()
-    assert.equal(enabled, 0)
-    assert.match(
-      consent.root.querySelector('.ssh-consent-status')?.textContent ?? '',
-      /settings are read-only/,
-    )
-  })
+it('propagates a refused decision and makes no proposal when the settings read fails', async () => {
+  const api = createFakeApi()
+  let asked = 0
+  api.settings.set = async (): Promise<never> => {
+    asked++
+    throw new Error('Setting change was not confirmed')
+  }
+  await assert.rejects(ensureSshWorkspacesEnabled(api), /not confirmed/)
+  assert.equal(await api.settings.get('sshWorkspaceEnabled'), undefined)
+  api.settings.get = async (): Promise<never> => {
+    throw new Error('settings unavailable')
+  }
+  await assert.rejects(ensureSshWorkspacesEnabled(api), /settings unavailable/)
+  assert.equal(asked, 1)
 })

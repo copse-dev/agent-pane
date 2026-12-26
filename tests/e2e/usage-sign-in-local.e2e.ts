@@ -3,7 +3,12 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { $, browser, expect } from '@wdio/globals'
-import { resetUserData, seedEmptyProject, seedStableWorkspace } from './helpers/seed-config.ts'
+import {
+  resetUserData,
+  seedEmptyProject,
+  seedStableWorkspace,
+  seedSshWorkspaceSettings,
+} from './helpers/seed-config.ts'
 import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { approveUnsandboxedTerminalIfPrompted } from './helpers/terminal-approval.ts'
 import { saveElementScreenshot } from './helpers/screenshot.ts'
@@ -19,6 +24,7 @@ describe('usage sign-in local terminal routing', () => {
     resetUserData()
     const root = seedStableWorkspace()
     seedEmptyProject(root, PROJECT_ID)
+    seedSshWorkspaceSettings({ enabled: true, hosts: false })
     bin = mkdtempSync(join(tmpdir(), 'copse-sign-in-cli-'))
     // Inject a harmless executable at the external CLI boundary. Never invoke
     // the installed provider CLI or touch its credentials.
@@ -51,7 +57,6 @@ describe('usage sign-in local terminal routing', () => {
     // Change placement through the real configuration boundary, without opening
     // a connection. The renderer's selected project id stays the same.
     await browser.execute(async (projectId) => {
-      await window.api.settings.set('sshWorkspaceEnabled', true)
       await window.api.settings.set('sshWorkspaceHosts', [
         {
           id: 'fixture-remote',

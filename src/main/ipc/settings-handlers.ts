@@ -8,6 +8,10 @@ import {
 } from '../services/storage/settings-transaction.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { confirmHighRiskAction, confirmStep } from '../windows/high-risk-confirm.ts'
+import {
+  confirmProtectedAction,
+  supportsProtectedActionConfirmation,
+} from '../windows/protected-confirmation-overlay.ts'
 import { providerSaveStep } from '../services/high-risk-steps.ts'
 import {
   confirmSettingsWrite,
@@ -133,9 +137,18 @@ function settingsConfirmation(
   sender: WebContents,
   title: string,
 ): Parameters<typeof confirmSettingsWrite>[2] {
+  const native = (options: {
+    title: string
+    detail: string
+    approveLabel?: string
+  }): Promise<boolean> => confirmNativeAction(sender, options)
   return {
     window: (confirmation) => confirmHighRiskAction(sender, confirmation),
-    native: (detail) => confirmNativeAction(sender, { title, detail }),
+    ssh: async (options) =>
+      supportsProtectedActionConfirmation()
+        ? (await confirmProtectedAction(sender, options)) === true
+        : native(options),
+    native: (detail) => native({ title, detail }),
   }
 }
 
@@ -255,6 +268,17 @@ export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegis
       throw new IpcValidationError(`Setting key not writable from renderer: ${k}`)
     }
     const written = parseRendererWritableSetting(k, value)
+    // The picker and the Settings form must bind the same decision to the
+    // same stored snapshot. Do not hold the settings write queue open for UI.
+    if (k === 'sshWorkspaceHosts' || k === 'sshWorkspaceEnabled') {
+      const changed = await saveSettingsPreferences(
+        { ordinary: { [k]: written }, security: {} },
+        settingsConfirmation(event.sender, 'Change Copse setting?'),
+        syncChangedSettings,
+      )
+      if (!changed) throw new IpcValidationError('Setting change was not confirmed')
+      return
+    }
     const parsed =
       k === 'registeredAcpAgents' ? trustedAcpAgentsWrite(written, getRegisteredSetting) : written
     if (

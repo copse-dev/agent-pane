@@ -10,7 +10,8 @@ import {
   upsertHost,
 } from './setup/ssh-host-helpers.ts'
 import { createSshHostFields } from './setup/ssh-host-fields.ts'
-import { createSshWorkspaceConsent } from './ssh-workspace-consent.ts'
+import { isConfirmationDeclined } from '../confirmation-declined.ts'
+import { ensureSshWorkspacesEnabled } from '../controller/ssh-workspace-ui.ts'
 
 export function createVncSshHostForm(
   api: ApiClient,
@@ -34,10 +35,15 @@ export function createVncSshHostForm(
   const status = el('p', { class: 'vnc-ssh-host-status', role: 'status' })
   const save = el('button', { type: 'submit', class: 'ui-btn ui-btn-primary' }, 'Save SSH machine')
   const cancel = el('button', { type: 'button', class: 'ui-btn ui-btn-secondary' }, 'Cancel')
+  const hint = el(
+    'p',
+    { class: 'vnc-ssh-host-hint' },
+    'Use an SSH key to secure the desktop connection.',
+  )
   const root = el(
     'form',
     { class: 'vnc-ssh-host-form', hidden: true, 'aria-label': 'Add SSH machine' },
-    el('p', { class: 'vnc-ssh-host-hint' }, 'Use an SSH key to secure the desktop connection.'),
+    hint,
     configField,
     ...hostFields.fields,
     status,
@@ -46,8 +52,6 @@ export function createVncSshHostForm(
   function close(): void {
     root.hidden = true
     status.textContent = ''
-    consent?.remove()
-    consent = null
     onClose()
   }
   /**
@@ -57,7 +61,11 @@ export function createVncSshHostForm(
   async function loadConfigHosts(): Promise<void> {
     configHosts = []
     try {
-      if ((await api.settings.get('sshWorkspaceEnabled')) === true) {
+      const enabled = (await api.settings.get('sshWorkspaceEnabled')) === true
+      hint.textContent = enabled
+        ? 'Use an SSH key to secure the desktop connection.'
+        : 'Saving a machine requires SSH workspaces. Copse will ask before turning them on.'
+      if (enabled) {
         const [saved, aliases] = await Promise.all([
           api.sshWorkspace.listHosts(),
           api.sshWorkspace.listConfigAliases(),
@@ -87,28 +95,9 @@ export function createVncSshHostForm(
     configSelect.disabled = value
     cancel.disabled = value
   }
-  let consent: HTMLElement | null = null
-  /**
-   * SSH machines need SSH workspaces on. When they are off, ask here, where the
-   * machine is being added, and carry on with `retry` once they are turned on.
-   */
-  async function requireSshEnabled(retry: () => void): Promise<boolean> {
-    if ((await api.settings.get('sshWorkspaceEnabled')) === true) return true
-    if (!consent) {
-      const ask = createSshWorkspaceConsent(api, {
-        onEnabled: () => {
-          ask.root.remove()
-          consent = null
-          retry()
-        },
-      })
-      consent = ask.root
-      status.after(consent)
-    }
-    return false
-  }
   cancel.addEventListener('click', close)
   const submit = (): void => {
+    if (save.disabled) return
     void (async (): Promise<void> => {
       busy(true)
       try {
@@ -118,12 +107,19 @@ export function createVncSshHostForm(
           setInlineStatus(status, 'error', parsed.error)
           return
         }
-        if (!(await requireSshEnabled(submit))) return
+        await ensureSshWorkspacesEnabled(api, () => !root.hidden)
+        if (root.hidden) return
         await api.settings.set('sshWorkspaceHosts', upsertHost(existing, parsed.host))
         close()
         await onSaved(parsed.host.id)
       } catch (error) {
-        setInlineStatus(status, 'error', ipcErrorMessage(error, 'Could not save the SSH machine.'))
+        if (isConfirmationDeclined(error)) status.textContent = 'Machine not saved.'
+        else
+          setInlineStatus(
+            status,
+            'error',
+            ipcErrorMessage(error, 'Could not save the SSH machine.'),
+          )
       } finally {
         busy(false)
       }
@@ -136,17 +132,25 @@ export function createVncSshHostForm(
   const saveConfigHost = (): void => {
     const chosen = configHosts.find((host) => host.host === configSelect.value)
     if (!chosen) return
+    if (save.disabled) return
     void (async (): Promise<void> => {
       busy(true)
       try {
-        if (!(await requireSshEnabled(saveConfigHost))) return
+        await ensureSshWorkspacesEnabled(api, () => !root.hidden)
+        if (root.hidden) return
         const existing = parseSshWorkspaceHosts(await api.settings.get('sshWorkspaceHosts'))
         const saved = saveSshConfigHost(existing, chosen)
         await api.settings.set('sshWorkspaceHosts', saved.hosts)
         close()
         await onSaved(saved.hostId)
       } catch (error) {
-        setInlineStatus(status, 'error', ipcErrorMessage(error, 'Could not save the SSH machine.'))
+        if (isConfirmationDeclined(error)) status.textContent = 'Machine not saved.'
+        else
+          setInlineStatus(
+            status,
+            'error',
+            ipcErrorMessage(error, 'Could not save the SSH machine.'),
+          )
       } finally {
         busy(false)
       }

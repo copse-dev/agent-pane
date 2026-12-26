@@ -300,3 +300,62 @@ describe('Settings form preferences transaction', () => {
     assert.equal(getSetting('fontSize', 0), 17)
   })
 })
+
+it('leaves no SSH write or effect pending after cancellation and permits the next independent save', async () => {
+  await setSetting('sshWorkspaceEnabled', false)
+  await setSetting('sshWorkspaceHosts', [])
+  const alias = { id: 'studio', label: 'studio', host: 'studio' }
+  const unexpected = async (): Promise<boolean> => {
+    throw new Error('unexpected second question')
+  }
+  let writes = 0
+  let effects = 0
+  let decisions = 0
+  const stop = onPersistentStoreWrite((store) => {
+    if (store === 'settings') writes++
+  })
+  try {
+    for (const ordinary of [{ sshWorkspaceEnabled: true }, { sshWorkspaceHosts: [alias] }]) {
+      const result = await saveSettingsPreferences(
+        { ordinary, security: {} },
+        {
+          ssh: async () => {
+            decisions++
+            return false
+          },
+          native: unexpected,
+          window: unexpected,
+        },
+        async () => {
+          effects++
+        },
+      )
+      assert.equal(result, null)
+    }
+    assert.equal(decisions, 2)
+    assert.equal(writes, 0)
+    assert.equal(effects, 0)
+    assert.equal(getSetting('sshWorkspaceEnabled', true), false)
+    assert.deepEqual(getSetting('sshWorkspaceHosts', []), [])
+    await saveSettingsPreferences(
+      { ordinary: { sshWorkspaceEnabled: true }, security: {} },
+      {
+        ssh: async () => {
+          decisions++
+          return true
+        },
+        native: unexpected,
+        window: unexpected,
+      },
+      async () => {
+        effects++
+      },
+    )
+    assert.equal(decisions, 3)
+    assert.equal(writes, 1)
+    assert.equal(effects, 1)
+    assert.deepEqual(getSetting('sshWorkspaceHosts', []), [])
+  } finally {
+    stop()
+  }
+})
