@@ -14,6 +14,7 @@ import {
 } from './ssh-credential-cache.ts'
 import { createKeyringCipher } from '../storage/keyring-cipher.ts'
 import { setSecretCipher } from '../storage/secret-cipher.ts'
+import { SshPromptLifecycle } from './ssh-prompt-lifecycle.ts'
 
 const PROMPT = '(me@dev.example) Password:'
 const PERSISTENT_HOSTS = ['persistent-cache-test', 'rejected-cache-test']
@@ -179,6 +180,47 @@ describe('resolveSshSecret', () => {
     assert.equal(await resolveSshSecret('nonce-b', PROMPT, ask), 'later')
 
     assert.equal(calls(), 2)
+  })
+
+  it('writes nothing and leaves no cache entry when device retention is denied', async () => {
+    let writes = 0
+    setSecretCipher({
+      isEncryptionAvailable: () => true,
+      encryptString: () => {
+        writes += 1
+        return Buffer.from('fixture')
+      },
+      decryptString: () => 'fixture',
+    })
+    const host = 'persistent-cache-test'
+    const lifecycle = new SshPromptLifecycle()
+    let reviews = 0
+    const ask = async (): Promise<{ value: string; remember: boolean }> => {
+      const events: unknown[] = []
+      const pending = lifecycle.request(
+        { prompt: PROMPT, kind: 'secret', canRememberOnDevice: true },
+        {
+          isDestroyed: () => false,
+          send: (channel, request) => {
+            if (channel === 'ssh:prompt-request') events.push(request)
+          },
+        },
+      )
+      const [request] = events
+      assert.ok(
+        request && typeof request === 'object' && 'id' in request && typeof request.id === 'string',
+      )
+      await lifecycle.review(request.id, { value: 'fixture', remember: true }, async () => {
+        reviews += 1
+        return false
+      })
+      const answer = await pending
+      return { value: answer.value, remember: answer.remember ?? false }
+    }
+    assert.equal(await resolveSshSecret('interactive', PROMPT, ask, host), '')
+    assert.equal(await resolveSshSecret('background', PROMPT, ask, host, 'cache-only'), '')
+    assert.equal(reviews, 1)
+    assert.equal(writes, 0)
   })
 
   it('forgets everything on clear', async () => {
