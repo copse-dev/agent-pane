@@ -33,11 +33,15 @@ overrides:
   parse5@<8.1.1: 8.1.1
   parse5-htmlparser2-tree-adapter@7: 8.0.0
   parse5-parser-stream@7: 8.1.1
+  domutils@3: 4.1.2
 
 patchedDependencies:
   '@anthropic-ai/sandbox-runtime@0.0.74':
     hash: bcaf160f671ace46ec9b5e6993a5b4599b58dce55805c615e0af2d671dcce674
     path: patches/@anthropic-ai__sandbox-runtime@0.0.74.patch
+  domutils@4.1.2:
+    hash: c7a823ab420215769153995b180c1bfa50207e2cf4c2f9a990ca4e4b0b127649
+    path: patches/domutils@4.1.2.patch
   node-gyp@12.4.0:
     hash: 31cb511f7d8134f16efc120b40947ef0cb4b5265032e423c3911c79fab82628f
     path: patches/node-gyp@12.4.0.patch
@@ -227,6 +231,9 @@ importers:
       dompurify:
         specifier: ^3.5.1
         version: 3.5.1
+      domutils:
+        specifier: 4.1.2
+        version: 4.1.2(patch_hash=c7a823ab420215769153995b180c1bfa50207e2cf4c2f9a990ca4e4b0b127649)
       electron:
         specifier: ^44.9.3
         version: 44.9.3
@@ -3153,12 +3160,24 @@ packages:
   dom-serializer@2.0.0:
     resolution: {integrity: sha512-wIkAryiqt/nV5EQKqQpo3SToSOV9J0DnbJqwK7Wv/Trc92zIAYZ4FlMu+JPFW1DfGFt81ZTCGgDEabffXeLyJg==}
 
+  dom-serializer@3.2.0:
+    resolution: {integrity: sha512-qSwy2wBIDAEcElArdIvo2TIarfWJuyKrtmNFPQ43l3ADeEdvXxTcmjFKb+Xw+1ryolATMQLCsecVnypTnFeHKg==}
+    engines: {node: '>=20.19.0'}
+
   domelementtype@2.3.0:
     resolution: {integrity: sha512-OLETBj6w0OsagBwdXnPdN0cnMfF9opN69co+7ZrbfPGrdpPVNBUj02spi6B1N7wChLQiPn4CSH/zJvXw56gmHw==}
+
+  domelementtype@3.0.0:
+    resolution: {integrity: sha512-umCQid3jKbDmVjx8jGaW7uUykm4DEUeyV21hPxNMo2nV955DhUThwqyOIDtreepP31hl84X7G5U9ZfsWvIB3Pg==}
+    engines: {node: '>=20.19.0'}
 
   domhandler@5.0.3:
     resolution: {integrity: sha512-cgwlv/1iFQiFnU96XXgROh8xTeetsnJiDsTc7TYCLFd9+/WNkIqPTxiM/8pSd8VIrhXGTf1Ny1q1hquVqDJB5w==}
     engines: {node: '>= 4'}
+
+  domhandler@6.0.1:
+    resolution: {integrity: sha512-gYzvtM72ZtxQO0T048kd6HWSbbGCNOUwcnfQ01cqIJ4X2IYKFFHZ5mKvrQETcFXxsRObZulDaKmy//R7TPtsBg==}
+    engines: {node: '>=20.19.0'}
 
   dompurify@3.5.1:
     resolution: {integrity: sha512-9fRTM0QJhaSDzR2y4Ym59AW3J3wvNIsQrFQmDilCsExEA/Daks2t5UXh75tE38PB7v8S2/3+JP1UT89Zo9YvEg==}
@@ -3166,8 +3185,9 @@ packages:
   dompurify@3.5.2:
     resolution: {integrity: sha512-RvrJuC66vrhoj+qX7KJCM8b4831WYkav0NakRZhnAT283CIBYTfl87wAkqO6r9OPKJDoaNcMexNQRIDW94azOg==}
 
-  domutils@3.2.2:
-    resolution: {integrity: sha512-6kZKyUajlDuqlHKVX1w7gyslj9MPIXzIFiz/rGu35uC1wMi+kMhQwGhl4lt9unC9Vb9INnY9Z3/ZA3+FhASLaw==}
+  domutils@4.1.2:
+    resolution: {integrity: sha512-oSgrKh9KaGyxAsJSThQksmgAExC1H+pns6jiR63KYshmOIO96L5mt77RwcjsVT9SyRH/AyjLOVqORK49HQ+XAg==}
+    engines: {node: '>=20.19.0'}
 
   dot-prop@10.2.0:
     resolution: {integrity: sha512-BTJ9aZYL3vCfZlZOBLy9v8TUqWGQ0pzFnygKwFZt5udj6viBoFIBviKPUoZLDCPn1FoXffv6McQFDenrm5Krfw==}
@@ -7796,14 +7816,14 @@ snapshots:
       css-what: 6.2.2
       domelementtype: 2.3.0
       domhandler: 5.0.3
-      domutils: 3.2.2
+      domutils: 4.1.2(patch_hash=c7a823ab420215769153995b180c1bfa50207e2cf4c2f9a990ca4e4b0b127649)
 
   cheerio@1.2.0:
     dependencies:
       cheerio-select: 2.1.0
       dom-serializer: 2.0.0
       domhandler: 5.0.3
-      domutils: 3.2.2
+      domutils: 4.1.2(patch_hash=c7a823ab420215769153995b180c1bfa50207e2cf4c2f9a990ca4e4b0b127649)
       encoding-sniffer: 0.2.1
       htmlparser2: 10.1.0
       parse5: 8.1.1
@@ -7968,7 +7988,7 @@ snapshots:
       boolbase: 1.0.0
       css-what: 6.2.2
       domhandler: 5.0.3
-      domutils: 3.2.2
+      domutils: 4.1.2(patch_hash=c7a823ab420215769153995b180c1bfa50207e2cf4c2f9a990ca4e4b0b127649)
       nth-check: 2.1.1
 
   css-shorthand-properties@1.1.2: {}
@@ -8302,11 +8322,23 @@ snapshots:
       domhandler: 5.0.3
       entities: 4.5.0
 
+  dom-serializer@3.2.0:
+    dependencies:
+      domelementtype: 3.0.0
+      domhandler: 6.0.1
+      entities: 9.0.0
+
   domelementtype@2.3.0: {}
+
+  domelementtype@3.0.0: {}
 
   domhandler@5.0.3:
     dependencies:
       domelementtype: 2.3.0
+
+  domhandler@6.0.1:
+    dependencies:
+      domelementtype: 3.0.0
 
   dompurify@3.5.1:
     optionalDependencies:
@@ -8317,11 +8349,11 @@ snapshots:
       '@types/trusted-types': 2.0.7
     optional: true
 
-  domutils@3.2.2:
+  domutils@4.1.2(patch_hash=c7a823ab420215769153995b180c1bfa50207e2cf4c2f9a990ca4e4b0b127649):
     dependencies:
-      dom-serializer: 2.0.0
-      domelementtype: 2.3.0
-      domhandler: 5.0.3
+      dom-serializer: 3.2.0
+      domelementtype: 3.0.0
+      domhandler: 6.0.1
 
   dot-prop@10.2.0:
     dependencies:
@@ -9077,7 +9109,7 @@ snapshots:
     dependencies:
       domelementtype: 2.3.0
       domhandler: 5.0.3
-      domutils: 3.2.2
+      domutils: 4.1.2(patch_hash=c7a823ab420215769153995b180c1bfa50207e2cf4c2f9a990ca4e4b0b127649)
       entities: 7.0.1
 
   http-cache-semantics@4.3.0: {}
