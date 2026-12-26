@@ -443,6 +443,15 @@ export async function connectMcpClient<T>(
   try {
     await withTimeout(client.connect(transport), ms, label)
   } catch (err) {
+    // During v2 discovery Protocol has not yet bound the HTTP transport, so
+    // client.close() alone cannot abort a late probe or its legacy fallback.
+    if (
+      transport instanceof StreamableHTTPClientTransport &&
+      client instanceof HttpClient &&
+      !client.transport
+    ) {
+      await transport.close().catch(() => {})
+    }
     await client.close().catch(() => {})
     throw err
   }
@@ -813,7 +822,10 @@ async function connectServer(
       })
       // Probe server/discover once and let the SDK fall back to initialize
       // before listing tools. Never retry a tool invocation to negotiate.
-      client = new HttpClient(info, { capabilities: {}, versionNegotiation: { mode: 'auto' } })
+      client = new HttpClient(info, {
+        capabilities: {},
+        versionNegotiation: { mode: 'auto', probe: { timeoutMs: CONNECT_TIMEOUT_MS } },
+      })
       await connectMcpClient(client, transport, CONNECT_TIMEOUT_MS, label)
     } else {
       const created = await createStdioTransport(cfg, projectWorkspace)
