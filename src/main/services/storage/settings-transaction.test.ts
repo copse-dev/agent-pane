@@ -152,6 +152,9 @@ describe('Settings form preferences transaction', () => {
       { ordinary: {}, security: { apiKey: 'out of scope' } },
       { ordinary: { protectedConfirmationsEnabled: true }, security: {} },
       { ordinary: { trustedSshHosts: ['other'] }, security: {} },
+      { ordinary: {}, security: { trustedSshHosts: [''] } },
+      { ordinary: {}, security: { trustedSshHosts: Array(201).fill('host') } },
+      { ordinary: {}, security: { sshWorkspaceEnabled: true } },
     ])
       assert.equal(settingsPreferencesIntentSchema.safeParse(bad).success, false)
   })
@@ -165,6 +168,64 @@ describe('Settings form preferences transaction', () => {
     assert.deepEqual(changed, new Set(['theme']))
     assert.equal(getSetting('theme', ''), 'light')
   })
+
+  for (const key of ['trustedSshHosts', 'sshWorkspaceEnabled'] as const) {
+    it(`reviews ${key} with appearance once and commits both only on approval`, async () => {
+      await setSetting('fontSize', 17)
+      await setSetting('trustedSshHosts', [])
+      await setSetting('sshWorkspaceEnabled', false)
+      const trust = key === 'trustedSshHosts'
+      const intent: SettingsPreferencesIntent = trust
+        ? { ordinary: { fontSize: 18 }, security: { trustedSshHosts: ['studio.invalid'] } }
+        : { ordinary: { fontSize: 18, sshWorkspaceEnabled: true }, security: {} }
+      let writes = 0
+      let effects = 0
+      const stop = onPersistentStoreWrite((store) => {
+        if (store === 'settings') writes++
+      })
+      try {
+        for (const approve of [false, true]) {
+          let asks = 0
+          const review = async (text: string): Promise<boolean> => {
+            assert.equal(++asks, 1)
+            assert.match(text, /Font size.*17.*18/)
+            assert.match(text, trust ? /studio\.invalid/ : /no sandbox/)
+            assert.equal(writes, 0)
+            assert.equal(effects, 0)
+            assert.equal(getSetting('fontSize', 0), 17)
+            assert.deepEqual(getSetting('trustedSshHosts', []), [])
+            assert.equal(getSetting('sshWorkspaceEnabled', true), false)
+            return approve
+          }
+          const changed = await saveSettingsPreferences(
+            intent,
+            {
+              native,
+              window: trust
+                ? (dialog): Promise<boolean> => review(JSON.stringify(dialog.rows))
+                : native,
+              ssh: trust ? native : (dialog): Promise<boolean> => review(dialog.detail),
+            },
+            async () => {
+              effects++
+            },
+          )
+          assert.equal(asks, 1)
+          assert.equal(writes, Number(approve))
+          assert.equal(effects, Number(approve))
+          assert.deepEqual(changed, approve ? new Set([key, 'fontSize']) : null)
+          assert.equal(getSetting('fontSize', 0), approve ? 18 : 17)
+          assert.deepEqual(
+            getSetting('trustedSshHosts', []),
+            approve && trust ? ['studio.invalid'] : [],
+          )
+          assert.equal(getSetting('sshWorkspaceEnabled', false), approve && !trust)
+        }
+      } finally {
+        stop()
+      }
+    })
+  }
 
   it('asks once for a mixed patch; rejection saves neither field, approval saves both', async () => {
     await setSetting('customInstructions', 'before')

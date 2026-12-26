@@ -59,7 +59,12 @@ export async function updateSettings(raw: unknown): Promise<SettingsUpdate> {
 
 export const settingsPreferencesIntentSchema = z.strictObject({
   ordinary: settingsUpdateSchema,
-  security: securitySettingsSchema.partial().strict(),
+  // The form reviews SSH trust together with its other edits. Leave the
+  // independent settings:update and settings:set-security contracts intact.
+  security: securitySettingsSchema
+    .extend({ trustedSshHosts: RENDERER_WRITABLE_SETTING_SCHEMAS.trustedSshHosts })
+    .partial()
+    .strict(),
 })
 
 // Avoid showing a stale duplicate from another Save while the first is still

@@ -8,7 +8,11 @@ import {
   type HighRiskConfirmRow,
 } from '@shared/high-risk-confirm.ts'
 import { registeredAcpAgentsSchema } from './settings-writable.ts'
-import { settingsChangeLines, settingsConsentDetail } from './settings-consent.ts'
+import {
+  appearanceChangeLines,
+  settingsChangeLines,
+  settingsConsentDetail,
+} from './settings-consent.ts'
 import { AUTO_APPROVAL_LEVELS, DEFAULT_AUTO_APPROVAL_LEVEL } from '@shared/auto-approval.ts'
 import { webAllowedOriginsWithDefaults } from '../security/web-origin-policy.ts'
 import {
@@ -472,6 +476,7 @@ function highRiskWindowRows(
   current: (key: string) => unknown,
 ): { rows: HighRiskConfirmRow[]; highRisk: number; fingerprint: string } {
   const rows = highRiskSettingRows(changes, current)
+  const appearance = rows.length ? [...appearanceChangeLines(changes, current).values()] : []
   const additionalChanges = Object.fromEntries(
     Object.entries(changes).filter(
       ([key, value]) =>
@@ -482,11 +487,14 @@ function highRiskWindowRows(
   const all =
     rows.length === 0
       ? []
-      : settingsChangeLines(additionalChanges, current, { redactAcpEnvironment: true })
+      : [
+          ...settingsChangeLines(additionalChanges, current, { redactAcpEnvironment: true }),
+          ...appearance,
+        ]
   // Never send the unmasked diff to the window. Bind the answer to it in main
   // so credential rotations with identical masked text still invalidate it.
   const fingerprint = createHash('sha256')
-    .update(JSON.stringify([rows, settingsChangeLines(additionalChanges, current)]))
+    .update(JSON.stringify([rows, settingsChangeLines(additionalChanges, current), appearance]))
     .digest('hex')
   return {
     rows:
@@ -512,17 +520,21 @@ function sshWorkspaceReview(
   changes: Record<string, unknown>,
   current: (key: string) => unknown,
 ): SshReview | undefined {
-  if (Object.keys(changes).length !== 1) return
   if (changes['sshWorkspaceEnabled'] === true) {
+    const appearance = appearanceChangeLines(changes, current)
+    if (Object.keys(changes).some((key) => key !== 'sshWorkspaceEnabled' && !appearance.has(key)))
+      return
     return {
       title: 'Turn on SSH workspaces?',
       detail:
         'Copse can run shell commands, Git, search and file tools on machines you choose over SSH. ' +
         'Copse applies no sandbox there. Ordinary commands still require approval.\n\n' +
-        'You can turn this off in Settings → Machines.',
+        'You can turn this off in Settings → Machines.' +
+        (appearance.size ? '\n\nAlso saving\n' + [...appearance.values()].join('\n') : ''),
       approveLabel: 'Turn on SSH workspaces',
     }
   }
+  if (Object.keys(changes).length !== 1) return
   const next = changes['sshWorkspaceHosts']
   if (!Array.isArray(next)) return
   const before = current('sshWorkspaceHosts') ?? []
@@ -562,7 +574,11 @@ function settingsWriteReview(
   const detail = settingsConsentDetail(changes, current)
   if (detail === null) return null
   const ssh = sshWorkspaceReview(changes, current)
-  return { fingerprint: (ssh ? 'ssh:' : 'native:') + detail, native: detail, ssh }
+  return {
+    fingerprint: ssh ? 'ssh:' + JSON.stringify([detail, ssh.detail]) : 'native:' + detail,
+    native: detail,
+    ssh,
+  }
 }
 
 /** One decision per snapshot; if the stored state changes, review the new exact diff. */

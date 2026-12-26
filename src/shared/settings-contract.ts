@@ -338,6 +338,7 @@ export type SettingsSecurityPatch = Pick<
   | 'approvedProviderHosts'
   | 'providerAllowUserApproval'
   | 'trustedShellCommands'
+  | 'trustedSshHosts'
   | 'shellAutoApprovalLevel'
 >
 
