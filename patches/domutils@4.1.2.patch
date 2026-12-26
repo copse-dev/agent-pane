@@ -1,9 +1,10 @@
 diff --git a/dist/index.js b/dist/index.js
-index 6ad123e0a01223041414bdc70c94fc6e0815e1c2..1f5fca9f6732e305ae3fac1b2fc649b093d38fb0 100644
+index 6ad123e0a01223041414bdc70c94fc6e0815e1c2..0d232738e178290da38137ce4d3e4dd9b8f29395 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -1,3 +1,4 @@
+@@ -5,4 +5,5 @@ export * from "./manipulation.js";
+ export * from "./querying.js";
+ export * from "./stringify.js";
+ export * from "./traversal.js";
 +export { isTag } from "domhandler";
- export * from "./feeds.js";
- export * from "./helpers.js";
- export * from "./legacy.js";
+ //# sourceMappingURL=index.js.map
