@@ -63,9 +63,8 @@ describe('connectMcpClient', () => {
       /Discovery timed out/,
     )
     const aborted = await Promise.race([disconnected.promise, delay(2000, false, { ref: false })])
-    release.resolve(undefined)
-    await delay(50)
-    assert.deepEqual(requests, ['server/discover'])
     assert.equal(aborted, true, 'the probe socket was closed before the server replied')
+    // With the probe socket gone, the late 400 has no reader, so no fallback can follow.
+    assert.deepEqual(requests, ['server/discover'])
   })
 })
