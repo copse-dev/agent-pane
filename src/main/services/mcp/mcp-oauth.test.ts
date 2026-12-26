@@ -16,7 +16,7 @@ import {
   getStaticPreviewServer,
   shutdownStaticPreviewServers,
 } from '../browser/static-preview-server.ts'
-import { asProtocolTransport } from './streamable-http-transport.ts'
+import { asProtocolTransport } from './streamable-http-transport.test-support.ts'
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js'
 import {
   COPSE_CLIENT_METADATA_URL,
