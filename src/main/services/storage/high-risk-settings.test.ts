@@ -627,6 +627,8 @@ describe('SSH workspace settings review', () => {
       { sshWorkspaceHosts: [{ ...alias, forwardAgent: true }] },
       { sshWorkspaceHosts: [{ ...alias, host: 'other' }] },
       { sshWorkspaceHosts: [alias], sshWorkspaceEnabled: true },
+      { sshWorkspaceEnabled: true, fontSize: 17, customInstructions: 'also change instructions' },
+      { sshWorkspaceEnabled: true, theme: 'light', unknownSetting: true },
       { trustedSshHosts: ['studio'] },
     ]) {
       let ordinary = 0
@@ -656,6 +658,27 @@ describe('SSH workspace settings review', () => {
       }),
       true,
     )
+  })
+
+  it('binds a programmatic SSH enablement to the exact appearance change being reviewed', async () => {
+    const before = { sshWorkspaceEnabled: false, fontSize: 16, theme: 'dark' }
+    let reviews = 0
+    const result = await confirmSettingsWrite(
+      { sshWorkspaceEnabled: true, fontSize: 18, theme: 'light' },
+      stored(before),
+      {
+        ssh: async ({ detail }) => {
+          assert.match(detail, /Theme.*dark.*light/)
+          assert.match(detail, reviews === 0 ? /Font size.*16.*18/ : /Font size.*17.*18/)
+          before.fontSize = 17
+          return ++reviews === 1
+        },
+        native: unexpected,
+        window: unexpected,
+      },
+    )
+    assert.equal(reviews, 2)
+    assert.equal(result, false)
   })
 
   it('does not reuse an alias approval after a change to the stored list', async () => {

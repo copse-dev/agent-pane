@@ -1,6 +1,20 @@
 import { z } from 'zod'
 import { nativeConfirmationPages } from '../native-confirmation-pages.ts'
 
+// The appearance controls that can accompany an SSH decision. Keep the
+// authority check separate from the labels we show in the review.
+const APPEARANCE_LABELS = new Map([
+  ['fontSize', 'Font size'],
+  ['theme', 'Theme'],
+  ['uiScale', 'Interface scale'],
+  ['uiAccentColor', 'Accent color'],
+  ['uiTintColor', 'Tint color'],
+  ['uiTintStrength', 'Tint strength'],
+  ['rightPanelPosition', 'Right panel position'],
+  ['autoPortraitRightPanel', 'Automatic portrait layout'],
+  ['appIconVariant', 'App icon'],
+])
+
 /** Settings that only affect local presentation and notifications. */
 const PRESENTATION_SETTINGS = new Set([
   'acknowledgedProductAnnouncements',
@@ -238,6 +252,21 @@ export function settingsChangeLines(
   for (const [key, value] of Object.entries(changes).sort(([a], [b]) => a.localeCompare(b))) {
     if (value === undefined || PRESENTATION_SETTINGS.has(key)) continue
     diffLines(key, [], current(key), value, lines, options.redactAcpEnvironment === true)
+  }
+  return lines
+}
+
+/** Include display edits in a review without making them require one on their own. */
+export function appearanceChangeLines(
+  changes: Record<string, unknown>,
+  current: (key: string) => unknown,
+): ReadonlyMap<string, string> {
+  const lines = new Map<string, string>()
+  for (const [key, label] of APPEARANCE_LABELS) {
+    const next = changes[key]
+    if (next === undefined || !PRESENTATION_SETTINGS.has(key)) continue
+    const before = current(key)
+    if (!sameValue(before, next)) lines.set(key, `${label}: ${show(before)} → ${show(next)}`)
   }
   return lines
 }

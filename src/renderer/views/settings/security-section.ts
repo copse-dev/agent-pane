@@ -30,7 +30,7 @@ export interface SecuritySection {
   save(data: FormData, dirty: ReadonlySet<string>): Promise<void>
 }
 
-/** Collect dirty preferences; trust lists retain their individual save paths. */
+/** Collect dirty preferences, including SSH trust, before the first write. */
 export function createSecuritySection(
   form: HTMLFormElement,
   api: ApiClient,
@@ -125,16 +125,13 @@ export function createSecuritySection(
         patch.trustedShellCommands = parseTrustedCommands(
           formDataString(data, 'trustedShellCommands'),
         )
+      if (dirty.has('trustedSshHosts'))
+        patch.trustedSshHosts = parseTrustedSshHosts(formDataString(data, 'trustedSshHosts'))
       if (dirty.has('shellAutoApprovalLevel'))
         patch.shellAutoApprovalLevel = sanitizeAutoApprovalLevel(data.get('shellAutoApprovalLevel'))
       return patch
     },
     async save(data, dirty): Promise<void> {
-      if (dirty.has('trustedSshHosts'))
-        await api.settings.set(
-          'trustedSshHosts',
-          parseTrustedSshHosts(formDataString(data, 'trustedSshHosts')),
-        )
       if (dirty.has('trustedPackageRegistries'))
         await api.settings.set(
           'trustedPackageRegistries',

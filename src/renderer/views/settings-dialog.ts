@@ -474,6 +474,8 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
         invalid.reportValidity()
       return
     }
+    const activeControl = document.activeElement
+    let declined = false
     submitting = true
     setSettingsSubmitting(true)
     body.inert = true
@@ -567,7 +569,8 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
     })()
       .catch((error: unknown) => {
         if (mine !== openGeneration || !isSettingsDialogOpen()) return
-        status.textContent = isConfirmationDeclined(error)
+        declined = isConfirmationDeclined(error)
+        status.textContent = declined
           ? 'Cancelled. The change you were asked to confirm was not saved.'
           : ipcErrorMessage(error, 'Could not save settings. Please try again.')
         status.hidden = false
@@ -579,6 +582,16 @@ export function mountSettingsDialog(store: AppStore, api: ApiClient): void {
         closeButton.disabled = false
         saveButton.disabled = !snapshot
         saveButton.textContent = 'Save'
+        // Making the form inert can leave only the owner window focused.
+        if (
+          declined &&
+          mine === openGeneration &&
+          isSettingsDialogOpen() &&
+          document.activeElement === document.body &&
+          activeControl instanceof HTMLElement &&
+          form.contains(activeControl)
+        )
+          activeControl.focus({ preventScroll: true })
       })
   })
   overlay.addEventListener('cancel', (event) => {
