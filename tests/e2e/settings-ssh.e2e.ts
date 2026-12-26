@@ -1,3 +1,4 @@
+import { reviewSshSetting } from './helpers/ssh-settings-review.ts'
 import { at } from '@copse/std/array-utils.ts'
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
@@ -213,8 +214,16 @@ describe('SSH settings section', function () {
     assert.equal(await savedToggle.isSelected(), false)
     await savedToggle.click()
     assert.equal(await savedToggle.isSelected(), true)
-    await $('#settings-dialog button[type="submit"]').click()
+    const save = $('#settings-dialog button[type="submit"]')
+    await save.click()
+    await reviewSshSetting('enable', 'escape')
+    await expect($('#settings-save-status')).toHaveText(expect.stringContaining('Cancelled'))
+    assert.equal(await browser.execute(() => window.api.settings.get('sshWorkspaceEnabled')), false)
+    await save.waitForEnabled()
+    await save.click()
+    await reviewSshSetting('enable', 'approve')
     await expect($('#settings-dialog')).not.toBeDisplayed()
+    assert.equal(await browser.execute(() => window.api.settings.get('sshWorkspaceEnabled')), true)
     await expect(addProjectButton).toHaveAttribute(
       'data-tooltip',
       'New project, open a folder, or connect remotely',

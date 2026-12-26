@@ -1,3 +1,4 @@
+import { reviewSshSetting } from './helpers/ssh-settings-review.ts'
 import { at } from '@copse/std/array-utils.ts'
 import assert from 'node:assert/strict'
 import { isRecord } from '@copse/std/unknown-value.ts'
@@ -975,33 +976,15 @@ describe('VNC viewer', function () {
     await $(`${retryControls} [aria-label="SSH user"]`).setValue('builder')
     await $(`${retryControls} [aria-label="SSH identity file"]`).setValue('~/.ssh/id_ed25519')
     await $(`${retryControls} .vnc-ssh-host-form button[type="submit"]`).click()
-    // SSH workspaces are off: the form asks to turn them on, in place, rather
-    // than sending the user to Settings. Turning them on carries the save on.
-    const turnOn = $(`${retryControls} .vnc-ssh-host-form .ssh-consent-turn-on`)
-    await turnOn.waitForDisplayed({ timeout: 10_000 })
+    await reviewSshSetting('enable', 'escape', 'vnc-viewer-ssh-turn-on.png')
+    assert.equal(await browser.execute(() => window.api.settings.get('sshWorkspaceEnabled')), false)
     assert.equal(await sshForm.isDisplayed(), true)
-    assert.equal(
-      await browser.execute(async () => window.api.settings.get('sshWorkspaceEnabled')),
-      false,
-    )
-    await turnOn.scrollIntoView({ block: 'end' })
-    // The question wraps inside the narrow rail rather than widening the form.
-    const fits = await browser.execute(() => {
-      const form = document.querySelector('.vnc-controls-panel:not([hidden]) .vnc-ssh-host-form')
-      const ask = form?.querySelector('.ssh-consent')
-      if (!form || !ask) return null
-      const outer = form.getBoundingClientRect()
-      const inner = ask.getBoundingClientRect()
-      return {
-        inside: inner.right <= outer.right + 0.5,
-        scrolls: form.scrollWidth > form.clientWidth,
-      }
-    })
-    assert.deepEqual(fits, { inside: true, scrolls: false })
-    await saveElementScreenshot('#pane-files', 'vnc-viewer-ssh-turn-on.png')
-    await turnOn.click()
+    const retrySave = sshForm.$('button[type="submit"]')
+    await retrySave.waitForEnabled()
+    await retrySave.click()
+    await reviewSshSetting('enable', 'approve')
     await $(
-      `${retryControls} .vnc-device-header[data-machine="ssh:build-mac"][aria-expanded="true"]`,
+      `${retryControls} .vnc-device-header[data-machine="ssh:build-mac"][aria-expanded="false"]`,
     ).waitForDisplayed({ timeout: 20_000 })
     const savedSshHosts = await browser.execute(async () =>
       window.api.settings.get('sshWorkspaceHosts'),
@@ -1009,9 +992,11 @@ describe('VNC viewer', function () {
     assert.ok(Array.isArray(savedSshHosts))
     assert.ok(savedSshHosts.some((item: unknown) => isRecord(item) && item['id'] === 'build-mac'))
     assert.equal(await $(`${retryControls} .vnc-network-warning`).isDisplayed(), false)
-    assert.match(
-      await $(`${retryControls} .vnc-credential-hint`).getText(),
-      /SSH secures the connection/,
+    assert.equal(
+      await browser.execute(async () =>
+        (await window.api.sshWorkspace.getStates()).some((state) => state.hostId === 'build-mac'),
+      ),
+      false,
     )
 
     await assertNoErrorToasts('VNC viewer')

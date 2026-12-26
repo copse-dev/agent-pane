@@ -151,10 +151,8 @@ function mountVncSession(
   )
   const sshHostForm = createVncSshHostForm(
     api,
-    async (hostId) => {
-      await refreshSshHosts(sshMachineValue(hostId))
-      await discoverSelectedMachine()
-    },
+    // Saving adds a collapsed row. Discovery opens SSH, so wait for a click.
+    () => refreshSshHosts('', 'list'),
     () => {
       addSshButton.hidden = false
       deviceList.hidden = false
@@ -1012,17 +1010,27 @@ function mountVncSession(
     return matchingSsh ? sshMachineValue(matchingSsh.id) : MANUAL_MACHINE
   }
 
-  async function refreshSshHosts(preferred = machineSelect.value): Promise<void> {
+  async function refreshSshHosts(
+    preferred = machineSelect.value,
+    mode: 'list' | 'resolve' = 'resolve',
+  ): Promise<void> {
     const generation = ++sshHostsGeneration
-    const previousNearby = selectedNearbyServer()
+    const previousNearby = preferred ? selectedNearbyServer() : null
     try {
       const [nextHosts, nextResolutions] = await Promise.all([
         api.sshWorkspace.listHosts(),
-        api.vnc.resolveSshHosts().catch(() => []),
+        mode === 'resolve' ? api.vnc.resolveSshHosts().catch(() => []) : undefined,
       ])
       if (generation !== sshHostsGeneration) return
+      // A settings notification can arrive before the save callback. Neither
+      // should trigger DNS. Reuse addresses only for unchanged destinations.
+      sshHostResolutions =
+        nextResolutions ??
+        sshHostResolutions.filter(({ hostId }) => {
+          const old = sshHosts.find((host) => host.id === hostId)
+          return old && nextHosts.some((host) => host.id === hostId && host.host === old.host)
+        })
       sshHosts = nextHosts
-      sshHostResolutions = nextResolutions
     } catch {
       if (generation !== sshHostsGeneration) return
       sshHosts = []
@@ -1863,7 +1871,7 @@ function mountVncSession(
     }
   })
   const stopSettings = store.on('settings_changed', () => {
-    void refreshSshHosts()
+    void refreshSshHosts(machineSelect.value, 'list')
     void recoverDesktopViewer()
   })
 

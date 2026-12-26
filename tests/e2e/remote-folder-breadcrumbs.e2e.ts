@@ -1,3 +1,4 @@
+import { installFakeSshHost, type FakeSshHost } from './helpers/fake-ssh.ts'
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { $, browser, expect } from '@wdio/globals'
@@ -6,15 +7,19 @@ import { resetUserData, seedEmptyProject, seedSshWorkspaceSettings } from './hel
 import { assertErrorColor, assertKitButtonChrome } from './helpers/ui-kit-style.ts'
 
 describe('Open remote folder — path breadcrumbs', () => {
+  let fake: FakeSshHost
   before(async () => {
     mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
     resetUserData()
     seedEmptyProject(process.cwd(), 'e2e-remote-folder-breadcrumbs')
     seedSshWorkspaceSettings({ hosts: true })
+    fake = installFakeSshHost()
+    fake.takeDown()
     await browser.reloadSession()
   })
 
   after(() => {
+    fake.remove()
     resetUserData()
   })
 
@@ -33,6 +38,8 @@ describe('Open remote folder — path breadcrumbs', () => {
 
     const dialog = await $('#remote-folder-dialog').getElement()
     await expect(dialog).toBeDisplayed()
+    await expect(dialog.$('.remote-folder-open')).toHaveText('Browse folders')
+    await dialog.$('.remote-folder-open').click()
 
     const upBtn = dialog.$('.remote-folder-up')
     await expect(upBtn).toBeDisplayed()

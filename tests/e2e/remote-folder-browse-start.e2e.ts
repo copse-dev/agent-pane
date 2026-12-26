@@ -20,6 +20,8 @@ async function openRemoteFolderDialog(): Promise<WebdriverIO.Element> {
   await $('.context-menu-item*=Open remote project').click()
   const dialog = await $('#remote-folder-dialog').getElement()
   await expect(dialog).toBeDisplayed()
+  await expect(dialog.$('.remote-folder-open')).toHaveText('Browse folders')
+  await dialog.$('.remote-folder-open').click()
   return dialog
 }
 

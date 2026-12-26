@@ -1,8 +1,9 @@
+import { reviewSshSetting } from './helpers/ssh-settings-review.ts'
 import assert from 'node:assert/strict'
 import { mkdirSync } from 'node:fs'
 import { $, browser, expect } from '@wdio/globals'
 import { useLocalSshConfig, type LocalSshConfig } from './helpers/fake-ssh.ts'
-import { E2E_SCREENSHOT_DIR, saveElementScreenshot } from './helpers/screenshot.ts'
+import { E2E_SCREENSHOT_DIR } from './helpers/screenshot.ts'
 import {
   resetUserData,
   seedEmptyProject,
@@ -50,16 +51,27 @@ describe('Open remote folder — turning SSH workspaces on where they are used',
     assert.equal(await sshWorkspacesOn(), false)
 
     const dialog = await openRemoteProject()
-    const consent = dialog.$('.ssh-consent')
-    await consent.waitForDisplayed({ timeout: 10_000 })
-    await expect(dialog.$('.ssh-consent-title')).toHaveText('Turn on SSH workspaces?')
-    assert.match(await dialog.$('.ssh-consent-body').getText(), /applies no sandbox there/)
-    // Nothing about hosts or folders is shown, or reached, until the user agrees.
     await expect(dialog.$('.remote-folder-picker')).not.toBeDisplayed()
-    await saveElementScreenshot('#remote-folder-dialog', 'remote-folder-turn-on.png')
-
-    await dialog.$('.ssh-consent-cancel').click()
+    await reviewSshSetting('enable', 'escape', 'remote-folder-turn-on.png')
     await expect(dialog).not.toBeDisplayed()
+    assert.equal(await sshWorkspacesOn(), false)
+  })
+
+  it('keeps the gate for a programmatic settings proposal without a user click', async () => {
+    await $('.prompt-input').waitForExist({ timeout: 15_000 })
+    await browser.execute(() => {
+      document.body.dataset['sshWrite'] = 'pending'
+      void window.api.settings.set('sshWorkspaceEnabled', true).then(
+        () => {
+          document.body.dataset['sshWrite'] = 'saved'
+        },
+        () => {
+          document.body.dataset['sshWrite'] = 'rejected'
+        },
+      )
+    })
+    await reviewSshSetting('enable', 'escape')
+    await expect($('body')).toHaveAttribute('data-ssh-write', 'rejected')
     assert.equal(await sshWorkspacesOn(), false)
   })
 
@@ -67,7 +79,7 @@ describe('Open remote folder — turning SSH workspaces on where they are used',
     // Stands on its own: CI's burn-in also runs every test alone.
     await $('.prompt-input').waitForExist({ timeout: 15_000 })
     const dialog = await openRemoteProject()
-    await dialog.$('.ssh-consent-turn-on').click()
+    await reviewSshSetting('enable', 'approve')
 
     await dialog.$('.remote-folder-add-host-form').waitForDisplayed({ timeout: 10_000 })
     assert.equal(await sshWorkspacesOn(), true)
