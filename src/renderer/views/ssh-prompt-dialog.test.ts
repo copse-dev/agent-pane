@@ -1,5 +1,5 @@
 // Verifies the SSH askpass modal's "Remember for this session" affordance: it
-// is offered (and pre-selected) for secret prompts, hidden for host-key
+// is offered but unchecked for secret prompts, hidden for host-key
 // confirmations, and its state rides along with the answer so the main process
 // knows whether it may cache the secret (ssh-credential-cache.ts).
 //
@@ -141,7 +141,7 @@ describe('ssh prompt dialog (component)', () => {
     const { api, harness } = stubApi()
     mount(api)
     harness.emit(PASSWORD_PROMPT)
-    input('.ssh-prompt-input').value = 'never-submit'
+    input('.ssh-prompt-input').value = crypto.randomUUID()
     harness.emit({ ...PASSWORD_PROMPT, id: 'req-2', prompt: 'Next connection' })
     harness.dismiss('req-1')
     assert.equal(dialog().open, true)
@@ -165,38 +165,46 @@ describe('ssh prompt dialog (component)', () => {
     assert.deepEqual(harness.responses, [])
   })
 
-  it('remembers the secret on this device by default when the OS keychain is available', () => {
+  it('uses the secret once by default even when device storage is available', () => {
     const { api, harness } = stubApi()
     mount(api)
     harness.emit(PASSWORD_PROMPT)
 
     const field = element('.ssh-prompt-remember')
     assert.equal(field.hidden, false)
-    assert.equal(rememberBox().checked, true)
+    assert.equal(rememberBox().checked, false)
     assert.equal(
       element('.ssh-prompt-remember-label').textContent,
       'Remember securely on this device',
     )
 
-    input('.ssh-prompt-input').value = 'hunter2'
+    const sample = crypto.randomUUID()
+    input('.ssh-prompt-input').value = sample
     submitForm()
 
-    assert.deepEqual(harness.responses, [{ id: 'req-1', value: 'hunter2', remember: true }])
+    assert.equal(input('.ssh-prompt-input').value, '')
+    assert.equal(harness.responses.length, 1)
+    assert.ok(harness.responses[0]?.value === sample)
+    assert.equal(harness.responses[0].remember, false)
   })
 
-  it('passes the opt-out through when the box is cleared', () => {
+  it('requests retention only after an explicit opt-in', () => {
     const { api, harness } = stubApi()
     mount(api)
     harness.emit(PASSWORD_PROMPT)
 
-    rememberBox().checked = false
-    input('.ssh-prompt-input').value = 'hunter2'
+    rememberBox().checked = true
+    const sample = crypto.randomUUID()
+    input('.ssh-prompt-input').value = sample
     submitForm()
 
-    assert.deepEqual(harness.responses, [{ id: 'req-1', value: 'hunter2', remember: false }])
+    assert.equal(input('.ssh-prompt-input').value, '')
+    assert.equal(harness.responses.length, 1)
+    assert.ok(harness.responses[0]?.value === sample)
+    assert.equal(harness.responses[0].remember, true)
   })
 
-  it('re-checks the box for the next queued prompt', () => {
+  it('resets retention when advancing from a device offer to a session offer', () => {
     const { api, harness } = stubApi()
     mount(api)
     harness.emit(PASSWORD_PROMPT)
@@ -207,13 +215,33 @@ describe('ssh prompt dialog (component)', () => {
       canRememberOnDevice: false,
     })
 
-    rememberBox().checked = false
-    input('.ssh-prompt-input').value = 'first'
+    rememberBox().checked = true
+    input('.ssh-prompt-input').value = crypto.randomUUID()
     submitForm()
 
-    assert.equal(rememberBox().checked, true)
+    assert.equal(rememberBox().checked, false)
     assert.equal(element('.ssh-prompt-body').textContent, "Enter passphrase for key '/k':")
     assert.equal(element('.ssh-prompt-remember-label').textContent, 'Remember for this session')
+  })
+
+  it('submits a passphrase without retention and cancels the next request once on Escape', () => {
+    const { api, harness } = stubApi()
+    mount(api)
+    const request = { ...PASSWORD_PROMPT, canRememberOnDevice: false }
+    harness.emit(request)
+    harness.emit({ ...request, id: 'req-2' })
+    const field = input('.ssh-prompt-input')
+    field.value = crypto.randomUUID()
+    submitForm()
+    assert.equal(harness.responses[0]?.remember, false)
+    assert.equal(field.value, '')
+    field.value = crypto.randomUUID()
+    rememberBox().checked = true
+    dialog().dispatchEvent(new Event('cancel', { cancelable: true }))
+    assert.equal(field.value, '')
+    assert.equal(dialog().open, false)
+    assert.equal(harness.responses.length, 2)
+    assert.deepEqual(harness.responses[1], { id: 'req-2', value: '', remember: false })
   })
 
   it('hides the option for host-key confirmations', () => {
@@ -237,8 +265,11 @@ describe('ssh prompt dialog (component)', () => {
     mount(api)
     harness.emit(PASSWORD_PROMPT)
 
-    input('.ssh-prompt-input').value = 'hunter2'
+    const sample = crypto.randomUUID()
+    input('.ssh-prompt-input').value = sample
+    rememberBox().checked = true
     buttonAt('.ssh-prompt-cancel', 1).click()
+    assert.equal(input('.ssh-prompt-input').value, '')
 
     assert.deepEqual(harness.responses, [{ id: 'req-1', value: '', remember: false }])
   })
