@@ -169,19 +169,67 @@ describe('openRemoteFolderDialog', () => {
       (_hostId, path) => Promise.resolve(folders(path, 'src')),
       { sshWorkspaceEnabled: false },
     )
+    const persist = harness.api.settings.set
+    const pending = held<boolean>()
+    harness.api.settings.set = async (key, value): Promise<void> => {
+      assert.equal(key, 'sshWorkspaceEnabled')
+      if (!(await pending.promise)) throw new Error('Setting change was not confirmed')
+      await persist(key, value)
+    }
     void openRemoteFolderDialog(harness.api)
     await settle()
-    query('.ssh-consent', window.HTMLElement)
-    assert.deepEqual(harness.reads, [], 'no saved hosts or ~/.ssh/config read while it asks')
-    assert.deepEqual(harness.connects, [], 'nothing connects while it asks')
-
-    query('.ssh-consent-turn-on', window.HTMLButtonElement).click()
+    assert.deepEqual(harness.reads, [])
+    assert.deepEqual(harness.connects, [])
+    pending.resolve(true)
     await settle()
     assert.equal(await harness.api.settings.get('sshWorkspaceEnabled'), true)
     assert.deepEqual([...harness.reads].sort(), ['listConfigAliases', 'listHosts'])
-    assert.deepEqual(harness.connects, ['a'], 'turning on connects the first host')
+    assert.deepEqual(harness.connects, [], 'turning on does not connect the first host')
+    assert.deepEqual(harness.listings, [])
+    assert.equal(openButton().textContent, 'Browse folders')
+    openButton().click()
+    await settle()
+    assert.deepEqual(harness.connects, ['a'])
     assert.deepEqual(entryNames(), ['src'])
     cancelDialog()
+  })
+
+  it('does not propose a late write after Escape while the setting loads', async () => {
+    const harness = stubApi(
+      async () => [],
+      async () => [],
+      { sshWorkspaceEnabled: false },
+    )
+    const pending = held<boolean>()
+    harness.api.settings.get = (): Promise<boolean> => pending.promise
+    let writes = 0
+    harness.api.settings.set = async (): Promise<void> => {
+      writes++
+    }
+    const result = openRemoteFolderDialog(harness.api)
+    const dialog = document.getElementById('remote-folder-dialog')
+    assert.ok(dialog instanceof window.HTMLDialogElement)
+    dialog.dispatchEvent(new window.Event('cancel'))
+    assert.equal(await result, null)
+    pending.resolve(false)
+    await settle()
+    assert.equal(writes, 0)
+    assert.deepEqual(harness.reads, [])
+    assert.deepEqual(harness.connects, [])
+  })
+
+  it('closes on decline without reading host data or connecting', async () => {
+    const harness = stubApi(
+      async () => [],
+      async () => [],
+      { sshWorkspaceEnabled: false },
+    )
+    harness.api.settings.set = async (): Promise<never> => {
+      throw new Error('Setting change was not confirmed')
+    }
+    assert.equal(await openRemoteFolderDialog(harness.api), null)
+    assert.deepEqual(harness.reads, [])
+    assert.deepEqual(harness.connects, [])
   })
 
   it('keeps Open, Up and the old listing out of reach while the next host connects', async () => {
@@ -192,6 +240,9 @@ describe('openRemoteFolderDialog', () => {
       (hostId, path) => Promise.resolve(folders(path, hostId === 'a' ? 'alpha-src' : 'beta-src')),
     )
     const picked = openRemoteFolderDialog(harness.api)
+    await settle()
+    assert.deepEqual(harness.connects, [])
+    openButton().click()
     await settle()
     assert.deepEqual(entryNames(), ['alpha-src'])
     assert.equal(openButton().disabled, false)
@@ -229,7 +280,7 @@ describe('openRemoteFolderDialog', () => {
     betaConnect.resolve(connected('b', '/home/b'))
     await settle()
     assert.deepEqual(entryNames(), ['alpha-src'], 'the replaced host draws nothing')
-    assert.deepEqual(harness.listings, ['a:/home/a', 'a:/home/a'])
+    assert.deepEqual(harness.listings, ['a:/home/a'], 'only the chosen host was listed')
     openButton().click()
     assert.deepEqual<RemoteFolderPick | null>(await picked, { hostId: 'a', path: '/home/a' })
   })
@@ -242,6 +293,8 @@ describe('openRemoteFolderDialog', () => {
     void openRemoteFolderDialog(harness.api, {
       projects: [{ path: '/srv/work/api', sshHost: 'a' }],
     })
+    await settle()
+    openButton().click()
     await settle()
     assert.deepEqual(harness.connects, ['a'])
     assert.deepEqual(harness.listings, [])
@@ -260,6 +313,8 @@ describe('openRemoteFolderDialog', () => {
     void openRemoteFolderDialog(harness.api, {
       projects: [{ path: '/srv/gone/api', sshHost: 'a' }],
     })
+    await settle()
+    openButton().click()
     await settle()
     assert.deepEqual(harness.connects, ['a'])
     assert.deepEqual(harness.listings, ['a:/srv/gone', 'a:/'])

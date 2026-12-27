@@ -10,8 +10,8 @@ import {
   upsertHost,
 } from './setup/ssh-host-helpers.ts'
 import { createSshHostFields } from './setup/ssh-host-fields.ts'
-import { createSshWorkspaceConsent } from './ssh-workspace-consent.ts'
-import { isSshWorkspaceEnabled } from '../controller/ssh-workspace-ui.ts'
+import { ensureSshWorkspacesEnabled } from '../controller/ssh-workspace-ui.ts'
+import { isConfirmationDeclined } from '../confirmation-declined.ts'
 import {
   fillRemotePathBreadcrumbs,
   initialRemoteBrowsePath,
@@ -142,6 +142,7 @@ export function openRemoteFolderDialog(
   let currentPath = '/'
   let loading = false
   let addingHost = false
+  let readyToBrowse = false
 
   function setAddingHost(next: boolean): void {
     addingHost = next
@@ -243,10 +244,24 @@ export function openRemoteFolderDialog(
 
     async function persistAndSelect(hostId: string, label: string): Promise<void> {
       await reloadHosts()
+      if (settled) return
       fillHostSelect(hostId)
       setAddingHost(false)
       status.textContent = `Saved host “${label}”.`
-      await browseStart()
+      offerBrowse()
+    }
+
+    // Saving a machine or turning on workspaces does not authorize a
+    // connection. A separate host choice or Browse starts the first listing.
+    function offerBrowse(): void {
+      listing += 1
+      loading = false
+      clear(list)
+      clear(breadcrumbs)
+      upBtn.disabled = true
+      readyToBrowse = true
+      openBtn.textContent = 'Browse folders'
+      openBtn.disabled = false
     }
 
     saveHostBtn.addEventListener('click', () => {
@@ -268,19 +283,28 @@ export function openRemoteFolderDialog(
       })()
     })
 
-    /** Save the `~/.ssh/config` host chosen in the picker, alone, then browse it. */
+    /** Save only the chosen alias. Connecting is a separate user action. */
     async function chooseConfigHost(alias: string): Promise<void> {
       const chosen = configHosts.find((host) => host.host === alias)
       if (!chosen) return
+      hostSelect.disabled = true
       try {
         const existing = parseSshWorkspaceHosts(await api.settings.get('sshWorkspaceHosts'))
+        if (settled) return
         const saved = saveSshConfigHost(existing, chosen)
         await api.settings.set('sshWorkspaceHosts', saved.hosts)
         await persistAndSelect(saved.hostId, chosen.label)
       } catch (err) {
+        hostSelect.value = currentHostId
         const message = ipcErrorMessage(err, 'Could not save the host.')
+        if (isConfirmationDeclined(err)) {
+          status.textContent = 'Machine not saved.'
+          return
+        }
         setInlineStatus(status, 'error', message)
         showToast(message, { variant: 'error' })
+      } finally {
+        hostSelect.disabled = false
       }
     }
 
@@ -288,6 +312,7 @@ export function openRemoteFolderDialog(
       status.textContent = 'Loading hosts…'
       try {
         await reloadHosts()
+        if (settled) return
         fillHostSelect()
         if (hosts.length === 0) {
           openBtn.disabled = true
@@ -296,7 +321,8 @@ export function openRemoteFolderDialog(
           return
         }
         setAddingHost(false)
-        await browseStart()
+        status.textContent = ''
+        offerBrowse()
       } catch (err) {
         setInlineStatus(status, 'error', ipcErrorMessage(err, 'Could not load SSH hosts.'))
       }
@@ -307,6 +333,8 @@ export function openRemoteFolderDialog(
 
     /** Open the chosen host where its user works rather than at `/`. */
     function browseStart(): Promise<void> {
+      readyToBrowse = false
+      openBtn.textContent = 'Open'
       return browse(null)
     }
 
@@ -407,29 +435,27 @@ export function openRemoteFolderDialog(
 
     openBtn.addEventListener('click', () => {
       if (!currentHostId) return
+      if (readyToBrowse) {
+        void browseStart()
+        return
+      }
       finish({ hostId: currentHostId, path: currentPath })
     })
 
-    // With SSH workspaces off, say what turning them on means before anything
-    // connects. Declining closes the dialog and leaves the setting off.
-    void isSshWorkspaceEnabled(api).then((enabled) => {
-      if (enabled) {
-        void loadHosts()
-        return
-      }
-      picker.hidden = true
-      const consent = createSshWorkspaceConsent(api, {
-        onEnabled: async () => {
-          consent.root.remove()
-          picker.hidden = false
-          await loadHosts()
-        },
-        onCancel: () => {
-          finish(null)
-        },
+    // Main owns the one turn-on question. No config read or host connection
+    // while it is open, including when a saved machine already exists.
+    picker.hidden = true
+    void ensureSshWorkspacesEnabled(api, () => !settled)
+      .then(async () => {
+        if (settled) return
+        picker.hidden = false
+        await loadHosts()
       })
-      dialog.append(consent.root)
-    })
+      .catch((err: unknown) => {
+        if (!isConfirmationDeclined(err))
+          showToast(ipcErrorMessage(err, 'Could not turn on SSH workspaces.'), { variant: 'error' })
+        finish(null)
+      })
     dialog.showModal()
   })
 }

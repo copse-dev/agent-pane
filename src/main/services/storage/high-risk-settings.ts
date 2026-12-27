@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import {
   lineList,
+  revealInvisible,
   type HighRiskConfirmation,
   type HighRiskConfirmRow,
 } from '@shared/high-risk-confirm.ts'
@@ -496,12 +498,53 @@ function highRiskWindowRows(
   }
 }
 
+interface SshReview {
+  title: string
+  detail: string
+  approveLabel: string
+}
+
+const aliasEntry = z.strictObject({ id: z.string(), label: z.string(), host: z.string() })
+
+// Shape chooses the wording, never the authority. An agent can propose exactly
+// the same write as the picker. Both must get an independent main-owned answer.
+function sshWorkspaceReview(
+  changes: Record<string, unknown>,
+  current: (key: string) => unknown,
+): SshReview | undefined {
+  if (Object.keys(changes).length !== 1) return
+  if (changes['sshWorkspaceEnabled'] === true) {
+    return {
+      title: 'Turn on SSH workspaces?',
+      detail:
+        'Copse can run shell commands, Git, search and file tools on machines you choose over SSH. ' +
+        'Copse applies no sandbox there. Ordinary commands still require approval.\n\n' +
+        'You can turn this off in Settings → Machines.',
+      approveLabel: 'Turn on SSH workspaces',
+    }
+  }
+  const next = changes['sshWorkspaceHosts']
+  if (!Array.isArray(next)) return
+  const before = current('sshWorkspaceHosts') ?? []
+  if (!Array.isArray(before) || next.length !== before.length + 1) return
+  if (!isDeepStrictEqual(before, next.slice(0, -1))) return
+  const added = aliasEntry.safeParse(next.at(-1))
+  if (!added.success || added.data.label !== added.data.host) return
+  const { id, host } = added.data
+  if (before.some((entry) => asRecord(entry)?.['id'] === id)) return
+  return {
+    title: 'Save SSH machine?',
+    detail: `SSH host: ${revealInvisible(JSON.stringify(host))}\nMachine ID: ${JSON.stringify(id)}\n\nThis saves the machine in Copse. Host key checks still apply.`,
+    approveLabel: 'Save machine',
+  }
+}
+
 function settingsWriteReview(
   changes: Record<string, unknown>,
   current: (key: string) => unknown,
 ):
   | { fingerprint: string; window: HighRiskConfirmation }
-  | { fingerprint: string; native: string }
+  | { fingerprint: string; native: string; ssh: SshReview | undefined }
   | null {
   const { rows, highRisk, fingerprint } = highRiskWindowRows(changes, current)
   if (highRisk > 0) {
@@ -517,7 +560,9 @@ function settingsWriteReview(
     }
   }
   const detail = settingsConsentDetail(changes, current)
-  return detail === null ? null : { fingerprint: 'native:' + detail, native: detail }
+  if (detail === null) return null
+  const ssh = sshWorkspaceReview(changes, current)
+  return { fingerprint: (ssh ? 'ssh:' : 'native:') + detail, native: detail, ssh }
 }
 
 /** One decision per snapshot; if the stored state changes, review the new exact diff. */
@@ -526,6 +571,7 @@ export async function confirmSettingsWrite(
   current: (key: string) => unknown,
   ask: {
     window: (confirmation: HighRiskConfirmation) => Promise<boolean>
+    ssh?: (confirmation: SshReview) => Promise<boolean>
     native: (detail: string) => Promise<boolean>
   },
 ): Promise<boolean> {
@@ -533,9 +579,12 @@ export async function confirmSettingsWrite(
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const review = settingsWriteReview(changes, current)
     if (review === null || review.fingerprint === shown) return true
-    if (!(await ('window' in review ? ask.window(review.window) : ask.native(review.native)))) {
-      return false
-    }
+    const approved = await ('window' in review
+      ? ask.window(review.window)
+      : review.ssh && ask.ssh
+        ? ask.ssh(review.ssh)
+        : ask.native(review.native))
+    if (!approved) return false
     shown = review.fingerprint
   }
   const review = settingsWriteReview(changes, current)

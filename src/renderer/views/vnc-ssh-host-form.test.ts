@@ -26,6 +26,13 @@ function apiWithConfigHosts(aliases: SshWorkspaceHost[]): ApiClient {
 it('asks to turn SSH workspaces on before saving, and saves once they are on', async () => {
   const api = createFakeApi()
   await api.settings.set('sshWorkspaceEnabled', false)
+  const persist = api.settings.set
+  let proposals = 0
+  api.settings.set = async (key, value): Promise<void> => {
+    if (key === 'sshWorkspaceEnabled' && ++proposals === 1)
+      throw new Error('Setting change was not confirmed')
+    await persist(key, value)
+  }
   const saved: string[] = []
   const form = createVncSshHostForm(
     api,
@@ -45,21 +52,15 @@ it('asks to turn SSH workspaces on before saving, and saves once they are on', a
   fill('SSH hostname', 'build.local')
   form.root.dispatchEvent(new Event('submit', { cancelable: true }))
   await settle()
-  // Nothing is saved or turned on yet: the form asks, in place.
-  const turnOn = form.root.querySelector<HTMLButtonElement>('.ssh-consent-turn-on')
-  assert.ok(turnOn, 'the form asks to turn SSH workspaces on')
+  assert.equal(proposals, 1)
   assert.equal(form.root.hidden, false)
   assert.deepEqual(saved, [])
   assert.equal(await api.settings.get('sshWorkspaceHosts'), undefined)
   assert.equal(await api.settings.get('sshWorkspaceEnabled'), false)
-  // A second submit does not stack a second question.
+  assert.equal(form.root.querySelector('.ssh-consent'), null)
   form.root.dispatchEvent(new Event('submit', { cancelable: true }))
   await settle()
-  assert.equal(form.root.querySelectorAll('.ssh-consent').length, 1)
-
-  turnOn.click()
-  await settle()
-  await settle()
+  assert.equal(proposals, 2)
   assert.equal(await api.settings.get('sshWorkspaceEnabled'), true)
   assert.deepEqual(saved, ['build-mac'], 'the save carries on; the id comes from the label')
   assert.equal(form.root.hidden, true)

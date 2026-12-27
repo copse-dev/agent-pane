@@ -592,3 +592,85 @@ describe('maskSecret', () => {
     assert.equal(maskSecret('PATH', '/usr/bin'), '/usr/bin')
   })
 })
+
+describe('SSH workspace settings review', () => {
+  const alias = { id: 'studio', label: 'studio', host: 'studio' }
+  const current = stored({ sshWorkspaceEnabled: false, sshWorkspaceHosts: [] })
+  const writes = [{ sshWorkspaceEnabled: true }, { sshWorkspaceHosts: [alias] }]
+  const unexpected = async (): Promise<boolean> => {
+    throw new Error('unexpected fallback')
+  }
+
+  it('requires one main-owned decision for programmatic proposals even when they look like the picker', async () => {
+    for (const changes of writes) {
+      const questions: string[] = []
+      for (const allowed of [false, true, false]) {
+        assert.equal(
+          await confirmSettingsWrite(changes, current, {
+            ssh: async ({ title, detail }) => {
+              questions.push(title)
+              assert.match(detail, 'sshWorkspaceEnabled' in changes ? /no sandbox/ : /"studio"/)
+              return allowed
+            },
+            native: unexpected,
+            window: unexpected,
+          }),
+          allowed,
+        )
+      }
+      assert.equal(questions.length, 3)
+    }
+  })
+
+  it('does not extend alias consent to other destinations, forwarded agents, mixed writes or trusted hosts', async () => {
+    for (const proposal of [
+      { sshWorkspaceHosts: [{ ...alias, forwardAgent: true }] },
+      { sshWorkspaceHosts: [{ ...alias, host: 'other' }] },
+      { sshWorkspaceHosts: [alias], sshWorkspaceEnabled: true },
+      { trustedSshHosts: ['studio'] },
+    ]) {
+      let ordinary = 0
+      let protectedCount = 0
+      assert.equal(
+        await confirmSettingsWrite(proposal, current, {
+          ssh: unexpected,
+          native: async () => {
+            ordinary++
+            return false
+          },
+          window: async () => {
+            protectedCount++
+            return false
+          },
+        }),
+        false,
+      )
+      assert.equal(ordinary + protectedCount, 1)
+      assert.equal(protectedCount, 'trustedSshHosts' in proposal ? 1 : 0)
+    }
+    assert.equal(
+      await confirmSettingsWrite({ sshWorkspaceHosts: [] }, current, {
+        ssh: unexpected,
+        native: unexpected,
+        window: unexpected,
+      }),
+      true,
+    )
+  })
+
+  it('does not reuse an alias approval after a change to the stored list', async () => {
+    let hosts: (typeof alias)[] = []
+    let reviews = 0
+    const result = await confirmSettingsWrite({ sshWorkspaceHosts: [alias] }, () => hosts, {
+      ssh: async () => {
+        reviews++
+        hosts = [{ id: 'work', label: 'work', host: 'work' }]
+        return true
+      },
+      native: async () => false,
+      window: unexpected,
+    })
+    assert.equal(result, false)
+    assert.equal(reviews, 1)
+  })
+})
