@@ -1143,8 +1143,8 @@ const api: ApiClient = {
       from: string | undefined,
       to: string,
     ) => ipcRenderer.invoke('threads:record-model-selection', projectId, threadId, by, from, to),
-    delete: (projectId: string, threadId: string) =>
-      ipcRenderer.invoke('threads:delete', projectId, threadId),
+    delete: (projectId: string, threadId: string, mode?: 'blank-only') =>
+      ipcRenderer.invoke('threads:delete', projectId, threadId, mode),
     exportArchive: (projectId: string, threadId: string) =>
       ipcRenderer.invoke('threads:export-archive', projectId, threadId),
     fork: (

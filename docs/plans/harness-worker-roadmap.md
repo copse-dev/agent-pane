@@ -1,8 +1,7 @@
 # Roadmap: one harness worker that runs anywhere
 
-**Status: Proposed (27 November 2026).** This roadmap orders the work toward one target. It
-does not replace the plans it links to: each phase points at the plan that owns the detail,
-and this file only fixes the order, the dependencies and the exit gates between them.
+**Active.** The phase descriptions record implemented slices and their limits. Each phase
+points to the plan that owns its detailed decisions and exit gates.
 
 ## The target
 
@@ -35,15 +34,18 @@ Three rules hold in every phase:
 
 ## Where things stand
 
-| Piece                          | State                                                                                                                                                       |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Per-thread writer lease        | Built (`writer-lease.ts`). Epoch checks at store write sites and leases on writes outside a turn are still open.                                            |
-| Worker bundle without Electron | Built twice: the turn worker (`dist/main/turn-worker.js`) and the container worker (`thread-container-worker.cjs`).                                         |
-| Local worker after quit        | Built. A confirmed quit hands each running turn to a worker, and the next launch follows it.                                                                |
-| Attach and stop                | Built for local workers over a Unix socket (`turn-worker-socket.ts`): snapshot, chunk stream, stop.                                                         |
-| Container run host             | Built. Its own process and socket, survives quit, reattaches on launch. Not yet the same protocol as the turn worker.                                       |
-| Unattended decisions           | Deferral mode and the deferred queue exist. The review surface for deferred items (`deferred-approvals.md` D2) is missing.                                  |
-| Everything else in the target  | Not built: interactive decisions over the protocol, a worker off this machine, external agents in a worker, the phone attaching to a worker, cloud workers. |
+| Piece                          | State                                                                                                                                                                                     |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Per-thread writer lease        | Built (`writer-lease.ts`). Epoch checks at store write sites and leases on writes outside a turn are still open.                                                                          |
+| Worker bundle without Electron | Built twice: the turn worker (`dist/main/turn-worker.js`) and the container worker (`thread-container-worker.cjs`).                                                                       |
+| Local worker after quit        | Built. A confirmed quit hands each running turn to a worker, and the next launch follows it.                                                                                              |
+| Attach and stop                | Built for local workers over a Unix socket (`turn-worker-socket.ts`): snapshot, chunk stream, stop.                                                                                       |
+| Container run host             | Built. Its own process and socket, survives quit, reattaches on launch. Not yet the same protocol as the turn worker.                                                                     |
+| Unattended decisions           | Deferral mode and the deferred queue exist. The review surface for deferred items (`deferred-approvals.md` D2) is missing.                                                                |
+| Remote and external turns      | SSH and ACP workers are implemented ([#4578](https://github.com/copse-dev/agent-pane/pull/4578), [#4594](https://github.com/copse-dev/agent-pane/pull/4594)). See R3–R4 for their limits. |
+| Resident host                  | Local turns run in the host by default ([#4673](https://github.com/copse-dev/agent-pane/pull/4673)). See R1–R2 for supported decisions and the protocol.                                  |
+| Other clients                  | Phone access after quit, browser chat and the desktop shell have implementation and test coverage. See R7, R9 and R11 for the separate device gates.                                      |
+| Managed machines               | See R8 for providers and limits and R10 for the move-and-return gate ([#4664](https://github.com/copse-dev/agent-pane/pull/4664)).                                                        |
 
 ## Phases
 
@@ -1352,7 +1354,7 @@ After R2, R3 to R7 do not depend on each other, except that R4's SSH half needs 
 can be picked in whatever order matters most. The recommended order above puts the laptop
 closing (R3) first, because it is the clearest "run anywhere" win.
 
-## Decisions for the user
+## Original sequencing and product decisions
 
 1. **Thread files for a remote worker live on that machine,** with a read-only mirror on the
    laptop (R3).

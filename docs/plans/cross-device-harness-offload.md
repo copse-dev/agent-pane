@@ -1,13 +1,10 @@
 # Offloading the harness to another device
 
-**Status: Proposed (partly overtaken).** [`thread-in-container.md`](thread-in-container.md)
-landed the loop-in-guest half of this while it was open: O0, O3 and O4 below are delivered for
-a disposable local container. What remains unbuilt, and is what this plan now exists for, is
-ownership — the lease in O1 and the attach/detach in O2, which that plan parks as its T2.
-The order of the remaining work is in [`harness-worker-roadmap.md`](harness-worker-roadmap.md).
-This plan answers one question the
-package extraction made worth asking: now that the agent runtime no longer needs Electron,
-what stops it running on a different machine from the window that started it?
+**Superseded by the [worker roadmap](harness-worker-roadmap.md).** This design explains
+why ownership matters. The [local worker](local-turn-worker.md), SSH worker, persistent
+container runs and machine hand-off now cover parts of O1 and O2. Use the roadmap to
+track the remaining lease and protocol limits. The scenarios below record the original
+proposal.
 
 The target scenario, stated plainly: the desktop stays in charge, a second machine runs the
 harness, and **closing the laptop does not end the run**. On a trusted host that run may be
