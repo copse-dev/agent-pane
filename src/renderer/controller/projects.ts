@@ -142,6 +142,13 @@ const residentThreads = new ProjectThreadCache()
  */
 let activeListRevision: { projectId: string; revision: number } | null = null
 
+// Each selection publishes a new list revision object, even on A → B → A
+// with unchanged metadata. A project id or revision number alone can repeat.
+function captureSelection(store: AppStore, id: string): () => boolean {
+  const selection = activeListRevision
+  return () => activeListRevision === selection && store.getState().activeProjectId === id
+}
+
 function reflectedRevision(api: ApiClient, projectId: string): number {
   return activeListRevision?.projectId === projectId
     ? activeListRevision.revision
@@ -886,6 +893,7 @@ async function finishActivate(
     return
   }
 
+  const isCurrent = captureSelection(store, id)
   const { projects, activeThreadId: appliedThreadId } = store.getState()
   // Rewrite the projects list only if the apply changed it (a cleared `missing`
   // flag, or an edit that landed mid-switch); otherwise record just the thread.
@@ -894,7 +902,7 @@ async function finishActivate(
     : saveProjects(api, projects, id, appliedThreadId))
   endSwitch(gen, id)
   endActivate({ outcome: 'ok', threads: store.getState().threads.length })
-  void resumePendingQueues(store, api)
+  void resumePendingQueues(store, api, isCurrent)
 }
 
 /** Function names (no paths) of the frames that led to `activate`, for the perf trace. */
@@ -1277,6 +1285,7 @@ export async function restoreProject(
   cacheThreads(id, merged)
   residentThreads.remember(id, merged, revision)
   activeListRevision = { projectId: id, revision }
+  const isCurrent = captureSelection(store, id)
   const activeThreadId =
     preferredThreadId && merged.some((thread) => thread.id === preferredThreadId)
       ? preferredThreadId
@@ -1309,7 +1318,7 @@ export async function restoreProject(
   else normalizeBlankThreads(store)
   store.emit('projects_changed')
   store.emit('threads_changed')
-  void resumePendingQueues(store, api)
+  void resumePendingQueues(store, api, isCurrent)
 }
 
 // Starter prompt seeded into the composer when a new project is created, so

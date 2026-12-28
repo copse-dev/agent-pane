@@ -27,6 +27,7 @@ import {
   setThreadCacheForTest,
   SIDEBAR_THREADS_PAGE_SIZE,
   switchProject,
+  switchProjectAndWait,
   switchProjectThread,
 } from './projects.ts'
 import { prepareWorkspaceConnection } from '../../main/services/workspace-connection.ts'
@@ -151,6 +152,63 @@ async function waitUntil(fn: () => boolean, timeoutMs = 500): Promise<void> {
     await new Promise((r) => setTimeout(r, 5))
   }
 }
+
+for (const destination of ['b', 'a']) {
+  test(`an old restore reply cannot interrupt a live run after switching to ${destination === 'b' ? 'B' : 'B and back to A'}`, async () => {
+    resetProjectSwitchStateForTest()
+    const store = createStore({
+      projects: [
+        { id: 'a', path: '/a', name: 'A' },
+        { id: 'b', path: '/b', name: 'B' },
+      ],
+    })
+    const api = makeApi({
+      loadProjectThreads: async (id) => [{ ...thread(id + '-run'), status: 'running' }],
+    })
+    const replies: Array<(ids: string[]) => void> = []
+    api.agent.runningThreadIds = (): Promise<string[]> =>
+      new Promise((resolve) => replies.push(resolve))
+
+    await restoreProject(store, api, 'a')
+    const oldReply = replies.shift()
+    assert.ok(oldReply)
+    await switchProjectAndWait(store, api, 'b')
+    const bReply = replies.shift()
+    assert.ok(bReply)
+    bReply(['b-run'])
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    if (destination === 'a') {
+      await switchProjectAndWait(store, api, 'a')
+      const aReply = replies.shift()
+      assert.ok(aReply)
+      aReply(['a-run'])
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+    assert.equal(store.getState().activeProjectId, destination)
+    assert.equal(store.getState().threads[0]?.status, 'running')
+
+    oldReply([])
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const live = store.getState().threads[0]
+    assert.equal(live?.id, destination + '-run')
+    assert.equal(live.status, 'running')
+    assert.equal(live.interruptedTurnAt, undefined)
+  })
+}
+
+test('restoreProject marks a running thread interrupted on a current empty reply', async () => {
+  resetProjectSwitchStateForTest()
+  const store = createStore({ projects: [{ id: 'a', path: '/a', name: 'A' }] })
+  const api = makeApi({
+    loadProjectThreads: async () => [{ ...thread('orphan'), status: 'running' }],
+  })
+  api.agent.runningThreadIds = async (): Promise<string[]> => []
+  await restoreProject(store, api, 'a')
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  const orphan = store.getState().threads[0]
+  assert.equal(orphan?.status, 'idle')
+  assert.ok(orphan.interruptedTurnAt)
+})
 
 test('switchProject expands sidebar before workspace activation finishes', async () => {
   resetProjectSwitchStateForTest()
