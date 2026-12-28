@@ -14,6 +14,7 @@ import {
   createThreadCheckoutTransaction,
   createThreadWorktreeBranchRename,
   recoverUnpersistedWorktree,
+  type PreviewThreadCheckoutInput,
   type ThreadCheckoutTransactionDependencies,
 } from './thread-checkout-transaction.ts'
 
@@ -268,6 +269,57 @@ describe('first-message checkout transaction', () => {
     const shared = fixture({ getProject: () => optedOut })
     assert.deepEqual(await shared.preview({ projectId: 'project-1', choice: 'automatic' }), {
       checkoutMode: 'shared',
+    })
+  })
+
+  it('previews deferral for an automatic worktree without preparing the checkout', async () => {
+    let inspections = 0
+    const { preview, patches, checkouts } = fixture({
+      getDeferredWorktreesEnabled: () => true,
+      inspect: async () => {
+        inspections += 1
+        return {
+          isGitRepository: true,
+          currentBranch: 'main',
+          defaultBranch: 'main',
+          isDirty: true,
+        }
+      },
+      checkoutBehindDefaultBranch: () => assert.fail('Only sending checks the base branch'),
+      canDeferAcpModel: () => assert.fail('No ACP check for a native model'),
+    })
+    const draft = { projectId: 'project-1', model: 'lmstudio:chat' }
+    assert.deepEqual(await preview({ ...draft, choice: 'automatic' }), {
+      checkoutMode: 'worktree',
+      mayDefer: true,
+    })
+    assert.deepEqual(await preview({ ...draft, choice: 'worktree' }), { checkoutMode: 'worktree' })
+    assert.deepEqual(await preview({ ...draft, choice: 'shared' }), { checkoutMode: 'shared' })
+    assert.equal(inspections, 2)
+    assert.deepEqual(patches, [])
+    assert.deepEqual(checkouts, [])
+  })
+
+  it('checks the model before previewing deferral on an on-write project', async () => {
+    const { preview } = fixture({
+      getProject: () => ({
+        id: 'project-1',
+        name: 'Project',
+        path: '/repo',
+        worktreeMode: 'on-write',
+      }),
+      canDeferAcpModel: (model, options) => !options.remote && model === 'acp:codex-acp',
+    })
+    const draft: PreviewThreadCheckoutInput = { projectId: 'project-1', choice: 'automatic' }
+    assert.deepEqual(await preview(draft), { checkoutMode: 'worktree' })
+    assert.deepEqual(await preview({ ...draft, model: 'acp:other' }), { checkoutMode: 'worktree' })
+    assert.deepEqual(await preview({ ...draft, model: 'acp:codex-acp' }), {
+      checkoutMode: 'worktree',
+      mayDefer: true,
+    })
+    const eager = fixture()
+    assert.deepEqual(await eager.preview({ ...draft, model: 'lmstudio:chat' }), {
+      checkoutMode: 'worktree',
     })
   })
 

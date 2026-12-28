@@ -1301,8 +1301,8 @@
       "git:restore-backup": {
         "api": "git.restoreBackup",
         "args": [
-          2,
-          2
+          3,
+          3
         ]
       },
       "git:restore-worktree": {
@@ -2772,7 +2772,7 @@
         "api": "threads.delete",
         "args": [
           2,
-          2
+          3
         ]
       },
       "threads:delete-queued-message": {

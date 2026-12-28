@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -60,6 +68,65 @@ function fixture(): {
 }
 
 describe('R2 baseline cutover', () => {
+  it('preserves a render that appears between the existence check and restore', async (context) => {
+    const { cwd, save } = fixture()
+    const target = join(cwd, SCREENSHOT_DIRECTORY, 'race.png')
+    const rendered = Buffer.concat([png, Buffer.from('local render')])
+    const exists = fs.existsSync
+    try {
+      save({ version: 1, screenshots: { 'race.png': entry(png) } })
+      context.mock.method(globalThis, 'fetch', async () => new Response(png))
+      await hydrateScreenshots({ cwd, restore: false })
+      // Arrange the losing runner deterministically, without sleeps or a second process.
+      const probe = context.mock.method(fs, 'existsSync', (path: fs.PathLike): boolean => {
+        const found = exists(path)
+        if (path === target && !found) writeFileSync(target, rendered)
+        return found
+      })
+      syncBuiltinESMExports()
+      try {
+        await hydrateScreenshots({ cwd })
+      } finally {
+        probe.mock.restore()
+        syncBuiltinESMExports()
+      }
+      assert.deepEqual(readFileSync(target), rendered)
+      assert.deepEqual(cachedScreenshot(entry(png), cwd), png)
+      assert.deepEqual(fs.readdirSync(join(cwd, SCREENSHOT_DIRECTORY)).sort(), [
+        'manifest.json',
+        'race.png',
+      ])
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
+  it('restores on a volume without hard links and reports unrelated failures', async (context) => {
+    const { cwd, save } = fixture()
+    const target = join(cwd, SCREENSHOT_DIRECTORY, 'a.png')
+    try {
+      save({ version: 1, screenshots: { 'a.png': entry(png) } })
+      context.mock.method(globalThis, 'fetch', async () => new Response(png))
+      let code = 'EIO'
+      const link = context.mock.method(fs, 'linkSync', (): never => {
+        throw Object.assign(new Error(code), { code })
+      })
+      syncBuiltinESMExports()
+      try {
+        await assert.rejects(hydrateScreenshots({ cwd }), { code: 'EIO' })
+        assert.deepEqual(fs.readdirSync(join(cwd, SCREENSHOT_DIRECTORY)), ['manifest.json'])
+        code = 'ENOTSUP'
+        await hydrateScreenshots({ cwd })
+        assert.deepEqual(readFileSync(target), png)
+      } finally {
+        link.mock.restore()
+        syncBuiltinESMExports()
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true })
+    }
+  })
+
   it('includes the HEAD comparison object when a selected working manifest has changed', async (context) => {
     const { cwd, save } = fixture()
     try {
@@ -121,6 +188,10 @@ describe('R2 baseline cutover', () => {
       await hydrateScreenshots({ cwd })
       assert.equal(fetchMock.mock.callCount(), 1)
       assert.deepEqual(changedLocalScreenshots(SCREENSHOT_DIRECTORY, cwd), [])
+      // Capturing a new render must leave both the cache and its alias intact.
+      writeFileSync(join(cwd, SCREENSHOT_DIRECTORY, 'a.png'), Buffer.from('new render'))
+      assert.deepEqual(cachedScreenshot(entry(png), cwd), png)
+      assert.deepEqual(readFileSync(join(cwd, SCREENSHOT_DIRECTORY, 'alias.png')), png)
       writeFileSync(
         join(cwd, SCREENSHOT_CACHE, `${entry(png).sha256}.png`),
         Buffer.alloc(png.length),

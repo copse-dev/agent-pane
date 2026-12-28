@@ -37,7 +37,7 @@ interface Fixture {
 
 const children: Array<ReturnType<typeof spawn>> = []
 
-function fixture(): Fixture {
+function fixture(beforeSave?: () => Promise<void>): Fixture {
   const env: NodeJS.ProcessEnv = {}
   const deps: LocalClassifierDeps = {
     prepare: async (name, spec) => {
@@ -69,6 +69,7 @@ function fixture(): Fixture {
     },
     listProfiles: () => state.profiles,
     saveProfile: async (profile) => {
+      if (beforeSave) await beforeSave()
       state.saved.push(profile)
       state.profiles = [...state.profiles, profile]
     },
@@ -150,6 +151,43 @@ describe('LocalClassifierManager', () => {
     const stopped = await until(f, (status) => status.phase === 'installed')
     assert.equal(stopped.saved, true)
     assert.equal(stopped.error, undefined)
+  })
+
+  it('keeps Settings polling until the managed server has saved its connection', async () => {
+    const save = Promise.withResolvers<undefined>()
+    const f = fixture(() => save.promise)
+    try {
+      await f.manager.install('winnow')
+      // The server already accepts connections, but the profile write is still pending.
+      const loading = await until(f, () => f.listening.has(WINNOW_PORT))
+      assert.equal(loading.saved, false)
+      assert.equal(loading.phase, 'starting')
+    } finally {
+      save.resolve(undefined)
+    }
+    const ready = await until(f, (status) => status.phase === 'running')
+    assert.equal(ready.saved, true)
+    assert.equal(f.saved.length, 1)
+
+    // Removing the connection later must not put a running server back into startup.
+    f.profiles = []
+    const disconnected = await winnow(f)
+    assert.equal(disconnected.phase, 'running')
+    assert.equal(disconnected.saved, false)
+  })
+
+  it('never announces a managed server as running if saving its profile fails', async () => {
+    const f = fixture(async () => {
+      throw new Error('Profile write failed')
+    })
+    await f.manager.install('winnow')
+    const failed = await until(f, (status) => {
+      assert.notEqual(status.phase, 'running')
+      return status.error !== undefined
+    })
+    assert.equal(failed.phase, 'installed')
+    assert.equal(failed.saved, false)
+    assert.equal(f.listening.has(WINNOW_PORT), false)
   })
 
   it('refuses to start over a port something else is using', async () => {

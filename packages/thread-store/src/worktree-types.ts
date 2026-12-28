@@ -48,6 +48,8 @@ export type ThreadCheckoutMode = 'shared' | 'worktree'
 /** Non-mutating policy result shown before the first message is sent. */
 export interface ThreadCheckoutPreview {
   checkoutMode: ThreadCheckoutMode | 'blocked'
+  /** Eligible to start by reading the project. Sending still checks the base branch. */
+  mayDefer?: true
 }
 
 /** Main-process result of the first-message checkout transaction. */

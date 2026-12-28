@@ -1,6 +1,8 @@
 # Automation PR maintenance tools
 
-Task brief, base revision `b6de65bce`.
+**Delivered in [#3989](https://github.com/copse-dev/agent-pane/pull/3989).** The brief and
+local validation hand-off below describe the original work at `b6de65bce`. See
+[Automations](automations.md) for current follow-ups.
 
 Unattended PR repair currently falls back to shell approval for publishing repaired
 branches. Add dedicated `git_push`, `gh_pr_merge`, `gh_pr_comment`, and
