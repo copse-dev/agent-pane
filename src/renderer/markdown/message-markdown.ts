@@ -179,6 +179,9 @@ export function paintAssistantMarkdown(
   host: MessageMarkdownHost = {},
   onSettled?: () => void,
 ): void {
+  // Use the same wrapping for live replies, their final paint and a rebuild
+  // from history. The shared Markdown host also serves prompts and previews.
+  el.classList.toggle('assistant-markdown', display.length > 0)
   if (streaming) {
     el.classList.add('is-streaming')
     streamSmootherFor(el, display, host).push(display)

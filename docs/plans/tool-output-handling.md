@@ -1,8 +1,10 @@
 # Tool-output handling: evidence-preserving caps, spill, and stubbing
 
-Status: **Partially implemented.** PRs A and B shipped in
-[#3415](https://github.com/copse-dev/agent-pane/pull/3415). A2 (`runCommand` still uses
-`appendFlatCapped`) and C–F are open designs.
+**Partially implemented.** [#3415](https://github.com/copse-dev/agent-pane/pull/3415)
+shipped A and B. [#4052](https://github.com/copse-dev/agent-pane/pull/4052) implemented
+the command runner part of A2. Draft [#4806](https://github.com/copse-dev/agent-pane/pull/4806)
+preserves failure details from the middle of long CI logs. C–F remain open.
+
 Inspired by the SoL-Pi paper's _ObservationPack_ and evidence-preserving reducer: a
 tool observation the model sees should be bounded, should say exactly what was left
 out, and should keep the lines most likely to matter.
@@ -119,22 +121,18 @@ Risk:
 
 Risk: low. The largest real result seen for either tool is 43 KB.
 
-### A2. runCommand keeps the real tail (runCommand part done)
+### A2. Keep the real tail of command output
 
-Done: `runCommand` accumulates with `CappedOutputAccumulator`, evidence off. Remaining:
-the two bullets below. Original plan:
+The [command runner](../../src/main/services/exec/command-runner.ts) uses
+`CappedOutputAccumulator` for both output streams. It keeps the first and last bytes as
+it reads chunks. The default retains the existing marker used by command parsers.
 
-Replace `appendFlatCapped` in `runCommand` with `CappedOutputAccumulator`, evidence off.
-Appends are O(chunk) amortised, so the GC-thrash guard is no longer needed. Then:
-
-- `get_ci_failure_logs` passes `{ evidence: true }` through `truncateToolOutput`.
-- `gh_run_view` either uses the same call, or raises `stdoutMaxBytes` for `--log-failed`
-  so its tail is real.
-
-Risk: medium. Many internal callers parse runCommand stdout. The marker position and text
-are unchanged (no summary below 2 KiB; summary lines only at large caps). A summary line
-inside capped git output is new, though, so audit the parsers that tolerate the marker
-today. Needs a full `pnpm run check`.
+A second truncation in `get_ci_failure_logs` or `gh_run_view` cannot recover lines that
+the first cap already dropped. Draft [#4806](https://github.com/copse-dev/agent-pane/pull/4806)
+collects diagnostics at the first cap for those two readers. The regression cases place a
+failure between two long sections of normal output, check that it appears only once and
+keep the final line. Ordinary command parsers retain their original input format. This
+does not provide a handle for retrieving the complete log.
 
 ### C. Spill full run_shell output to the thread store (design)
 

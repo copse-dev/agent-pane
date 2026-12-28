@@ -1,12 +1,12 @@
 # PR panel: GitHub parity in small PRs
 
-Status: **Active** — PR 1 (pull request activity tabs) landed in 3580a0f19; PR 3a (inline review
-threads with Address) and PR 4 (reply and resolve) are in review together; the rest are planned.
+**Active.** The activity tabs shipped in `3580a0f19`. Inline threads with Address, reply and
+resolve/reopen shipped together in [#4491](https://github.com/copse-dev/agent-pane/pull/4491).
+Local changes and pull requests now share the [Review panel](unified-change-review.md).
+The numbers below identify delivery slices. Top-level comment writes, pagination and durable
+reply drafts remain separate work.
 
-Audited 2026-09-09. Start with visibility into feedback and CI; add writes as separate,
-reviewable changes. This is a sequence of proposed PRs, not opened GitHub PRs.
-
-## Current coverage and gaps
+## Original coverage and gaps (2026-09-09)
 
 | Area                 | Existing Copse behavior                                                         | Gap                                                                                   |
 | -------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
@@ -20,9 +20,7 @@ reviewable changes. This is a sequence of proposed PRs, not opened GitHub PRs.
 
 ## Delivery order
 
-Each item should be independently reviewable and include focused validation. PR 1 has
-landed (3580a0f19); the remaining items are planned. Avoid bundling all of them
-into one feature branch.
+Keep each remaining slice independently reviewable and include focused validation.
 
 ### PR 1 — Read comments and check results (implemented)
 
@@ -50,7 +48,7 @@ into one feature branch.
 - Test successful post, denied permission, network failure, duplicate-click prevention, and draft recovery.
 - Depends on PR 1.
 
-### PR 3a — Inline review threads, handed to the agent (in review)
+### PR 3a — Inline review threads, handed to the agent (implemented)
 
 Split from PR 3 because unresolved inline comments are the feedback an agent most often has to
 act on, and the panel already had the routing for Fix on a failed check.
@@ -75,7 +73,7 @@ act on, and the panel already had the routing for Fix on a failed check.
 - Test deleted authors/files, outdated lines, multiple pages, and switching PRs during loading.
 - Depends on PR 1.
 
-### PR 4 — Reply to and resolve review threads (in review, with PR 3a)
+### PR 4 — Reply to and resolve review threads (implemented with PR 3a)
 
 - Each unresolved thread has a reply box (Reply, or Cmd/Ctrl+Enter) and Resolve; resolved threads
   have Reopen only. Controls are disabled while a write is in flight, so a double click posts once.

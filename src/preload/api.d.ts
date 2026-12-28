@@ -875,7 +875,7 @@ export interface ApiClient {
       from: string | undefined,
       to: string,
     ) => Promise<import('@shared/types').ModelSelectionEvent>
-    delete: (projectId: string, threadId: string) => Promise<void>
+    delete: (projectId: string, threadId: string, mode?: 'blank-only') => Promise<void>
     /**
      * Remove a chat's worktree and archive it. Discarding files requires the
      * fingerprint the user confirmed; stopping a live agent, terminals and
@@ -1739,7 +1739,7 @@ export interface ApiClient {
     /** The pre-session worktree backup taken this session, or null when none. */
     sessionBackup: (projectId: string, threadId: string) => Promise<SessionBackup | null>
     /** Revert the session backup's captured paths to their pre-session content. */
-    restoreBackup: (projectId: string, threadId: string) => Promise<boolean>
+    restoreBackup: (projectId: string, threadId: string, expectedRef: string) => Promise<boolean>
     /** Recursive execution-root change signal; consumers should debounce expensive reads. */
     onWorkingTreeChanged: (handler: (root: string) => void) => () => void
   }

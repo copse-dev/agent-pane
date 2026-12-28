@@ -149,7 +149,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     filenames: ['settings-automation-form-page-2.png', 'settings-automation-form.png'],
   },
   'tests/e2e/settings-classifiers-install.e2e.ts': {
-    sourceSha256: 'b6c290b2aba9a12d367d1a06e67630e35e90dcd32d2eb2bee367b9ac395c9cf2',
+    sourceSha256: '3ebb4b3c1ec865f891b339a78240166dac48b1cdc50a5fadfccbd475314260d9',
     filenames: [
       'settings-classifiers-install-bad-revision.png',
       'settings-classifiers-install-no-space.png',
@@ -181,7 +181,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/settings-provider-hosts.e2e.ts': {
-    sourceSha256: '71e7eb052280f9c1f2596e8a96c0729efaa0e5b5611334061f33c012785584e2',
+    sourceSha256: '7ff5347cb2b05ca314617b24a096189760c7bd1e6784578b49d2ed9a9eecf064',
     filenames: [
       'settings-provider-hosts-page-2.png',
       'settings-provider-hosts.png',
