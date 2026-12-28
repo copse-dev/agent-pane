@@ -287,13 +287,14 @@ describe('ACP authentication error presentation', () => {
 // bare -32000. The notice was glued onto that text, so its alert rendered as a
 // raw `[!WARNING]` line, and it said "not signed in" instead of "expired". The
 // mock agent (`fail-auth-after:`) drives that exact sequence for real.
-describe('ACP sign-in that expires mid-turn', function () {
+describe('Claude ACP sign-in failures during a turn', function () {
   this.timeout(120_000)
   const originalPath = process.env['PATH']
   const originalPreservePath = process.env['COPSE_PRESERVE_PATH']
   const streamed = 'Failed to authenticate: OAuth session expired and could not be refreshed'
 
-  before(async () => {
+  // Separate projects keep the previous turn’s mock trigger out of replayed history.
+  async function sendFailingTurn(projectId: string, prompt: string): Promise<void> {
     process.env['COPSE_PANEL_MOCK_LLM'] = '1'
     process.env['ANTHROPIC_API_KEY'] = ''
     process.env['OPENAI_API_KEY'] = ''
@@ -305,7 +306,7 @@ describe('ACP sign-in that expires mid-turn', function () {
           ? join(process.env['SystemRoot'] ?? 'C:\\Windows', 'System32')
           : '/usr/bin:/bin',
     })
-    seedEmptyProject(seedStableWorkspace(), 'e2e-acp-auth-expired-mid-turn', {
+    seedEmptyProject(seedStableWorkspace(), projectId, {
       model: 'acp:claude-acp#fixture-model',
       registeredAcpAgents: [
         // Keep an ambient Codex CLI's adapter-install approval out of this journey.
@@ -327,16 +328,40 @@ describe('ACP sign-in that expires mid-turn', function () {
     })
     await browser.reloadSession()
     await $('.prompt-input').waitForExist({ timeout: 30_000 })
-  })
+    await setComposerValue(prompt)
+    await submitComposer()
+  }
 
   after(() => {
     writeE2eEnv({ COPSE_PRESERVE_PATH: originalPreservePath, PATH: originalPath })
     resetUserData()
   })
 
+  it('offers the adapter login after a Keychain write failure before the first reply', async () => {
+    await sendFailingTurn('e2e-acp-keychain-write', 'fail-keychain-refresh')
+
+    const offer = $('#ask-user-dialog')
+    await offer.waitForDisplayed({ timeout: 30_000 })
+    await expect(offer.$('.ask-user-question')).toHaveText(
+      expect.stringContaining('couldn’t save its sign-in to the macOS Keychain'),
+    )
+    await offer.$('.ask-user-option=Not now').click()
+    await waitForAgentIdle(30_000)
+
+    const selector = '.messages-list .msg-assistant'
+    const message = $(`${selector} .message-text`)
+    await expect(message.$('.markdown-alert-warning strong')).toHaveText(
+      'Claude couldn’t save its sign-in',
+    )
+    await expect(message.$('ol code')).toHaveText('claude-agent-acp --cli auth login')
+    await expect(message.$('pre code')).toHaveText(expect.stringContaining('ACP error -32603'))
+    expect(await message.$('ol').getText()).not.toContain('Technical details')
+    expect(await message.getText()).not.toMatch(/setup-token|unlock-keychain|Opened a terminal/)
+    await saveAuthMessage(selector, 'acp-auth-keychain-write.png')
+  })
+
   it('shows the expired sign-in as its own alert after the agent’s words', async () => {
-    await setComposerValue(`fail-auth-after:${streamed}`)
-    await submitComposer()
+    await sendFailingTurn('e2e-acp-auth-expired-mid-turn', `fail-auth-after:${streamed}`)
 
     // The sign-in offer, when a terminal can run it, names the same verdict.
     const offer = $('#ask-user-dialog')

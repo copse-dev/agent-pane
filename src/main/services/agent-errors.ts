@@ -1,6 +1,10 @@
 import { RequestError } from '@agentclientprotocol/sdk/unstable'
 import quote from 'shell-quote'
-import { acpReauthCommand, findAcpCatalogEntry } from '@shared/acp-known-agents.ts'
+import {
+  acpReauthCommand,
+  canonicalAcpAgentId,
+  findAcpCatalogEntry,
+} from '@shared/acp-known-agents.ts'
 import { isContextOverflowMessage } from '@shared/context-window-advice.ts'
 import { errorMessage } from '@shared/errors.ts'
 import { expectRecord, isRecord } from '@shared/unknown-value.ts'
@@ -24,7 +28,7 @@ export interface ClassifyAgentErrorContext {
    * Copse's notices. Claude Agent ACP streams the CLI's synthetic
    * "Failed to authenticate: OAuth session expired …" message and then fails
    * the prompt with a bare `-32000 Authentication required`, so the expiry is
-   * only here. Read only to tell an expired sign-in from a missing one.
+   * only here. Refine an auth failure without treating ordinary prose as one.
    */
   acpFinalMessage?: string
 }
@@ -215,8 +219,14 @@ export function turnErrorDetail(err: unknown): TurnErrorDetail {
  * words do not say whether the credential went bad or the check never reached
  * the server": usually an expiry, but a network failure reads the same, so a
  * re-run can help and the copy must not promise that it won't.
+ * `keychain_write` means Claude couldn't save a refresh. The error says
+ * nothing about the validity of the account or the state of the Keychain.
  */
-export type AcpAuthFailureKind = 'required' | 'expired' | 'unverified'
+export type AcpAuthFailureKind = 'required' | 'expired' | 'unverified' | 'keychain_write'
+
+// Claude Agent ACP can report this as -32603 with errorKind "invalid_request".
+// Match the save failure specifically. A refresh can also fail on the network.
+const CLAUDE_KEYCHAIN_WRITE_RE = /failed to refresh OAuth token:\s*can['’]t save to the Keychain\b/i
 
 /**
  * A credential that was working and no longer is, however the agent words it.
@@ -316,6 +326,15 @@ export function classifyAcpAuthFailure(
   const { status, type, message } = parseProviderError(err)
   const text = acpSignalText(rpc, message ?? errorMessage(err))
 
+  if (
+    canonicalAcpAgentId(ctx.acpAgentId) === 'claude-acp' &&
+    (CLAUDE_KEYCHAIN_WRITE_RE.test(text) ||
+      (rpc?.code === -32000 &&
+        CLAUDE_KEYCHAIN_WRITE_RE.exec(ctx.acpFinalMessage?.trimStart() ?? '')?.index === 0))
+  ) {
+    return 'keychain_write'
+  }
+
   // Codex 0.156.x gates every turn on ChatGPT workspace-routing discovery; a
   // 401 there is a stale credential — `codex login status` still reports
   // signed-in and only a fresh login fixes it (openai/codex#47456).
@@ -382,6 +401,8 @@ export function acpTurnInterruptionMarker(outcome: AcpTurnInterruption, agentId?
   switch (outcome) {
     case 'aborted':
       return '[This turn was stopped before it completed.]'
+    case 'keychain_write':
+      return `[This turn failed because ${agentName} couldn’t save its sign-in to the macOS Keychain. Wait for the user to sign in again before retrying.]`
     case 'expired':
       return `[This turn failed: ${agentName}’s sign-in is no longer valid. Re-running it will fail the same way until the user signs in again.]`
     case 'required':
@@ -490,8 +511,17 @@ function markdownCodeBlock(value: string): string {
 function acpAuthNoticeWords(
   agentName: string,
   kind: AcpAuthFailureKind,
+  sandboxed: boolean,
 ): { title: string; explanation: string } {
   switch (kind) {
+    case 'keychain_write':
+      return {
+        title: `${agentName} couldn’t save its sign-in`,
+        explanation:
+          sandboxed && process.platform === 'darwin'
+            ? `Copse’s sandbox gives ${agentName} read-only access to the macOS Keychain.`
+            : 'This turn stopped because the macOS Keychain wouldn’t accept the update.',
+      }
     case 'expired':
       return {
         title: `${agentName} sign-in expired`,
@@ -510,8 +540,8 @@ function acpAuthNoticeWords(
   }
 }
 
-function acpAuthNotice(agentName: string, kind: AcpAuthFailureKind): string {
-  const { title, explanation } = acpAuthNoticeWords(agentName, kind)
+function acpAuthNotice(agentName: string, kind: AcpAuthFailureKind, sandboxed = false): string {
+  const { title, explanation } = acpAuthNoticeWords(agentName, kind, sandboxed)
   return `> [!WARNING]\n> **${title}**\n>\n> ${explanation}`
 }
 
@@ -575,6 +605,21 @@ function formatAcpAuthError(
   const agentId = ctx?.acpAgentId
   const known = agentId ? findAcpCatalogEntry(agentId) : undefined
   const agentName = acpAgentDisplayName(agentId)
+
+  if (kind === 'keychain_write') {
+    // The CLI appends advice to unlock the Keychain or export a token.
+    // Keep the ACP code without repeating those instructions in the chat.
+    return [
+      acpAuthNotice(agentName, kind, ctx?.acpSandboxed),
+      acpAuthSteps(acpReauthCommand(known)),
+      '> Claude Code handles sign-in. You don’t need to paste a token into Copse.',
+      acpTechnicalDetails(
+        rpc && { code: rpc.code, message: 'Keychain write failed during OAuth refresh.' },
+      ),
+    ]
+      .filter(isNonEmptyString)
+      .join('\n\n')
+  }
 
   // An expired credential is a *different* message: the agent is configured and
   // was working, so install/first-run guidance would send the user the wrong

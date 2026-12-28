@@ -35,6 +35,8 @@ const ACCEPT = /^\s*(?:y|yes|ok|okay|sure|sign in\b.*|log ?in\b.*|run\b.*)\s*$/i
  */
 function offerCause(agentName: string, kind: AcpAuthFailureKind): string {
   switch (kind) {
+    case 'keychain_write':
+      return `${agentName} couldn’t save its sign-in to the macOS Keychain.`
     case 'expired':
       return `${agentName}’s saved sign-in has expired, so this turn could not run.`
     case 'unverified':
