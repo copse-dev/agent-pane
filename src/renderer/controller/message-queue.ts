@@ -785,7 +785,14 @@ export async function resumePendingQueues(
     // A fresh session has no open inline editors, so a persisted pause is stale.
     if (thread.queuePaused) setQueuePaused(store, thread.id, false)
     let status = thread.status
-    if (status === 'running' && !reallyRunning.has(thread.id)) {
+    // A send or retry can start while the live-run query is in flight, or
+    // still be waiting for transcript writes before reaching main. Let its
+    // dispatch settle it instead of offering another retry on a stale answer.
+    if (
+      status === 'running' &&
+      !reallyRunning.has(thread.id) &&
+      !hasPendingDispatch(store, thread.id)
+    ) {
       if (runningThreadIds !== null) {
         patchThreadAnywhere(store, thread.id, (current) => ({
           ...current,
