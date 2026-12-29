@@ -12,6 +12,7 @@ import {
   productionPackageDirs,
   readManifest,
   readPackageLicenseFiles,
+  type CollectedComponent,
 } from './lib/third-party-licenses.mts'
 import {
   COPIED_PACKAGES,
@@ -142,6 +143,43 @@ describe('third-party licence inputs', () => {
       (name) => name.startsWith('@napi-rs/keyring-') && !LICENSE_OVERRIDES[name],
     )
     assert.deepEqual(missing, [])
+  })
+
+  it('keeps the keyring MIT text and each binary’s third-party notices together', () => {
+    const notice = { name: 'LICENSE.third-party.md', text: '# Third-party licenses\n\nCrates' }
+    const binary: CollectedComponent = {
+      name: '@napi-rs/keyring-linux-x64-gnu',
+      version: '2.1.2',
+      license: 'MIT',
+      source: null,
+      shippedAs: ['node_modules'],
+      partOf: null,
+      files: [notice],
+    }
+    const [entry] = applyLicenseOverrides([binary], root)
+    assert.ok(entry)
+    assert.deepEqual(entry.files, [
+      {
+        name: 'LICENSE',
+        text: readFileSync(resolve('vendor/licenses/npm/@napi-rs/keyring/LICENSE'), 'utf8'),
+      },
+      notice,
+    ])
+    assert.deepEqual(binary.files, [notice])
+
+    // Any other licence file, a missing notice or a changed declaration needs review.
+    const license = { name: 'LICENSE', text: 'MIT' }
+    for (const files of [[], [license], [notice, license], [{ ...notice, text: '  ' }]]) {
+      assert.throws(() => applyLicenseOverrides([{ ...binary, files }], root), /LICENSE_OVERRIDES/)
+    }
+    assert.throws(
+      () => applyLicenseOverrides([{ ...binary, license: 'ISC' }], root),
+      /now declares ISC/,
+    )
+    assert.throws(
+      () => applyLicenseOverrides([{ ...binary, name: 'fastdom' }], root),
+      /ships a licence file now/,
+    )
   })
 
   it("ships noVNC's full MPL-2.0 text, not only its summary", () => {
