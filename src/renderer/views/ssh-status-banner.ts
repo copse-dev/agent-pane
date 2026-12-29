@@ -3,6 +3,7 @@ import type { ApiClient } from '../../preload/api.d.ts'
 import type { SshConnectionState } from '@shared/types/ssh-workspace.ts'
 import { el } from '../dom/helpers.ts'
 import { openSettingsDialog } from './settings-dialog.ts'
+import { showWorkspaceRefreshError } from './toast.ts'
 import { selectActiveWorkspace } from '../controller/active-workspace.ts'
 
 const BANNER_ID = 'ssh-status-banner'
@@ -127,17 +128,19 @@ export function mountSshStatusBanner(store: AppStore, api: ApiClient): SshStatus
     })
   }
 
+  function refresh(): void {
+    void api.sshWorkspace.getStates().then(sync, (error: unknown) => {
+      showWorkspaceRefreshError('Could not read SSH connection status', error)
+    })
+  }
+
   const unsubs = [
-    selectActiveWorkspace(store, () => {
-      void api.sshWorkspace.getStates().then(sync)
-    }),
-    store.on('projects_changed', () => {
-      void api.sshWorkspace.getStates().then(sync)
-    }),
+    selectActiveWorkspace(store, refresh),
+    store.on('projects_changed', refresh),
     api.sshWorkspace.onConnectionChanged(sync),
   ]
 
-  void api.sshWorkspace.getStates().then(sync)
+  refresh()
 
   return {
     destroy: (): void => {

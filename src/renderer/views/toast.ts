@@ -6,6 +6,8 @@
  * them through `showErrorToast` gives the user a visible, non-blocking signal.
  */
 
+import { unwrapIpcErrorText } from '../ipc-error-message.ts'
+
 const TOAST_HOST_ID = 'toast-host'
 const DEFAULT_DURATION_MS = 6000
 
@@ -146,4 +148,27 @@ export function showErrorToast(prefix: string, error: unknown): void {
     .__copseE2e
   e2e?.pushErrorToast?.(message)
   showToast(message, { variant: 'error' })
+}
+
+/**
+ * The preload rejects every queued workspace read with the original workspace:set
+ * error if the project cannot open. Give those reports a common cause so the
+ * existing toast coalescing produces a single notice. A read that actually ran
+ * still reports its own failure, even if its message mentions a workspace.
+ */
+export function showWorkspaceRefreshError(prefix: string, error: unknown): void {
+  if (
+    error instanceof Error &&
+    error.message.startsWith("Error invoking remote method 'workspace:set':")
+  ) {
+    const reason = unwrapIpcErrorText(error.message)
+    showErrorToast(
+      'Could not open project',
+      reason.startsWith('Workspace root does not exist:')
+        ? 'The folder is missing. Relocate it from the sidebar.'
+        : reason || 'Check the project folder and try again.',
+    )
+    return
+  }
+  showErrorToast(prefix, error)
 }
