@@ -2150,6 +2150,51 @@ test('preloaded project metadata can display a cold thread before workspace acti
   await new Promise((resolve) => setTimeout(resolve, 5))
 })
 
+for (const live of [false, true]) {
+  test(`rollback after showing B rechecks A's ${live ? 'live' : 'orphaned'} run`, async () => {
+    resetProjectSwitchStateForTest()
+    __resetPersistenceForTest()
+    const store = createStore({
+      projects: [
+        { id: 'a', path: '/a', name: 'A' },
+        { id: 'b', path: '/b', name: 'B' },
+      ],
+    })
+    const folder = Promise.withResolvers<string>()
+    const original = Promise.withResolvers<string[]>()
+    const api = makeApi({
+      workspaceSet: async (path) => (path === '/b' ? folder.promise : path),
+      loadProjectThreads: async (id) =>
+        id === 'a' ? [{ ...thread('a-run'), status: 'running' }] : [thread('b-thread')],
+    })
+    const queries: Array<string | null> = []
+    api.agent.runningThreadIds = async (): Promise<string[]> => {
+      queries.push(store.getState().activeProjectId)
+      if (queries.length === 1) return original.promise
+      return live ? ['a-run'] : []
+    }
+    const run = mock.fn(async () => undefined)
+    api.agent.run = run
+
+    await restoreProject(store, api, 'a')
+    const switched = switchProjectAndWait(store, api, 'b')
+    await waitUntil(() => store.getState().activeThreadId === 'b-thread')
+    folder.reject(new Error('folder moved'))
+    await assert.rejects(switched, /folder/)
+    assert.equal(store.getState().activeThreadId, 'a-run')
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.deepEqual(queries, ['a', 'a'])
+    assert.equal(store.getState().threads[0]?.status, live ? 'running' : 'idle')
+
+    original.resolve([])
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const current = store.getState().threads[0]
+    assert.equal(current?.status, live ? 'running' : 'idle')
+    assert.equal(current.interruptedTurnAt !== undefined, !live)
+    assert.equal(run.mock.callCount(), 0)
+  })
+}
+
 test('a failed resident activation restores the previous selection and its transcript', async () => {
   resetProjectSwitchStateForTest()
   const store = createStore({
