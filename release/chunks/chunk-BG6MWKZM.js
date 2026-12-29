@@ -28123,7 +28123,7 @@ async function resumePendingQueues(store, api) {
   for (const thread of store.getState().threads) {
     if (thread.queuePaused) setQueuePaused(store, thread.id, false);
     let status = thread.status;
-    if (status === "running" && !reallyRunning.has(thread.id)) {
+    if (status === "running" && !reallyRunning.has(thread.id) && !hasPendingDispatch(store, thread.id)) {
       if (runningThreadIds !== null) {
         patchThreadAnywhere(store, thread.id, (current) => ({
           ...current,
