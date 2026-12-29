@@ -28117,8 +28117,9 @@ async function runningThreadIdsOrNone(api) {
     return null;
   }
 }
-async function resumePendingQueues(store, api) {
+async function resumePendingQueues(store, api, isCurrent = () => true) {
   const runningThreadIds = await runningThreadIdsOrNone(api);
+  if (!isCurrent()) return;
   const reallyRunning = new Set(runningThreadIds ?? []);
   for (const thread of store.getState().threads) {
     if (thread.queuePaused) setQueuePaused(store, thread.id, false);
@@ -29018,6 +29019,10 @@ function paginateSidebarThreads(threads, visibleLimit, activeThreadId) {
     hasMore: visibleCount < total
   };
 }
+function captureSelection(store, id) {
+  const selection2 = activeListRevision;
+  return () => activeListRevision === selection2 && store.getState().activeProjectId === id;
+}
 function reflectedRevision(api, projectId) {
   return activeListRevision?.projectId === projectId ? activeListRevision.revision : projectThreadLoadRevision(api, projectId);
 }
@@ -29419,7 +29424,7 @@ async function finishActivate(store, api, id, path, sshHost, gen, outgoingId, ou
   }
   if (!opened) {
     if (store.getState().activeProjectId === id) {
-      rollbackSelection();
+      void rollbackSelection();
     } else {
       const kept = store.getState().projects.find((project) => project.id === outgoingId);
       if (kept) {
@@ -29442,11 +29447,12 @@ async function finishActivate(store, api, id, path, sshHost, gen, outgoingId, ou
     );
     return;
   }
+  const isCurrent = captureSelection(store, id);
   const { projects, activeThreadId: appliedThreadId } = store.getState();
   await (projects === projectsAtDispatch ? saveNavigation(api, id, appliedThreadId) : saveProjects(api, projects, id, appliedThreadId));
   endSwitch(gen, id);
   endActivate({ outcome: "ok", threads: store.getState().threads.length });
-  void resumePendingQueues(store, api);
+  void resumePendingQueues(store, api, isCurrent);
 }
 function dispatchCallers() {
   const frames = (new Error().stack ?? "").split("\n").slice(3, 8);
@@ -29493,7 +29499,7 @@ function activate(store, api, id, path, sshHost, pendingThreadId) {
     void flushProjectThreads(api, id, abandoned.threads).catch((error62) => {
       console.warn("[projects] could not persist the interrupted selection:", error62);
     });
-    void setWorkspaceForSelection(api, outgoing.path, outgoing.sshHost);
+    const restored = setWorkspaceForSelection(api, outgoing.path, outgoing.sshHost);
     applyProjectSelection(
       store,
       api,
@@ -29505,6 +29511,15 @@ function activate(store, api, id, path, sshHost, pendingThreadId) {
       activeThreadId,
       id,
       store.getState().threads
+    );
+    const isCurrent = captureSelection(store, outgoingId);
+    return restored.then(
+      (opened) => {
+        if (opened && isCurrent()) void resumePendingQueues(store, api, isCurrent);
+      },
+      (error62) => {
+        console.warn("[projects] could not restore the outgoing workspace:", error62);
+      }
     );
   };
   void finishActivate(
@@ -29523,13 +29538,13 @@ function activate(store, api, id, path, sshHost, pendingThreadId) {
       endSwitch(gen, id);
       return;
     }
-    rollbackSelection();
+    const restoring = rollbackSelection();
     holdNavigation(null);
     const state = store.getState();
     const active2 = state.projects.find((project) => project.id === state.activeProjectId);
     const root = active2?.path ?? state.workspaceRoot;
     await Promise.all([
-      root ? setWorkspaceForSelection(api, root, active2?.sshHost) : Promise.resolve(),
+      restoring ?? (root ? setWorkspaceForSelection(api, root, active2?.sshHost) : Promise.resolve()),
       saveNavigation(api, state.activeProjectId, state.activeThreadId)
     ]).catch((restoreError) => {
       console.warn("[projects] could not restore navigation after a failed switch:", restoreError);
@@ -29699,6 +29714,7 @@ async function restoreProject(store, api, id, preferredThreadId = null) {
   cacheThreads(id, merged);
   residentThreads.remember(id, merged, revision);
   activeListRevision = { projectId: id, revision };
+  const isCurrent = captureSelection(store, id);
   const activeThreadId = preferredThreadId && merged.some((thread) => thread.id === preferredThreadId) ? preferredThreadId : merged[0]?.id ?? null;
   const projects = projectsWithMissingCleared(store.getState().projects, id);
   const persisted = saveProjects(api, projects, id, activeThreadId).catch((error62) => {
@@ -29718,7 +29734,7 @@ async function restoreProject(store, api, id, preferredThreadId = null) {
   else normalizeBlankThreads(store);
   store.emit("projects_changed");
   store.emit("threads_changed");
-  void resumePendingQueues(store, api);
+  void resumePendingQueues(store, api, isCurrent);
 }
 async function createNewProject(store, api) {
   const { openNewProjectDialog } = await import("./new-project-dialog-MPRMYQYH.js");
