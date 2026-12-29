@@ -313,8 +313,8 @@ importers:
         specifier: 7.8.6
         version: 7.8.6
       tar:
-        specifier: ^8.0.5
-        version: 8.0.5
+        specifier: ^8.1.6
+        version: 8.1.6
       tldts:
         specifier: ^7.4.18
         version: 7.4.18
@@ -2478,8 +2478,8 @@ packages:
     engines: {node: '>=0.4.0'}
     hasBin: true
 
-  adm-zip@0.6.1:
-    resolution: {integrity: sha512-Xwrja8nx9e5o2N1my4DsKCeKpdrnACyr1wtbPxBDgGzKzKyE9kRtBFA8mWldI+RVlD7CBZNWY/wQ2+ydwOR6kQ==}
+  adm-zip@0.6.3:
+    resolution: {integrity: sha512-f3vcU7RXMwe4j+wyQuFDukdS7intYeaFXfvMf5SfnxjwCmCt3QafEGvrsQvOcyK9SWPyJGXlib4NzxMPKNa1Bg==}
     engines: {node: '>=14.0'}
 
   agent-base@7.1.4:
@@ -4478,8 +4478,8 @@ packages:
   package-json-from-dist@1.0.1:
     resolution: {integrity: sha512-UEZIS3/by4OC8vL3P2dTXRETpebLI2NiI5vIrjaD/5UtrkFX/tNbwjTSRAGC/+7CAo2pIcBaRgWmcBBHcsaCIw==}
 
-  package-manager-detector@1.10.0:
-    resolution: {integrity: sha512-FlC7wr4YYRfVyk1E3u3qwi7Vh6qVvPowYkHQSDEoSKCN0o0F7w0TzNfJSBb/1rwEQbU3c96Exx/2vMYiCIx+wQ==}
+  package-manager-detector@1.11.0:
+    resolution: {integrity: sha512-HiGyGKQTLCkHDhTaAMMoxs72r4UeUPJrglRSTrj8QBCFcIQFJVU2jaEt2dMnZbiDFtg/ADjTjQRoXlX2uCrLEg==}
 
   pako@1.0.11:
     resolution: {integrity: sha512-4hLB8Py4zZce5s4yd9XzopqwVv/yGNhV1Bl8NTmCq1763HeK2+EwVTv+leGeL13Dnh2wfbqowVPXCIO0z4taYw==}
@@ -5108,6 +5108,10 @@ packages:
     resolution: {integrity: sha512-iYroSHv/iVs5Bfy7uXCZVTye64oecqEETP3jvxksDcJlf8E3hreHYyhT+Qu7b+JgniditLaQbk4ZujNAnPEX9w==}
     engines: {node: '>=22'}
 
+  tar@8.1.6:
+    resolution: {integrity: sha512-OVLuLW96E2xmF6Ch6ej2wp8l0weK3i/fqilEyzsk59B3lCIOEXo4UvM4nTJ/Im2n9f+7MnJTzDY3BItdNkt/+Q==}
+    engines: {node: '>=22'}
+
   teex@1.0.1:
     resolution: {integrity: sha512-eYE6iEI62Ni1H8oIa7KlDU6uQBtqr4Eajni3wX7rpfXD8ysFx8z0+dri+KWEPWpBsxXfxu58x/0jvTVT1ekOSg==}
 
@@ -5566,7 +5570,7 @@ snapshots:
 
   '@antfu/install-pkg@2.1.0':
     dependencies:
-      package-manager-detector: 1.10.0
+      package-manager-detector: 1.11.0
       tinyexec: 1.6.0
     optional: true
 
@@ -7498,7 +7502,7 @@ snapshots:
 
   acorn@8.19.0: {}
 
-  adm-zip@0.6.1:
+  adm-zip@0.6.3:
     optional: true
 
   agent-base@7.1.4: {}
@@ -9713,7 +9717,7 @@ snapshots:
 
   onnxruntime-node@1.24.3:
     dependencies:
-      adm-zip: 0.6.1
+      adm-zip: 0.6.3
       global-agent: 3.0.0
       onnxruntime-common: 1.24.3
     optional: true
@@ -9831,7 +9835,7 @@ snapshots:
 
   package-json-from-dist@1.0.1: {}
 
-  package-manager-detector@1.10.0:
+  package-manager-detector@1.11.0:
     optional: true
 
   pako@1.0.11: {}
@@ -10542,6 +10546,8 @@ snapshots:
       - react-native-b4a
 
   tar@8.0.5: {}
+
+  tar@8.1.6: {}
 
   teex@1.0.1:
     dependencies:
