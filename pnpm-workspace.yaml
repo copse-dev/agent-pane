@@ -49,7 +49,10 @@ overrides:
   undici@8: 8.12.3
   source-map-js@<1.2.2: 1.2.2
   body-parser@2: 2.4.0
-  node-forge: 1.4.2
+  # @anthropic-ai/sandbox-runtime requests node-forge for its proxy CA and leaf
+  # certificates. GHSA-q5xr-2c22-5qfr (<=1.4.5) and GHSA-9qhm-wq3j-j774
+  # (>=1.4.3 <1.5.0) are both fixed in 1.5.0.
+  node-forge: 1.5.0
   cross-spawn@7: 7.1.2
   # GHSA-rwwr-mcmf-whxp (plist <5.0.1) concerns plist's binary parser, which
   # 3.1.0 does not have; the audit flags 3.1.0 by version range alone.
