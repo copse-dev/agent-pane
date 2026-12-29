@@ -142,6 +142,13 @@ const residentThreads = new ProjectThreadCache()
  */
 let activeListRevision: { projectId: string; revision: number } | null = null
 
+// Each selection publishes a new list revision object, even on A → B → A
+// with unchanged metadata. A project id or revision number alone can repeat.
+function captureSelection(store: AppStore, id: string): () => boolean {
+  const selection = activeListRevision
+  return () => activeListRevision === selection && store.getState().activeProjectId === id
+}
+
 function reflectedRevision(api: ApiClient, projectId: string): number {
   return activeListRevision?.projectId === projectId
     ? activeListRevision.revision
@@ -750,7 +757,7 @@ async function finishActivate(
   outgoingId: string | null,
   outgoingThreads: Thread[],
   pendingThreadId: string | null,
-  rollbackSelection: () => void,
+  rollbackSelection: () => Promise<void> | undefined,
 ): Promise<void> {
   // DEBUG BRANCH: one span per project activation, split into the three things
   // it actually waits on — pointing main at the new root, reading that project's
@@ -854,7 +861,7 @@ async function finishActivate(
 
   if (!opened) {
     if (store.getState().activeProjectId === id) {
-      rollbackSelection()
+      void rollbackSelection()
     } else {
       // Never displayed, so there is no transcript to roll back. The preload
       // still holds the rejected selection as its barrier until one succeeds,
@@ -886,6 +893,7 @@ async function finishActivate(
     return
   }
 
+  const isCurrent = captureSelection(store, id)
   const { projects, activeThreadId: appliedThreadId } = store.getState()
   // Rewrite the projects list only if the apply changed it (a cleared `missing`
   // flag, or an edit that landed mid-switch); otherwise record just the thread.
@@ -894,7 +902,7 @@ async function finishActivate(
     : saveProjects(api, projects, id, appliedThreadId))
   endSwitch(gen, id)
   endActivate({ outcome: 'ok', threads: store.getState().threads.length })
-  void resumePendingQueues(store, api)
+  void resumePendingQueues(store, api, isCurrent)
 }
 
 /** Function names (no paths) of the frames that led to `activate`, for the perf trace. */
@@ -951,7 +959,7 @@ function activate(
     recordProjectViewState(projectViewState, outgoingId, captureProjectViewState(store.getState()))
   }
 
-  const rollbackSelection = (): void => {
+  const rollbackSelection = (): Promise<void> | undefined => {
     if (gen !== switchGeneration || store.getState().activeProjectId !== id || !outgoingId) return
     const outgoing = store.getState().projects.find((project) => project.id === outgoingId)
     if (!outgoing) return
@@ -967,7 +975,7 @@ function activate(
     void flushProjectThreads(api, id, abandoned.threads).catch((error: unknown) => {
       console.warn('[projects] could not persist the interrupted selection:', error)
     })
-    void setWorkspaceForSelection(api, outgoing.path, outgoing.sshHost)
+    const restored = setWorkspaceForSelection(api, outgoing.path, outgoing.sshHost)
     applyProjectSelection(
       store,
       api,
@@ -979,6 +987,17 @@ function activate(
       activeThreadId,
       id,
       store.getState().threads,
+    )
+    // Applying the outgoing list invalidates its original live-run query.
+    // Recheck only once its workspace opens, and only for this selection.
+    const isCurrent = captureSelection(store, outgoingId)
+    return restored.then(
+      (opened) => {
+        if (opened && isCurrent()) void resumePendingQueues(store, api, isCurrent)
+      },
+      (error: unknown) => {
+        console.warn('[projects] could not restore the outgoing workspace:', error)
+      },
     )
   }
 
@@ -998,7 +1017,7 @@ function activate(
       endSwitch(gen, id)
       return
     }
-    rollbackSelection()
+    const restoring = rollbackSelection()
     // A failed load leaves the outgoing project in the store, even though main
     // and navigation already name the target. Queue restoration before another
     // switch can dispatch, then notify waiters only once those writes settle.
@@ -1007,7 +1026,8 @@ function activate(
     const active = state.projects.find((project) => project.id === state.activeProjectId)
     const root = active?.path ?? state.workspaceRoot
     await Promise.all([
-      root ? setWorkspaceForSelection(api, root, active?.sshHost) : Promise.resolve(),
+      restoring ??
+        (root ? setWorkspaceForSelection(api, root, active?.sshHost) : Promise.resolve()),
       saveNavigation(api, state.activeProjectId, state.activeThreadId),
     ]).catch((restoreError: unknown) => {
       console.warn('[projects] could not restore navigation after a failed switch:', restoreError)
@@ -1277,6 +1297,7 @@ export async function restoreProject(
   cacheThreads(id, merged)
   residentThreads.remember(id, merged, revision)
   activeListRevision = { projectId: id, revision }
+  const isCurrent = captureSelection(store, id)
   const activeThreadId =
     preferredThreadId && merged.some((thread) => thread.id === preferredThreadId)
       ? preferredThreadId
@@ -1309,7 +1330,7 @@ export async function restoreProject(
   else normalizeBlankThreads(store)
   store.emit('projects_changed')
   store.emit('threads_changed')
-  void resumePendingQueues(store, api)
+  void resumePendingQueues(store, api, isCurrent)
 }
 
 // Starter prompt seeded into the composer when a new project is created, so
