@@ -1,11 +1,13 @@
 # Tauri + Servo migration plan
 
-**Status: Partial / deferred (dormant).** Phase 1 is on `main`: `src/sidecar/`,
+**Partial / deferred.** Phase 1 shipped with `src/sidecar/`,
 `pnpm build:servo` / `pnpm servo` and [`docs/servo-mode.md`](../servo-mode.md). The Rust shell moved
 to [copse-dev/tauri-shell](https://github.com/copse-dev/tauri-shell) in
 [#1942](https://github.com/copse-dev/agent-pane/pull/1942) and is consumed as a released binary.
-Phases 2–5 are not scheduled; the last Servo change was #1947 (2026-08-26). References below to
-"this branch" and to an in-repo `tauri-shell/` describe the August prototype.
+The [desktop shell client](desktop-shell-client.md) now owns the experimental windowed
+client, native operations and reattachment checks. The broader replacement proposed
+here is still deferred. References below to "this branch" and to an in-repo
+`tauri-shell/` describe the August prototype.
 
 The goal: replace Electron as Copse's desktop shell with [Tauri](https://tauri.app/)
 running the [`tauri-runtime-servo`](https://github.com/copse-dev/tauri-runtime-servo)

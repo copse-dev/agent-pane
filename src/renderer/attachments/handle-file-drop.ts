@@ -345,6 +345,7 @@ export function bindFileDropTarget(
   getHandlers: () => PromptAttachmentHandlers | null,
   api: FileDropApi,
   getContext: () => { workspaceRoot: string | null; owner: ActiveThreadOwner | null },
+  trackIntake: (work: () => Promise<void>) => Promise<void> = (work) => work(),
 ): () => void {
   const onDragOver = (e: DragEvent): void => {
     if (!getHandlers()) return
@@ -364,7 +365,7 @@ export function bindFileDropTarget(
     const handlers = getHandlers()
     if (!handlers) return
     const { workspaceRoot, owner } = getContext()
-    void handleFileDrop(e, handlers, api, workspaceRoot, owner)
+    void trackIntake(() => handleFileDrop(e, handlers, api, workspaceRoot, owner))
   }
 
   el.addEventListener('dragover', onDragOver, true)

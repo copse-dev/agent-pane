@@ -67,8 +67,8 @@ export function mountSshPromptDialog(api: SshPromptApi): void {
     if (!active) return
     promptEl.textContent = active.prompt
     secretInput.value = ''
-    // Default on: typing a host password once per app session is the point.
-    rememberInput.checked = true
+    // Retention is a separate choice for each request, including queued requests.
+    rememberInput.checked = false
     const rememberLabel = rememberField.querySelector('.ssh-prompt-remember-label')
     if (rememberLabel) {
       rememberLabel.textContent = active.canRememberOnDevice
@@ -84,6 +84,7 @@ export function mountSshPromptDialog(api: SshPromptApi): void {
   function finish(value: string, remember = false): void {
     if (!active) return
     const id = active.id
+    secretInput.value = ''
     active = null
     dialog.close()
     void api.sshPrompt.respond(id, value, remember)
@@ -96,7 +97,7 @@ export function mountSshPromptDialog(api: SshPromptApi): void {
   form.addEventListener('submit', (event) => {
     event.preventDefault()
     if (!active || active.kind !== 'secret') return
-    finish(secretInput.value, rememberInput.checked)
+    finish(secretInput.value, secretInput.value !== '' && rememberInput.checked)
   })
   dialog.addEventListener('cancel', (event) => {
     event.preventDefault()

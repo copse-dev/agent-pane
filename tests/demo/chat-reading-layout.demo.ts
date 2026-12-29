@@ -91,7 +91,15 @@ describe('assistant Reading layout in the real renderer', () => {
     const opacity = await run.getCSSProperty('opacity')
     expect(Number(opacity.value)).toBe(1)
 
-    await saveElementScreenshot(shellSelector, 'code-block-run-hover-browser.png')
+    // Pinning the screenshot viewport can move the shell away from the pointer.
+    await saveElementScreenshot(shellSelector, 'code-block-run-hover-browser.png', {
+      beforeCapture: async () => {
+        const framed = $(shellSelector)
+        await framed.moveTo()
+        await expect(framed.$('.code-block-run')).toHaveStyle({ opacity: '1' })
+        await expect(framed.$('.code-block-copy')).toHaveStyle({ opacity: '1' })
+      },
+    })
     await scrollToStart()
   })
 
@@ -310,7 +318,18 @@ describe('assistant Reading layout in the real renderer', () => {
       )
       await expect($('.agent-activity-label')).toHaveText('Reasoning…')
       await expect($(liveProse)).toHaveText('I will inspect the sample before explaining it.')
-      await saveAppScreenshot('chat-reading-layout-streaming.png')
+      // The paused tool fixes the contents. Frame the same turn after resize,
+      // when a restored scroll position can still expose the earlier answer.
+      await saveAppScreenshot('chat-reading-layout-streaming.png', undefined, async () => {
+        await browser.execute(() => {
+          const list = document.querySelector('.messages-list')
+          if (!list) throw new Error('Missing transcript')
+          list.scrollTo({ top: list.scrollHeight, behavior: 'instant' })
+        })
+        await expect($(liveProse)).toBeDisplayedInViewport()
+        await expect($('.tool-card[data-status="done"]')).toBeDisplayedInViewport()
+        await expect($('.agent-activity-label')).toBeDisplayedInViewport()
+      })
     } finally {
       await browser.execute(() => {
         const state: unknown = Reflect.get(window, '__copseToolCheckpoint')

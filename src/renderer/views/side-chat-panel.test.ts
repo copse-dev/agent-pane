@@ -418,6 +418,74 @@ test('the side composer keeps a separate draft for each project and chat', () =>
   }
 })
 
+test('a loading side chat keeps focus off Archive and follows the reader into the composer', async () => {
+  const store = createStore({
+    activeProjectId: 'project-1',
+    activeThreadId: 'main',
+    filesPaneOpen: true,
+    rightPanelMode: 'side-chat',
+    threads: [
+      thread('main'),
+      thread('ready', { sideChat: link }),
+      thread('loading', { sideChat: link, messagesLoaded: false }),
+      thread('other', { sideChat: link, messagesLoaded: false }),
+      thread('old', { sideChat: link, archivedAt: 1 }),
+    ],
+  })
+  const base = createFakeApi()
+  const loading = Promise.withResolvers<Message[]>()
+  const other = Promise.withResolvers<Message[]>()
+  const api: ApiClient = {
+    ...base,
+    threads: {
+      ...base.threads,
+      loadMessages: (_project, id) => (id === 'loading' ? loading.promise : other.promise),
+    },
+  }
+  const list = document.createElement('div')
+  const viewer = document.createElement('div')
+  document.body.append(list, viewer)
+  const detach = attachThreadHydration(store, api)
+  const dispose = mountSideChatPane(list, viewer, store, api)
+  function row(id: string): HTMLButtonElement {
+    const item = list.querySelector<HTMLButtonElement>(`[data-side-chat-id="${id}"]`)
+    assert.ok(item)
+    return item
+  }
+  try {
+    store.emit('side_chat_open_requested', 'ready')
+    row('loading').click()
+    assert.notEqual(document.activeElement?.getAttribute('data-action'), 'archive-side-chat')
+    assert.equal(document.activeElement?.getAttribute('data-side-chat-id'), 'loading')
+    store.emit('threads_changed')
+    assert.equal(document.activeElement, row('loading'))
+    loading.resolve([])
+    await ensureThreadMessages('project-1', 'loading')
+    assert.equal(document.activeElement, viewer.querySelector('.side-chat-input'))
+
+    row('other').click()
+    assert.equal(document.activeElement, row('other'))
+    const outside = list.querySelector<HTMLButtonElement>('.side-chat-new-btn')
+    assert.ok(outside)
+    outside.focus()
+    other.resolve([])
+    await ensureThreadMessages('project-1', 'other')
+    assert.equal(document.activeElement, outside)
+
+    row('old').click()
+    const restore = viewer.querySelector('[data-action="restore-side-chat"]')
+    assert.ok(restore)
+    assert.equal(document.activeElement, restore)
+    store.emit('threads_changed')
+    assert.equal(document.activeElement, viewer.querySelector('[data-action="restore-side-chat"]'))
+  } finally {
+    dispose()
+    detach()
+    list.remove()
+    viewer.remove()
+  }
+})
+
 test('after a restart the mounted pane reads the selected side chat transcript from disk', async () => {
   const store = createStore()
   const link = { parentThreadId: 'main', anchorMessageId: 'm1' }

@@ -381,6 +381,17 @@ export function mountSideChatPane(
     }
   }
 
+  function focusSelectedChat(): void {
+    if (!input.disabled) {
+      input.focus()
+      return
+    }
+    const restore = headerHost.querySelector<HTMLButtonElement>('[data-action="restore-side-chat"]')
+    const selected = list.querySelector<HTMLButtonElement>('.side-chat-row.is-selected')
+    const target = restore ?? selected
+    target?.focus()
+  }
+
   function render(): void {
     frame = 0
     if (!paneVisible()) {
@@ -404,6 +415,13 @@ export function mountSideChatPane(
     if (selection.mainId !== null && selectedId !== null)
       remembered.set(selection.mainId, selectedId)
 
+    // The row and Restore button are replaced on each render. Keep focus with
+    // that selection until the composer is ready, unless the reader moved it.
+    const followSelection =
+      !changed &&
+      input.disabled &&
+      (list.querySelector('.side-chat-row.is-selected:focus') !== null ||
+        headerHost.querySelector('[data-action="restore-side-chat"]:focus') !== null)
     clear(list)
     for (const row of selection.rows) {
       const item = el(
@@ -439,8 +457,7 @@ export function mountSideChatPane(
         showSideChatTranscript(row.id)
         hydrate(row.id)
         render()
-        if (!input.disabled) input.focus()
-        else headerHost.querySelector('button')?.focus()
+        focusSelectedChat()
       })
       list.append(item)
     }
@@ -500,6 +517,7 @@ export function mountSideChatPane(
       : promote.disabled
         ? 'Wait for the side chat to finish before promoting'
         : ''
+    if (followSelection) focusSelectedChat()
     // Visible and selected means seen: a reply landing now is not "unread".
     if (side.unreadAt !== undefined) markThreadRead(store, side.id)
   }

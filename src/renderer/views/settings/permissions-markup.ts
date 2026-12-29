@@ -236,10 +236,9 @@ export const permissionsMarkup = `
                 Let agents on this machine edit files without asking (a backup is taken first)
               </label>
               <p class="field-hint">
-                Copse snapshots your uncommitted work before the agent starts, so if an edit
-                overwrites something the Changes panel offers a one-click
-                <strong>Restore pre-session changes</strong>. Shell commands and web requests still
-                ask. Turn off to review every file edit.
+                Copse saves your uncommitted work before approving edits. In Review, choose
+                <strong>Restore saved changes</strong> under Local changes to return to the latest snapshot.
+                Shell commands and web requests still ask. Turn off to review every file edit.
               </p>
               <label class="checkbox-label">
                 <input type="checkbox" name="acpAutoApproveNativeBridgeTools" />

@@ -1,11 +1,12 @@
 # A desktop shell as a client of the worker
 
-**Status: Proposed (6 December 2026).** Phase R11 of
-[`harness-worker-roadmap.md`](harness-worker-roadmap.md). It picks up what R9 left for later:
-a desktop shell that is not Electron and is only a client of the resident turn host. It builds
-on [`client-server-split.md`](client-server-split.md) (steps 2 and 3),
-[`tauri-servo-migration.md`](tauri-servo-migration.md) (the prototype) and
-[`local-turn-worker.md`](local-turn-worker.md) (the turn host).
+**Experimental implementation.** Phase R11 of the
+[worker roadmap](harness-worker-roadmap.md) includes a client-only main process, host-owned
+background tasks, the profile lock, native operations and a
+[driven shell](https://github.com/copse-dev/agent-pane/pull/4691). The
+[kill, relaunch and reattach gate](https://github.com/copse-dev/agent-pane/pull/4692)
+covers the client lifecycle. Protected prompt review still has its own requirements below.
+The [Servo migration](tauri-servo-migration.md) remains a separate decision.
 
 ## The goal
 

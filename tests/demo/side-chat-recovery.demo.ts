@@ -19,6 +19,7 @@ describe('Side chat recipients and recovery', () => {
     await expect(input).toHaveValue('')
     const restore = $('[data-action="restore-side-chat"]')
     await expect(restore).toBeDisplayed()
+    await expect(restore).toBeFocused()
     await saveElementScreenshot('#pane-files', 'side-chat-archived-selection.png')
     await restore.click()
     await expect(input).toBeEnabled()
@@ -30,6 +31,40 @@ describe('Side chat recipients and recovery', () => {
     await expect(input).toHaveValue('A different question')
     await first.click()
     await expect(input).toHaveValue('')
+  })
+
+  it('keeps focus on a loading row until its composer is ready', async () => {
+    await browser.url('/?scenario=side-chats-restored')
+    await $('.msg-side-chat-chip').waitForDisplayed()
+    await browser.execute(() => {
+      const load = window.api.threads.loadMessages
+      window.api.threads.loadMessages = async (
+        ...args
+      ): ReturnType<typeof window.api.threads.loadMessages> => {
+        window.api.threads.loadMessages = load
+        await new Promise<void>((resolve) => {
+          document.addEventListener(
+            'release-transcript',
+            () => {
+              resolve()
+            },
+            { once: true },
+          )
+        })
+        return load(...args)
+      }
+    })
+    await $('.msg-side-chat-chip').click()
+    const row = $('.side-chat-row[data-side-chat-id="sc-side-1"]')
+    await row.click()
+    await expect(row).toBeFocused()
+    await browser.keys('Enter')
+    await expect(row).toBeFocused()
+    await expect($('[data-action="restore-side-chat"]')).not.toExist()
+    await expect($('.side-chat-input')).not.toBeEnabled()
+    await saveElementScreenshot('#pane-files', 'side-chat-loading-focus.png')
+    await browser.execute(() => document.dispatchEvent(new Event('release-transcript')))
+    await expect($('.side-chat-input')).toBeFocused()
   })
 
   it('retries a failed read before allowing promotion', async () => {
