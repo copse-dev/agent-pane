@@ -31,6 +31,12 @@ import {
 } from './projects.ts'
 import { prepareWorkspaceConnection } from '../../main/services/workspace-connection.ts'
 import { createWorkspaceNavigation } from '../../preload/workspace-navigation.ts'
+import { startAgentController } from './agent.ts'
+import {
+  recoverFailedTurn,
+  turnRecoveryForMessage,
+  INTERRUPTED_TURN_CONTINUATION,
+} from './turn-recovery.ts'
 import { createFakeApi } from '../fake-api.test-support.ts'
 import { collectActivityThreads } from './activity-model.ts'
 import { setThreadDraftPrompt } from '@shared/store/thread-helpers.ts'
@@ -1125,6 +1131,73 @@ test('restoreProject sends navigation before views hear the workspace', async ()
   await restoreProject(store, api, 'a')
 
   assert.deepEqual(sentBeforeSelection, ['a'])
+})
+
+test('restoreProject keeps a provider retry live when an older running-thread query returns', async () => {
+  resetProjectSwitchStateForTest()
+  const store = createStore({ projects: [{ id: 'a', path: '/a', name: 'A' }] })
+  const saved = thread('retry')
+  saved.messages.push({
+    id: 'partial',
+    role: 'assistant',
+    content: 'Saved progress',
+    toolCalls: [],
+    createdAt: 2,
+    turnOutcome: {
+      status: 'failed',
+      stopReason: 'error',
+      executor: 'local',
+      source: 'provider',
+      provider: 'test-provider',
+      model: 'test-model',
+      error: { message: 'disconnected' },
+      endedAt: 3,
+    },
+  })
+  const api = makeApi({ loadProjectThreads: async () => [saved] })
+  let answerQuery!: (ids: string[]) => void
+  api.agent.runningThreadIds = (): Promise<string[]> =>
+    new Promise((resolve) => {
+      answerQuery = resolve
+    })
+  const reply = api.agent.run
+  let finish!: () => void
+  let calls = 0
+  api.agent.run = async (...args): Promise<unknown> => {
+    calls++
+    await new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    return reply(...args)
+  }
+  const stop = startAgentController(store, api)
+  try {
+    await restoreProject(store, api, 'a', saved.id)
+    assert.equal(recoverFailedTurn(store, api, 'a', saved.id, 'partial', 'current-model'), true)
+    answerQuery([])
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const live = store.getState().threads[0]
+    assert.ok(live)
+    assert.equal(live.status, 'running')
+    assert.equal(live.interruptedTurnAt, undefined)
+    const retry = live.messages.at(-1)
+    assert.ok(retry)
+    assert.equal(turnRecoveryForMessage(live, retry.id), null)
+    finish()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const settled = store.getState().threads[0]
+    assert.ok(settled)
+    assert.equal(settled.status, 'idle')
+    assert.equal(calls, 1)
+    assert.deepEqual(
+      settled.messages.slice(0, 3).map((m) => m.content),
+      ['hello', 'Saved progress', INTERRUPTED_TURN_CONTINUATION],
+    )
+    assert.equal(settled.messages.length, 4)
+    assert.equal(settled.messages[3]?.role, 'assistant')
+  } finally {
+    stop()
+  }
 })
 
 test('restoreProject restores the window-preferred thread when it still exists', async () => {
