@@ -6,10 +6,11 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
   Record<string, { readonly sourceSha256: string; readonly filenames: readonly string[] }>
 > = {
   'tests/e2e/acp-auth-error.e2e.ts': {
-    sourceSha256: '32631700988dbc2a43f006533b63ad79c533f0f9b7c161d177ad3f2ab752f461',
+    sourceSha256: '5b4a9a435a88fa63aa6192a1927245a11bce019f7819d15b54c38e872b9eedad',
     filenames: [
       'acp-auth-error.png',
       'acp-auth-expired-mid-turn.png',
+      'acp-auth-keychain-write.png',
       'claude-org-check-auth-error.png',
       'codex-workspace-routing-auth-error.png',
       'cursor-acp-auth-error.png',
