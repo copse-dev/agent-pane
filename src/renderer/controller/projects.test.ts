@@ -27,6 +27,7 @@ import {
   setThreadCacheForTest,
   SIDEBAR_THREADS_PAGE_SIZE,
   switchProject,
+  switchProjectAndWait,
   switchProjectThread,
 } from './projects.ts'
 import { prepareWorkspaceConnection } from '../../main/services/workspace-connection.ts'
@@ -157,6 +158,63 @@ async function waitUntil(fn: () => boolean, timeoutMs = 500): Promise<void> {
     await new Promise((r) => setTimeout(r, 5))
   }
 }
+
+for (const destination of ['b', 'a']) {
+  test(`an old restore reply cannot interrupt a live run after switching to ${destination === 'b' ? 'B' : 'B and back to A'}`, async () => {
+    resetProjectSwitchStateForTest()
+    const store = createStore({
+      projects: [
+        { id: 'a', path: '/a', name: 'A' },
+        { id: 'b', path: '/b', name: 'B' },
+      ],
+    })
+    const api = makeApi({
+      loadProjectThreads: async (id) => [{ ...thread(id + '-run'), status: 'running' }],
+    })
+    const replies: Array<(ids: string[]) => void> = []
+    api.agent.runningThreadIds = (): Promise<string[]> =>
+      new Promise((resolve) => replies.push(resolve))
+
+    await restoreProject(store, api, 'a')
+    const oldReply = replies.shift()
+    assert.ok(oldReply)
+    await switchProjectAndWait(store, api, 'b')
+    const bReply = replies.shift()
+    assert.ok(bReply)
+    bReply(['b-run'])
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    if (destination === 'a') {
+      await switchProjectAndWait(store, api, 'a')
+      const aReply = replies.shift()
+      assert.ok(aReply)
+      aReply(['a-run'])
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+    assert.equal(store.getState().activeProjectId, destination)
+    assert.equal(store.getState().threads[0]?.status, 'running')
+
+    oldReply([])
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const live = store.getState().threads[0]
+    assert.equal(live?.id, destination + '-run')
+    assert.equal(live.status, 'running')
+    assert.equal(live.interruptedTurnAt, undefined)
+  })
+}
+
+test('restoreProject marks a running thread interrupted on a current empty reply', async () => {
+  resetProjectSwitchStateForTest()
+  const store = createStore({ projects: [{ id: 'a', path: '/a', name: 'A' }] })
+  const api = makeApi({
+    loadProjectThreads: async () => [{ ...thread('orphan'), status: 'running' }],
+  })
+  api.agent.runningThreadIds = async (): Promise<string[]> => []
+  await restoreProject(store, api, 'a')
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  const orphan = store.getState().threads[0]
+  assert.equal(orphan?.status, 'idle')
+  assert.ok(orphan.interruptedTurnAt)
+})
 
 test('switchProject expands sidebar before workspace activation finishes', async () => {
   resetProjectSwitchStateForTest()
@@ -2164,6 +2222,51 @@ test('preloaded project metadata can display a cold thread before workspace acti
   releaseWorkspace()
   await new Promise((resolve) => setTimeout(resolve, 5))
 })
+
+for (const live of [false, true]) {
+  test(`rollback after showing B rechecks A's ${live ? 'live' : 'orphaned'} run`, async () => {
+    resetProjectSwitchStateForTest()
+    __resetPersistenceForTest()
+    const store = createStore({
+      projects: [
+        { id: 'a', path: '/a', name: 'A' },
+        { id: 'b', path: '/b', name: 'B' },
+      ],
+    })
+    const folder = Promise.withResolvers<string>()
+    const original = Promise.withResolvers<string[]>()
+    const api = makeApi({
+      workspaceSet: async (path) => (path === '/b' ? folder.promise : path),
+      loadProjectThreads: async (id) =>
+        id === 'a' ? [{ ...thread('a-run'), status: 'running' }] : [thread('b-thread')],
+    })
+    const queries: Array<string | null> = []
+    api.agent.runningThreadIds = async (): Promise<string[]> => {
+      queries.push(store.getState().activeProjectId)
+      if (queries.length === 1) return original.promise
+      return live ? ['a-run'] : []
+    }
+    const run = mock.fn(async () => undefined)
+    api.agent.run = run
+
+    await restoreProject(store, api, 'a')
+    const switched = switchProjectAndWait(store, api, 'b')
+    await waitUntil(() => store.getState().activeThreadId === 'b-thread')
+    folder.reject(new Error('folder moved'))
+    await assert.rejects(switched, /folder/)
+    assert.equal(store.getState().activeThreadId, 'a-run')
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.deepEqual(queries, ['a', 'a'])
+    assert.equal(store.getState().threads[0]?.status, live ? 'running' : 'idle')
+
+    original.resolve([])
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const current = store.getState().threads[0]
+    assert.equal(current?.status, live ? 'running' : 'idle')
+    assert.equal(current.interruptedTurnAt !== undefined, !live)
+    assert.equal(run.mock.callCount(), 0)
+  })
+}
 
 test('a failed resident activation restores the previous selection and its transcript', async () => {
   resetProjectSwitchStateForTest()
