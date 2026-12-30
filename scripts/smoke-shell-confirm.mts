@@ -443,6 +443,19 @@ console.log('a close for a window main does not have: answered close: true')
 // ---------------------------------------------------------------------------
 // 3. The shell closing its stdio with the dialog open declines it
 
+// The sidecar starts the host in the background. On a busy machine its log can
+// still be empty by the time the renderer finishes the earlier dialog checks.
+// Establish that it is serving before disconnecting, then check the same pids.
+const hostDeadline = Date.now() + 30_000
+let hostsBefore = turnHostPids()
+while (hostsBefore.length === 0) {
+  if (sidecar.exitCode !== null) fail('the sidecar quit before the turn host was ready')
+  if (Date.now() > hostDeadline) fail('the turn host never reported ready before shell close')
+  await sleep(100)
+  hostsBefore = turnHostPids()
+}
+check(hostsBefore.every(alive), 'the turn host exited before shell close')
+
 const third = renderer.invoke(SET_CHANNEL, true)
 await nextConfirm()
 sidecar.stdin.end()
@@ -459,7 +472,6 @@ check(
 // With the shell gone the sidecar quits on its own, unattended: nothing else
 // would, and left running it would hold the profile against the next launch.
 // The turn host it started is not its to stop.
-const hostsBefore = turnHostPids()
 const exitCode = await Promise.race([
   new Promise<number | null>((resolve) => {
     if (sidecar.exitCode !== null) resolve(sidecar.exitCode)
@@ -472,10 +484,7 @@ const exitCode = await Promise.race([
 ])
 check(exitCode === 0, `with the shell gone the sidecar ended with ${String(exitCode)}, not exit 0`)
 check(!existsSync(join(userData, 'SingletonLock')), 'the sidecar left the profile locked')
-check(
-  hostsBefore.length > 0 && hostsBefore.every(alive),
-  'the turn host did not outlive the sidecar',
-)
+check(hostsBefore.every(alive), 'the turn host did not outlive the sidecar')
 console.log('the shell gone: the sidecar quit (exit 0), the profile unlocked, the host still up')
 
 renderer.socket.close()
