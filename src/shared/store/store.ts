@@ -84,6 +84,7 @@ export function createStore(initial?: Partial<AppState>): AppStore {
     thread_status_changed: new Set(),
     agent_activity: new Set(),
     threads_changed: new Set(),
+    thread_reselected: new Set(),
     reviewer_input_open: new Set(),
     reviewer_input_jump: new Set(),
     thread_draft_changed: new Set(),
