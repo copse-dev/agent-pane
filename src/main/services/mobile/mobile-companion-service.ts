@@ -1,3 +1,4 @@
+import type { MobileCompanionDevice } from '@shared/types/mobile-companion.ts'
 import { lookup } from 'node:dns/promises'
 import { MobilePairing, type PairingVia } from './mobile-pairing.ts'
 import QRCode from 'qrcode'
@@ -384,10 +385,15 @@ export async function disableMobileCompanion(): Promise<void> {
   publish()
 }
 
-export function setMobileDeviceAccess(id: string, access: MobileCompanionAccess): void {
-  const device = devices()
+/** A paired phone, by id, from Copse's own device list. */
+export function findMobileDevice(id: string): MobileCompanionDevice | undefined {
+  return devices()
     .list()
     .find((item) => item.id === id)
+}
+
+export function setMobileDeviceAccess(id: string, access: MobileCompanionAccess): void {
+  const device = findMobileDevice(id)
   // This synchronous path cannot interleave a grant with device revocation.
   if (!device || quitting) return
   devices().setAccess(id, access)

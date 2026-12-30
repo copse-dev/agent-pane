@@ -2313,6 +2313,13 @@
           1
         ]
       },
+      "settings:save-preferences": {
+        "api": "settings.savePreferences",
+        "args": [
+          1,
+          1
+        ]
+      },
       "settings:scan-env-keys": {
         "api": "settings.scanEnvKeys",
         "args": [

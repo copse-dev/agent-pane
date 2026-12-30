@@ -15,6 +15,7 @@ const OTHER_WINDOWS = new Set([
   'video-decoder.ts',
   'protected-prompt.ts',
   'protected-confirmation.ts',
+  'high-risk-confirm.ts',
 ])
 
 /** The literal channels the main window's preload sources call. */

@@ -3,6 +3,8 @@ import { createThreadResource } from '../services/thread-resource-fence.ts'
 import { ipcMain, type BrowserWindow, type WebContents } from 'electron'
 import { runWithRendererPromptTarget } from '../services/renderer-prompt-target.ts'
 import { ensureTerminalPermitted } from '../services/security/permission-gate.ts'
+import { confirmHighRiskAction } from '../windows/high-risk-confirm.ts'
+import { unsandboxedTerminalConfirmation } from '../services/high-risk-confirmations.ts'
 import {
   confirmProtectedAction,
   supportsProtectedActionConfirmation,
@@ -150,7 +152,9 @@ export function initTerminal(win: BrowserWindow): () => void {
         approveLabel: 'Open terminal',
       })
       const confirmFullAccountAccess = (root: string, warning?: string): Promise<boolean> =>
-        confirmNativeAction(event.sender, fullAccountAccessDetails(root, warning))
+        supportsProtectedActionConfirmation()
+          ? confirmHighRiskAction(event.sender, unsandboxedTerminalConfirmation(root, warning))
+          : confirmNativeAction(event.sender, fullAccountAccessDetails(root, warning))
       const { execution, confined, revalidateProjectConsent } = await authorizeTerminalOpening(
         { projectRoot, explicitLocalRoot },
         {
@@ -180,7 +184,7 @@ export function initTerminal(win: BrowserWindow): () => void {
           isConfined: (execution): boolean => {
             // Renderer controls are not a trusted witness to a human gesture. A
             // regular local pane gets a confined project shell; full account access
-            // still needs the existing native confirmation.
+            // still needs a separate main-owned confirmation.
             const fromNativeMenu =
               meta.executionTarget !== 'local' &&
               !!projectRoot &&

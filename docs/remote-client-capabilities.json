@@ -343,6 +343,7 @@
       "settings:refresh-hugging-face-models",
       "settings:revoke-sandbox-read-folder",
       "settings:save-extra-provider",
+      "settings:save-preferences",
       "settings:scan-env-keys",
       "settings:set",
       "settings:set-key",

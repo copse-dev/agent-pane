@@ -2,20 +2,22 @@ import assert from 'node:assert/strict'
 import { $, browser, expect } from '@wdio/globals'
 import { saveElementScreenshot } from '../e2e/helpers/screenshot.ts'
 
-describe('Settings appearance after a partial save', () => {
-  it('cancels later previews back to the appearance already saved', async () => {
+describe('Settings appearance after a failed save', () => {
+  it('cancels a failed mixed save back to the appearance already saved', async () => {
     await browser.url('/?scenario=settings-footer')
     await $('.prompt-input').waitForExist()
     // Inject failure at the existing API boundary, without a product-only test flag.
     await browser.execute(() => {
-      window.api.settings.setSecurity = async (): Promise<never> => {
+      window.api.settings.savePreferences = async (): Promise<never> => {
         throw new Error('Security save failed')
       }
     })
     await $('[aria-label="Settings"]').click()
     await $('#settings-dialog button[data-section="appearance"]').click()
     const theme = $('[name="theme"]')
-    await theme.selectByAttribute('value', 'light')
+    const savedTheme = await theme.getValue()
+    const draftTheme = savedTheme === 'light' ? 'dark' : 'light'
+    await theme.selectByAttribute('value', draftTheme)
     await $('#settings-dialog button[data-section="permissions"]').click()
     const safety = $('[name="autoRunSandboxCommands"]')
     await safety.scrollIntoView()
@@ -25,7 +27,7 @@ describe('Settings appearance after a partial save', () => {
       expect.stringContaining('Security save failed'),
     )
     await expect($('#settings-dialog')).toBeDisplayed()
-    assert.equal(await browser.execute(() => document.documentElement.dataset['theme']), 'light')
+    assert.equal(await browser.execute(() => document.documentElement.dataset['theme']), draftTheme)
     const statusLayer = await browser.execute(() => {
       const status = document.querySelector('#settings-save-status')
       if (!status) throw new Error('Missing settings save status')
@@ -36,19 +38,17 @@ describe('Settings appearance after a partial save', () => {
     assert.ok(statusLayer.zIndex > 0, 'failure text must sit above the frosted footer')
     await saveElementScreenshot('#settings-dialog', 'settings-partial-save-error.png')
     await $('#settings-dialog button[data-section="appearance"]').click()
-    await theme.selectByAttribute('value', 'dark')
-    assert.equal(await browser.execute(() => document.documentElement.dataset['theme']), 'dark')
     await $('#settings-cancel').click()
     await expect($('#settings-dialog')).not.toBeDisplayed()
     // The native dialog close event delivers rollback asynchronously.
     await browser.waitUntil(
       async () =>
-        (await browser.execute(() => document.documentElement.dataset['theme'])) === 'light',
-      { timeoutMsg: 'Cancel must restore the successfully saved light theme' },
+        (await browser.execute(() => document.documentElement.dataset['theme'])) === savedTheme,
+      { timeoutMsg: 'Cancel must restore the theme saved before the failed transaction' },
     )
     await $('[aria-label="Settings"]').click()
     await $('#settings-dialog button[data-section="appearance"]').click()
-    await expect(theme).toHaveValue('light')
+    await expect(theme).toHaveValue(savedTheme)
     await saveElementScreenshot('#settings-dialog', 'settings-partial-save-restored.png')
   })
 

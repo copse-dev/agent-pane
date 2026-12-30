@@ -42,7 +42,7 @@ function fixture(
 }
 
 describe('terminal creation consent', () => {
-  it('uses one native decision with the sandbox warning, per explicit local creation', async () => {
+  it('uses one confirmation with the sandbox warning, per explicit local creation', async () => {
     const { deps, decisions } = fixture({ unavailable: true })
     await authorizeTerminalOpening(local, deps)
     await authorizeTerminalOpening(local, deps)
@@ -52,7 +52,7 @@ describe('terminal creation consent', () => {
     ])
   })
 
-  it('does not carry an earlier native decision into a later creation', async () => {
+  it('does not carry an earlier decision into a later creation', async () => {
     const { deps, decisions } = fixture({ unavailable: true })
     await authorizeTerminalOpening(local, deps)
     const available = fixture()
@@ -80,6 +80,17 @@ describe('terminal creation consent', () => {
     assert.deepEqual(decisions, [
       { root: '/home/test', warning },
       { root: '/other/root', warning: undefined },
+    ])
+  })
+
+  it('checks each explicit unconfined launch even when the folder is unchanged', async () => {
+    const project = { projectRoot: '/project', explicitLocalRoot: null }
+    const { deps, decisions } = fixture({ root: '/project' })
+    await authorizeTerminalOpening(project, deps)
+    await authorizeTerminalOpening(project, deps)
+    assert.deepEqual(decisions, [
+      { root: '/project', warning: undefined },
+      { root: '/project', warning: undefined },
     ])
   })
 

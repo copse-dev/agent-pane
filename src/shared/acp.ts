@@ -90,6 +90,18 @@ export function acpConfigCategory(value: unknown): AcpConfigCategory {
 }
 
 /**
+ * Reasoning-effort and model-tuning categories. Copse's picker writes these on
+ * every effort or tuning change, so changing one is not asked about; any other
+ * category (a `mode` especially) is. `model` is not one: the picker never
+ * writes a model-category option (models are its own list), so only a direct
+ * write can change one, and that is asked about in case an agent labelled
+ * something else a model.
+ */
+export function isAcpTuningCategory(category: unknown): boolean {
+  return category === 'model_config' || category === 'thought_level'
+}
+
+/**
  * Fallback display label for a config option, used when the agent's own `name`
  * is missing. Agents supply a `name` in practice, so this is belt-and-braces.
  */
