@@ -509,7 +509,7 @@ import {
   watchSessionThreadDrafts,
   watchSystemTheme,
   withoutSideChats
-} from "./chunk-CYH3BNI7.js";
+} from "./chunk-4YWAY44L.js";
 import "./chunk-LAV3OMVH.js";
 import {
   init_actions,
