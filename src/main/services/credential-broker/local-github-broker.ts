@@ -142,6 +142,31 @@ export const localGitHubBrokerDefaults = (): LocalGitHubBrokerDependencies => ({
   stillPermitted: githubGrantStillPermitted,
 })
 
+/**
+ * Whether a contained command started now would be offered a GitHub grant:
+ * the setting and `gh_api_read`'s policy allow it, and the broker's own checks
+ * before issuing pass (a turn, a human principal, `gh_api_read` running
+ * unprompted). Approval copy uses it to name what a sandbox escape gives up.
+ * Issuing can still fail, and only contained macOS commands are brokered.
+ */
+export function containedCommandGetsGitHubGrant(
+  dependencies: Pick<
+    LocalGitHubBrokerDependencies,
+    'context' | 'readsRunUnprompted' | 'stillPermitted'
+  > = {
+    context: currentThreadExecutionContext,
+    readsRunUnprompted: ghApiReadRunsUnprompted,
+    stillPermitted: githubGrantStillPermitted,
+  },
+): boolean {
+  if (!dependencies.stillPermitted()) return false
+  const context = dependencies.context()
+  if (!context) return false
+  // The broker refuses any other principal (binding decision 11).
+  if (resolveExecutionPrincipal(context).kind !== 'human') return false
+  return dependencies.readsRunUnprompted()
+}
+
 export function createLocalGitHubBroker(
   dependencies: LocalGitHubBrokerDependencies = localGitHubBrokerDefaults(),
 ): LocalGitHubBroker {

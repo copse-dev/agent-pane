@@ -22,6 +22,7 @@ import {
   GITHUB_BROKER_UPSTREAM_TIMEOUT_MS,
 } from './github-broker.ts'
 import {
+  containedCommandGetsGitHubGrant,
   createGitHubDotComTokenResolver,
   GH_AUTH_TOKEN_CACHE_MS,
   githubGrantStillPermitted,
@@ -152,6 +153,38 @@ describe('local GitHub broker', () => {
     // The same thread without a corroborated schedule acts for the human.
     setAutomationRunCorroborator(() => false)
     assert.ok(await issue(scheduled, CONTAINED))
+  })
+})
+
+describe('containedCommandGetsGitHubGrant', () => {
+  const allowed = {
+    context: (): ThreadExecutionContext => interactive,
+    readsRunUnprompted: (): boolean => true,
+    stillPermitted: (): boolean => true,
+  }
+
+  afterEach(() => {
+    setAutomationRunCorroborator(() => false)
+  })
+
+  it('answers as the broker would for a human turn', () => {
+    assert.equal(containedCommandGetsGitHubGrant(allowed), true)
+    assert.equal(
+      containedCommandGetsGitHubGrant({ ...allowed, stillPermitted: () => false }),
+      false,
+    )
+    assert.equal(containedCommandGetsGitHubGrant({ ...allowed, context: () => null }), false)
+    assert.equal(
+      containedCommandGetsGitHubGrant({ ...allowed, readsRunUnprompted: () => false }),
+      false,
+    )
+  })
+
+  it('offers an automation principal no grant, as the broker issues none', () => {
+    setAutomationRunCorroborator(() => true)
+    assert.equal(containedCommandGetsGitHubGrant({ ...allowed, context: () => scheduled }), false)
+    setAutomationRunCorroborator(() => false)
+    assert.equal(containedCommandGetsGitHubGrant({ ...allowed, context: () => scheduled }), true)
   })
 })
 
