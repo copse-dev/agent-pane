@@ -397,6 +397,10 @@
       "sha256": "a9943ff6447414cd4821c86ddda8260ab3a77ac6f569e604cfbd6c19f2143a67",
       "bytes": 316726
     },
+    "activity-protected-fetch-queued.png": {
+      "sha256": "dd105e1069c5fdeb9f2d8fb5d432b3ca227eac6447c92022fce62f998a6f97ff",
+      "bytes": 231010
+    },
     "activity-protected-shell-queued.png": {
       "sha256": "8e614036a0d53747374839ed9765dc269ac59476e0f7b1d196bcb3d3b321e7f3",
       "bytes": 229229

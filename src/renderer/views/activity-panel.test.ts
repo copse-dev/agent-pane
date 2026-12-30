@@ -397,6 +397,27 @@ describe('activity panel', () => {
     )
   })
 
+  it('shows the exact background fetch URL and requests review by ID only', () => {
+    mount([thread('focused'), thread('auth')])
+    const url = 'https://review.example/a?change=1'
+    emitApproval({
+      id: 'fetch-review',
+      threadId: 'auth',
+      type: 'web',
+      title: 'Allow web origin?',
+      body: url,
+      protectedGrantReview: true,
+    })
+    panel.open()
+    const button = review('approval:fetch-review')
+    assert.ok(detail().textContent.includes(url))
+    assert.equal(button.textContent, 'Review permission')
+    button.click()
+    assert.deepEqual(protectedOpens, ['fetch-review'])
+    assert.deepEqual(responses, [])
+    assert.equal(store.getState().activeThreadId, 'focused')
+  })
+
   it('approves a background thread once, routed to its own request id, without switching', () => {
     mount([thread('focused'), thread('auth'), thread('other'), thread('deps')])
     setThreadStatus(store, 'deps', 'running')

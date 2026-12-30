@@ -2,8 +2,8 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   confirmDesktopProposal,
-  confirmDesktopShellChoice,
-  protectedShellChoices,
+  confirmDesktopChoice,
+  protectedDesktopChoices,
   proposedDesktopApproval,
   type ApprovalRequest,
 } from './approval.ts'
@@ -102,7 +102,7 @@ const shell: ApprovalRequest = {
 describe('protected desktop shell scope', () => {
   it('uses the explicit protected choice, not any renderer scope or lease default', async () => {
     assert.deepEqual(
-      protectedShellChoices(shell).map((choice) => choice.id),
+      protectedDesktopChoices(shell).map((choice) => choice.id),
       ['once', 'turn-tree', 'remember'],
     )
     const signal = new AbortController().signal
@@ -111,7 +111,7 @@ describe('protected desktop shell scope', () => {
       ['remember', true, 'once'],
       ['turn-tree', false, 'turn-tree'],
     ] as const) {
-      assert.deepEqual(await confirmDesktopShellChoice(shell, signal, async () => selected), {
+      assert.deepEqual(await confirmDesktopChoice(shell, signal, async () => selected), {
         approved: true,
         remember,
         grantScope: scope,
@@ -122,7 +122,7 @@ describe('protected desktop shell scope', () => {
 
   it('explains repeat-command scopes without renaming the project-read grant', () => {
     const option = (scope: NonNullable<ApprovalRequest['scope']>): ProtectedChoice | undefined =>
-      protectedShellChoices({ ...shell, scope }).find((choice) => choice.id === 'turn-tree')
+      protectedDesktopChoices({ ...shell, scope }).find((choice) => choice.id === 'turn-tree')
     assert.deepEqual(option('sandbox'), {
       id: 'turn-tree',
       label: 'Allow for this task',
@@ -142,14 +142,14 @@ describe('protected desktop shell scope', () => {
   it('preserves the existing prompt when the protected view cannot name an offered scope', () => {
     const { rememberSubject: _rememberSubject, ...missingRemember } = shell
     const { turnTreeLeaseSubject: _turnTreeLeaseSubject, ...missingTask } = shell
-    assert.deepEqual(protectedShellChoices(missingRemember), [])
-    assert.deepEqual(protectedShellChoices(missingTask), [])
+    assert.deepEqual(protectedDesktopChoices(missingRemember), [])
+    assert.deepEqual(protectedDesktopChoices(missingTask), [])
   })
 
   it('keeps a deferred presentation distinct from a human decline', async () => {
     const signal = new AbortController().signal
-    assert.equal(await confirmDesktopShellChoice(shell, signal, async () => 'deferred'), 'deferred')
-    assert.deepEqual(await confirmDesktopShellChoice(shell, signal, async () => null), {
+    assert.equal(await confirmDesktopChoice(shell, signal, async () => 'deferred'), 'deferred')
+    assert.deepEqual(await confirmDesktopChoice(shell, signal, async () => null), {
       approved: false,
       remember: false,
       resolution: 'user',
@@ -160,33 +160,65 @@ describe('protected desktop shell scope', () => {
     const narrow = { ...shell, allowTurnTreeLease: false, allowRemember: false }
     const signal = new AbortController().signal
     assert.deepEqual(
-      protectedShellChoices(narrow).map((choice) => choice.id),
+      protectedDesktopChoices(narrow).map((choice) => choice.id),
       ['once'],
     )
     for (const choice of [true, 'remember', 'turn-tree', 'unknown', null]) {
-      assert.deepEqual(await confirmDesktopShellChoice(narrow, signal, async () => choice), {
+      assert.deepEqual(await confirmDesktopChoice(narrow, signal, async () => choice), {
         approved: false,
         remember: false,
         resolution: 'user',
       })
     }
     assert.deepEqual(
-      await confirmDesktopShellChoice({ ...shell, type: 'mcp' }, signal, async () =>
+      await confirmDesktopChoice({ ...shell, type: 'mcp' }, signal, async () =>
         assert.fail('not eligible'),
       ),
       { approved: false, remember: false, resolution: 'user' },
     )
     assert.deepEqual(
-      protectedShellChoices({ ...shell, workspaceTrustOffer: { root: '/test/project' } }),
+      protectedDesktopChoices({ ...shell, workspaceTrustOffer: { root: '/test/project' } }),
       [],
     )
     const abort = new AbortController()
     assert.deepEqual(
-      await confirmDesktopShellChoice(shell, abort.signal, async () => {
+      await confirmDesktopChoice(shell, abort.signal, async () => {
         abort.abort()
         return 'remember'
       }),
       { approved: false, remember: false, resolution: 'user' },
     )
+  })
+})
+
+describe('protected desktop web origin review', () => {
+  const web: ApprovalRequest = {
+    type: 'web',
+    cause: 'web-origin',
+    scope: 'external',
+    interactiveClientApproval: 'once',
+    subject: 'https://review.example:443',
+    body: 'https://review.example/a?change=1',
+    title: 'Allow web origin?',
+    allowRemember: true,
+    rememberLabel: 'Always allow https://review.example:443',
+  }
+
+  it('only offers the matched fetch origin, with no task or browser scope', () => {
+    assert.deepEqual(protectedDesktopChoices(web), [
+      { id: 'once', label: 'Allow once' },
+      { id: 'remember', label: 'Always allow https://review.example:443' },
+    ])
+    for (const override of [
+      { cause: 'browser-navigation' },
+      { type: 'mcp' },
+      { subject: 'https://other.example:443' },
+      { rememberLabel: 'Always allow another site' },
+      { allowTurnTreeLease: true },
+      { body: 'invalid' },
+      { scope: 'sandbox' },
+    ] satisfies Partial<ApprovalRequest>[]) {
+      assert.deepEqual(protectedDesktopChoices({ ...web, ...override }), [])
+    }
   })
 })

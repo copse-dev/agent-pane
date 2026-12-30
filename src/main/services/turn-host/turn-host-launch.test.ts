@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { requestApproval, runWithApprovalHandler, runWithApprovalOwner } from '../approval.ts'
+import {
+  protectedDesktopChoices,
+  requestApproval,
+  runWithApprovalHandler,
+  runWithApprovalOwner,
+} from '../approval.ts'
 import { runWithDecisionRecorder } from '../security/decision-log-store.ts'
 import { revokeThreadAccess } from '../security/thread-access.ts'
 import { READ_OUTSIDE_THREAD_FOOTER } from '../security/read-outside-project.ts'
@@ -550,6 +555,33 @@ describe("the window's answer to a host turn's approval", () => {
     )
     return { asked, answer }
   }
+
+  it('offers only once to a local host for a web origin', async () => {
+    const origin = 'https://review.example:443'
+    const answer = await runWithApprovalHandler(
+      async (req) => {
+        assert.deepEqual(protectedDesktopChoices(req), [{ id: 'once', label: 'Allow once' }])
+        return { approved: true, remember: true }
+      },
+      () =>
+        askHostTurnApproval(
+          { projectId: 'p1', threadId: 't1' },
+          {
+            type: 'web',
+            cause: 'web-origin',
+            scope: 'external',
+            interactiveClientApproval: 'once',
+            title: 'Allow web origin?',
+            body: 'https://review.example/a',
+            subject: origin,
+            allowRemember: true,
+            rememberLabel: 'Always allow ' + origin,
+          },
+          new AbortController().signal,
+        ),
+    )
+    assert.equal(answer.remember, false)
+  })
 
   const readOutside = {
     type: 'shell',
