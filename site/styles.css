@@ -1719,6 +1719,23 @@ footer a:hover {
     display: none;
   }
 
+  .marketing-site .site-nav.with-guide {
+    grid-template-columns: auto 1fr auto;
+  }
+
+  .marketing-site .with-guide .nav-links {
+    display: flex;
+    justify-content: center;
+  }
+
+  .marketing-site .with-guide .nav-links a:not(.guide-link) {
+    display: none;
+  }
+
+  .marketing-site .guide-link {
+    padding: 12px 4px;
+  }
+
   .marketing-site .nav-cta {
     padding: 10px 16px;
   }

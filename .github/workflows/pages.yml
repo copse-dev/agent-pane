@@ -22,6 +22,9 @@ on:
     branches: [release]
     paths:
       - 'site/**'
+      - 'docs/user/**'
+      - 'scripts/build-user-guide.mts'
+      - 'scripts/sync-site-markdown.mts'
       - '.github/workflows/pages.yml'
   # Also how demo-preview.yml asks for a deploy once it has published: it
   # dispatches this workflow rather than calling it, so a deploy superseded on
@@ -135,14 +138,14 @@ jobs:
       #
       # Deliberately NOT `.github/actions/setup`. That installs the app's whole
       # dependency tree — ~590 MB, a native node-pty build, a 2.5-3.5 min cache
-      # restore on a hosted runner — and this job needs four pure-JS libraries.
+      # restore on a hosted runner. The guide adds only the Markdown parser.
       # The cost would land on every caller: demo-preview.yml and
       # demo-preview-cleanup.yml both `uses:` this workflow, and all deploys
       # serialize on the `pages` concurrency group, so a slower job here is a
       # slower preview publish for markdown a preview does not use. Slowing this
       # path is what the concurrency note above records going wrong before.
       #
-      # The four ranges are copied from the repo's own `devDependencies`, so the
+      # The package ranges come from the repo's own manifest, so the
       # deploy renders within the same bounds CI and local checkouts do and a
       # turndown major cannot arrive here unreviewed. Deliberately package.json
       # rather than the lockfile: the first version of this step read
@@ -154,11 +157,11 @@ jobs:
       # npm rather than pnpm because the scratch directory is not the project —
       # it has no lockfile and no workspace to honour, npm ships with the Node
       # that setup-node just installed, and this needs no corepack activation on
-      # the deploy path. `--ignore-scripts` runs no install hooks; none of the four
+      # the deploy path. `--ignore-scripts` runs no install hooks; none of them
       # declares any (oxfmt ships its binary as a platform optionalDependency, not
       # a postinstall download). The scratch prefix is what keeps the install from reconciling
       # against the repo's own manifest and pulling the whole tree in anyway.
-      - name: Generate the site's Markdown twins
+      - name: Generate the site's Markdown twins and user guide
         run: |
           set -euo pipefail
           deps="${RUNNER_TEMP}/site-md-deps"
@@ -166,7 +169,7 @@ jobs:
           mkdir -p "$deps"
           node -e '
             const manifest = require("./package.json")
-            const need = ["jsdom", "turndown", "zod", "oxfmt"]
+            const need = ["jsdom", "turndown", "zod", "oxfmt", "marked"]
             const dependencies = Object.fromEntries(need.map((name) => {
               const range = manifest.devDependencies?.[name] ?? manifest.dependencies?.[name]
               if (!range) throw new Error(name + " is not a dependency of this repo")
