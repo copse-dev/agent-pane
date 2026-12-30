@@ -7,11 +7,7 @@ import assert from 'node:assert/strict'
 import { createStore } from '@shared/store/store.ts'
 import { mountApprovalDialog } from './approval-dialog.ts'
 import { mountSettingsDialog } from './settings-dialog.ts'
-import {
-  clickActiveConfirmDialogCancel,
-  clickActiveConfirmDialogConfirm,
-  mountConfirmDialog,
-} from './confirm-dialog.ts'
+import { mountConfirmDialog } from './confirm-dialog.ts'
 import { resetAttention } from '../controller/attention.ts'
 import { qsRequired } from '../dom/helpers.ts'
 import { createPendingApi } from '../fake-api.test-support.ts'
@@ -47,7 +43,8 @@ async function settle(): Promise<void> {
 describe('approval dialog — workspace trust offer', () => {
   let dialog: HTMLDialogElement
   let emit: (req: EmitReq) => void
-  let trusted: string[]
+  let trustRequests: string[]
+  let verdict: ReturnType<typeof Promise.withResolvers<true>>
   let responses: string[]
   let timers: { fn: () => void; ms: number }[]
   const fireWindow = (): void => {
@@ -60,7 +57,8 @@ describe('approval dialog — workspace trust offer', () => {
     document.body.innerHTML = ''
     resetAttention()
     timers = []
-    trusted = []
+    trustRequests = []
+    verdict = Promise.withResolvers<true>()
     responses = []
     let handler: (req: Record<string, unknown>) => void = () => {}
     const api = createPendingApi({
@@ -72,21 +70,9 @@ describe('approval dialog — workspace trust offer', () => {
         responses.push(id)
         return Promise.resolve()
       },
-      // The window's workspace is some other project; the consent must not use it.
-      'workspace.unsandboxedProjectHooks': () =>
-        Promise.resolve([{ event: 'sessionStart', command: 'other-window-hook' }]),
-      'workspace.trustOfferDetails': (id: string) =>
-        Promise.resolve(
-          id === 'a'
-            ? {
-                name: 'repo',
-                unsandboxedHooks: [{ event: 'preToolUse', command: './offered-hook' }],
-              }
-            : null,
-        ),
       'workspace.trustFromApproval': (id: string): Promise<true> => {
-        trusted.push(id)
-        return Promise.resolve(true)
+        trustRequests.push(id)
+        return verdict.promise
       },
     })
     emit = (req): void => {
@@ -124,34 +110,44 @@ describe('approval dialog — workspace trust offer', () => {
     assert.equal(offer().hidden, true)
   })
 
-  it('says untrusted is why it asks, and trusts only after the confirmation', async () => {
+  it('opens only the main-owned review and does not answer the shell prompt', async () => {
     emit({ id: 'a', workspaceTrustOffer: { root: '/repo' } })
     fireWindow()
     assert.equal(offer().hidden, false)
     assert.match(offer().textContent, /isn't trusted/)
 
     offerButton().click()
-    await settle()
-    clickActiveConfirmDialogCancel()
-    await settle()
-    assert.deepEqual(trusted, [])
-
     offerButton().click()
     await settle()
-    // The consent names and describes the offered project, not the window's.
-    const consent = document.querySelector('#confirm-dialog')?.textContent ?? ''
-    assert.match(consent, /Trust “repo”\?/)
-    assert.match(consent, /offered-hook/)
-    assert.doesNotMatch(consent, /other-window-hook/)
-    clickActiveConfirmDialogConfirm()
+    assert.deepEqual(trustRequests, ['a'])
+    assert.equal(offerButton().disabled, true)
+    assert.equal(document.querySelector('#confirm-dialog')?.hasAttribute('open'), false)
+    assert.doesNotMatch(offer().textContent, /Project trusted/)
+
+    verdict.resolve(true)
     await settle()
-    assert.deepEqual(trusted, ['a'])
     assert.match(offer().textContent, /Project trusted/)
     assert.equal(offerButton().hidden, true)
-    // Trusting is not an answer: the command still waits for Approve or Reject.
     assert.deepEqual(responses, [])
     assert.equal(dialog.open, true)
   })
+
+  for (const error of ['Workspace trust was not confirmed', 'That prompt no longer offers trust']) {
+    it(`keeps the command and trust unchanged when main rejects: ${error}`, async () => {
+      emit({ id: 'a', workspaceTrustOffer: { root: '/repo' } })
+      fireWindow()
+      offerButton().click()
+      verdict.reject(new Error(error))
+      await settle()
+
+      assert.deepEqual(trustRequests, ['a'])
+      assert.equal(offerButton().disabled, false)
+      assert.equal(offerButton().hidden, false)
+      assert.doesNotMatch(offer().textContent, /Project trusted/)
+      assert.deepEqual(responses, [])
+      assert.equal(dialog.open, true)
+    })
+  }
 
   it('hides the offer when the batch mixes prompts it would not fix', () => {
     emit({ id: 'a', workspaceTrustOffer: { root: '/repo' } })

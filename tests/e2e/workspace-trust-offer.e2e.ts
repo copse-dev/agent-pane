@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { $, browser, expect } from '@wdio/globals'
 import { waitForAgentIdle } from './helpers.ts'
 import { submitComposer } from './helpers/composer.ts'
@@ -82,17 +82,10 @@ describe('workspace trust offer on a shell prompt', () => {
     await saveAppScreenshot('workspace-trust-offer-prompt.png')
 
     await offer.$('.approval-trust-offer-btn').click()
-    const confirm = $('#confirm-dialog')
-    await confirm.waitForDisplayed({ timeout: 10_000 })
-    await expect(confirm.$('.confirm-dialog-message')).toHaveText(`Trust “${basename(root)}”?`)
-    await expect(confirm.$('.confirm-dialog-detail')).toHaveText(
-      expect.stringContaining('run without asking'),
-    )
-    await expectSeededMainBranch('e2e-workspace-trust-offer')
-    await saveAppScreenshot('workspace-trust-offer-confirm.png')
-    await confirm.$('.confirm-dialog-confirm').click()
-
+    // WDIO answers only the main-owned confirmation via the existing test
+    // seam. The renderer must not stop to ask for a second trust decision.
     await expect(offer).toHaveText(expect.stringContaining('Project trusted'))
+    await expect($('#confirm-dialog')).not.toBeDisplayed()
     await expect(offer.$('.approval-trust-offer-btn')).not.toBeDisplayed()
     // Trusting is not an answer: the command still waits for the user.
     await expect(dialog).toBeDisplayed()

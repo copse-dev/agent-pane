@@ -742,25 +742,15 @@ export function mountApprovalDialog(
   async function trustFromPrompt(): Promise<void> {
     const offer = sharedTrustOffer()
     if (offer === null || trustingFromPrompt) return
-    // Main reads the name and `sandbox: false` hooks from the root this prompt
-    // would trust, not from whichever project another window last opened.
-    const details = await api.workspace.trustOfferDetails(offer.id).catch(() => null)
-    if (details === null) return
-    const { confirmProjectTrust } = await import('./workspace-trust-consent.ts')
-    const confirmed = await confirmProjectTrust({
-      projectName: details.name,
-      unsandboxedHooks: details.unsandboxedHooks,
-      lead: 'Only trust a folder whose contents you wrote or have reviewed.',
-    })
-    if (!confirmed) return
     trustingFromPrompt = true
     renderTrustOffer()
     try {
-      // Main trusts the root it attached to this prompt; the prompt stays open.
+      // Main alone reviews the exact offered root, hooks and MCP consent.
+      // This request does not answer the shell prompt.
       await api.workspace.trustFromApproval(offer.id)
       trustedFromPrompt.add(offer.root)
     } catch {
-      // The prompt was answered or withdrawn meanwhile; nothing was trusted.
+      // Trust was declined or the offer was withdrawn; leave the shell prompt alone.
     } finally {
       trustingFromPrompt = false
       if (active) renderTrustOffer()
