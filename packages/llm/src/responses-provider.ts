@@ -1,4 +1,10 @@
 import OpenAI from 'openai'
+import {
+  ASTRA_MODEL,
+  requestPersistentClock,
+  type PersistentAction,
+  type PersistentReceipt,
+} from './persistent-reasoning.ts'
 import type {
   FunctionTool,
   Response,
@@ -103,6 +109,24 @@ export class ResponsesProvider implements LLMProvider {
    */
   private readonly reasoningByToolCall: Map<string, ReasoningItem[]>
 
+  private readonly directClock: boolean
+
+  async persistentClock(
+    action: Exclude<PersistentAction, 'read'>,
+    previous: PersistentReceipt | null,
+  ): Promise<PersistentReceipt> {
+    if (
+      !this.directClock ||
+      this.chatGptPlan ||
+      this.model !== ASTRA_MODEL ||
+      this.endpoint !== 'https://api.openai.com/v1' ||
+      this.client.baseURL !== this.endpoint
+    ) {
+      throw new Error('Persistent reasoning requires a direct OpenAI Astra API key connection.')
+    }
+    return requestPersistentClock(this.client, action, previous, this.serviceTier)
+  }
+
   constructor(
     model: string,
     opts: {
@@ -111,6 +135,8 @@ export class ResponsesProvider implements LLMProvider {
       /** Omitted for first-party OpenAI, which uses the SDK's default endpoint. */
       baseURL?: string
       apiKey: string
+      /** Explicit opt-in reserved for the saved OpenAI key clock action. */
+      directClock?: boolean
       serverTools?: Tool[]
       extraBody?: Record<string, unknown>
       /** OpenAI `service_tier` (e.g. `'flex'`, `'priority'`). Omitted when unset. */
@@ -139,6 +165,7 @@ export class ResponsesProvider implements LLMProvider {
       throw new Error('ChatGPT plan credentials can only be sent to the public OpenAI API.')
     }
     this.chatGptPlan = opts.chatGptPlan ?? false
+    this.directClock = opts.directClock === true && !!opts.apiKey.trim()
     this.model = model
     this.endpoint = opts.baseURL ?? ''
     this.serverCompaction = opts.serverCompaction ?? false
