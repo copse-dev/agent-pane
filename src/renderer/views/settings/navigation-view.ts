@@ -84,6 +84,39 @@ export function createSettingsNavigation(
     liftedBlocks = []
   }
 
+  // The add menu is built lazily. Keep task names searchable even before it has opened.
+  const shortcut = document.createElement('button')
+  shortcut.type = 'button'
+  shortcut.className = 'ui-btn ui-btn-secondary settings-connection-action'
+  searchInput.addEventListener('keydown', (event) => {
+    if (
+      !shortcut.isConnected ||
+      event.isComposing ||
+      event.repeat ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey
+    )
+      return
+    if (event.key !== 'Enter' && event.key !== 'ArrowDown') return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.key === 'Enter') shortcut.click()
+    else shortcut.focus()
+  })
+  shortcut.addEventListener('click', () => {
+    const action = shortcut.dataset['action']
+    const detail = shortcut.dataset['query']
+    activeSection = 'general'
+    searchInput.value = ''
+    applySearch('')
+    if (action)
+      overlay
+        .querySelector('.models-agents-fieldset')
+        ?.dispatchEvent(new CustomEvent(action, { detail }))
+  })
+
   /**
    * Cross-section search: type text and every settings block (a top-level
    * `<fieldset>`) whose text contains it is collected into one results list, no
@@ -93,6 +126,7 @@ export function createSettingsNavigation(
    * the box empty, the normal one-section-at-a-time view is restored.
    */
   function applySearch(raw: string): void {
+    shortcut.remove()
     // Always start from a clean slate so each keystroke re-ranks from scratch.
     restoreLiftedBlocks()
     const query = raw.trim().toLowerCase()
@@ -120,6 +154,29 @@ export function createSettingsNavigation(
     // Results are lifted out of their sections, so the open section's contents
     // list no longer describes what is on screen. Drop it until search clears.
     clearNavSubheadings()
+    const normalized = query.replace(/[^a-z0-9]/g, '')
+    const server = [
+      'ollama',
+      'lmstudio',
+      'llamacpp',
+      'jan',
+      'vllm',
+      'modelserver',
+      'localserver',
+      'localmodel',
+      'openaicompatible',
+      'connectmodelserver',
+    ].includes(normalized)
+    const key =
+      /^(openai|anthropic|claude|gemini|google|mistral|openrouter|cursor)?(apikey|key|token)$/.test(
+        normalized,
+      ) || ['openai', 'anthropic', 'gemini', 'openrouter', 'addapikey'].includes(normalized)
+    if ((server || key) && overlay.querySelector('.models-agents-fieldset')) {
+      shortcut.textContent = server ? 'Connect model server' : 'Add API key'
+      shortcut.dataset['action'] = server ? 'settings-add-server' : 'settings-add-key'
+      shortcut.dataset['query'] = normalized
+      searchResults.append(shortcut)
+    }
     const matches: { node: HTMLElement; rank: number }[] = []
     sections.forEach((sec) => {
       for (const block of topLevelBlocks(sec)) {
@@ -145,7 +202,7 @@ export function createSettingsNavigation(
       searchResults.append(node)
       liftedBlocks.push({ node, marker })
     }
-    if (matches.length === 0) {
+    if (matches.length === 0 && !shortcut.isConnected) {
       searchEmpty.textContent = `No settings match “${raw.trim()}”.`
       searchEmpty.hidden = false
     } else {

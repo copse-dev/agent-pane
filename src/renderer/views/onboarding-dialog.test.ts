@@ -20,6 +20,7 @@ interface StubState {
   lmRunning: boolean
   scanCalls: number
   importedProviders: string[][]
+  refused?: string
   envScanFails: boolean
 }
 
@@ -70,7 +71,14 @@ function stubApi(state: StubState): ApiClient {
       }> => {
         state.ops.push('importEnvKeys')
         state.importedProviders.push(providers ?? [])
-        return { imported: [], skipped: [] }
+        return {
+          imported: (providers ?? [])
+            .filter((provider) => provider !== state.refused)
+            .map((provider) => ({ provider, source: 'environment' })),
+          skipped: state.refused
+            ? [{ provider: state.refused, reason: 'plaintext-storage-refused' }]
+            : [],
+        }
       },
     },
     lmStudio: {
@@ -219,6 +227,28 @@ describe('onboarding dialog', () => {
     assert.deepEqual(state.importedProviders, [['anthropic']])
     // Consent was recorded before the import ran.
     assert.ok(state.ops.indexOf('set:envKeyAutoDetectEnabled') < state.ops.indexOf('importEnvKeys'))
+  })
+
+  it('keeps refused imports visible and retries only the failed provider', async () => {
+    state.envKeys = [envKey('anthropic'), envKey('mistral')]
+    state.refused = 'mistral'
+    await open()
+    qsRequired<HTMLButtonElement>(dialog, '#onboarding-scan-env').click()
+    await flush()
+    const finish = qsRequired<HTMLButtonElement>(dialog, '#onboarding-finish')
+    finish.click()
+    await flush()
+    assert.equal(dialog.open, true)
+    assert.equal(state.settings['onboardingCompleted'], undefined)
+    assert.match(
+      qsRequired(dialog, '#onboarding-save-error').textContent,
+      /Saved anthropic.*mistral/,
+    )
+    delete state.refused
+    finish.click()
+    await flush()
+    assert.deepEqual(state.importedProviders, [['anthropic', 'mistral'], ['mistral']])
+    assert.equal(state.settings['onboardingCompleted'], true)
   })
 
   it('finish writes relative-selector defaults, completes, and closes', async () => {

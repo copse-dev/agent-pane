@@ -120,13 +120,14 @@ export function hasUsableFindings(findings: ScanFindings): boolean {
  * deliberately never runs here; installs wait for first use.
  *
  * Failures are collected per phase so one failed import doesn't abandon the
- * rest; callers surface them without blocking completion.
+ * rest. Return saved selections so a retry can skip them.
  */
 export async function importScanFindings(
   api: ApiClient,
   findings: ScanFindings,
   selection: ScanSelection,
-): Promise<{ errors: string[] }> {
+): Promise<{ errors: string[]; saved: ScanSelection }> {
+  const saved: ScanSelection = { envKeyProviders: [], localServerIds: [], acpAgentIds: [] }
   const errors: string[] = []
 
   const selectedServers = new Set(selection.localServerIds)
@@ -134,6 +135,7 @@ export async function importScanFindings(
     if (!server.reachable || !selectedServers.has(server.id)) continue
     try {
       await importDetectedPreset(api, server)
+      saved.localServerIds.push(server.id)
     } catch (err) {
       errors.push(`Could not save ${server.label}: ${message(err)}`)
     }
@@ -144,7 +146,20 @@ export async function importScanFindings(
       // Ticking keys and clicking finish is the explicit opt-in; record it so
       // the gated import IPC will run.
       await api.settings.set('envKeyAutoDetectEnabled', true)
-      await api.settings.importEnvKeys(selection.envKeyProviders)
+      const result = await api.settings.importEnvKeys(selection.envKeyProviders)
+      for (const provider of selection.envKeyProviders) {
+        const skipped = result.skipped.find((item) => item.provider === provider)
+        if (
+          result.imported.some((item) => item.provider === provider) ||
+          skipped?.reason === 'already-configured'
+        ) {
+          saved.envKeyProviders.push(provider)
+        } else if (skipped?.reason === 'plaintext-storage-refused') {
+          errors.push(provider + ' could not be saved. Configure a keyring and retry.')
+        } else {
+          errors.push(provider + ' was not imported. Check the environment and scan again.')
+        }
+      }
     } catch (err) {
       errors.push(`Could not import API keys: ${message(err)}`)
     }
@@ -161,12 +176,13 @@ export async function importScanFindings(
         agents = upsertAgent(agents, knownToConfig(agent))
       }
       await api.settings.set('registeredAcpAgents', agents)
+      saved.acpAgentIds.push(...selection.acpAgentIds)
     } catch (err) {
       errors.push(`Could not register agents: ${message(err)}`)
     }
   }
 
-  return { errors }
+  return { errors, saved }
 }
 
 /**

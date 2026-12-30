@@ -99,6 +99,14 @@
 .onboarding-body .key-status {
   margin-top: 2px;
 }
+#onboarding-save-error {
+  padding: var(--spacing-md) var(--spacing-lg);
+  color: var(--danger);
+  max-height: 25vh;
+  overflow: auto;
+  flex-shrink: 0;
+  overflow-wrap: anywhere;
+}
 .onboarding-footer {
   display: flex;
   align-items: center;

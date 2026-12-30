@@ -46,8 +46,36 @@ describe('new project dialog', () => {
     assert.equal(await pending, null)
   })
 
-  it('resolves with the typed name and parent directory', async () => {
-    const pending = openNewProjectDialog(createPendingApi(), '/home/user/projects')
+  it('ignores duplicate submits and keeps the dialog open until creation settles', async () => {
+    const created = Promise.withResolvers<string>()
+    let attempts = 0
+    const api = createPendingApi({
+      'workspace.createNewProject': (): Promise<string> => {
+        attempts++
+        return created.promise
+      },
+    })
+    const pending = openNewProjectDialog(api, '/example')
+    const name = qsRequired<HTMLInputElement>(document, '.new-project-name')
+    name.value = 'widgets'
+    const create = qsRequired<HTMLButtonElement>(document, '.new-project-actions .ui-btn-primary')
+    create.click()
+    create.dispatchEvent(new window.Event('click'))
+    const dialog = qsRequired<HTMLDialogElement>(document, '#new-project-dialog')
+    dialog.dispatchEvent(new window.Event('cancel', { cancelable: true }))
+    assert.equal(attempts, 1)
+    assert.ok(dialog.open)
+    assert.ok(create.disabled)
+    created.resolve('/example/widgets')
+    assert.equal(await pending, '/example/widgets')
+  })
+
+  it('creates the typed folder and resolves with its path', async () => {
+    const api = createPendingApi({
+      'workspace.createNewProject': async (name: string, parent: string): Promise<string> =>
+        parent + '/' + name,
+    })
+    const pending = openNewProjectDialog(api, '/home/user/projects')
 
     const name = qsRequired<HTMLInputElement>(document, '#new-project-dialog input')
     name.value = '  copse-demo  '
@@ -55,6 +83,6 @@ describe('new project dialog', () => {
     qsRequired<HTMLButtonElement>(document, '.new-project-actions .ui-btn-primary').dispatchEvent(
       new window.Event('click'),
     )
-    assert.deepEqual(await pending, { name: 'copse-demo', parentDir: '/home/user/projects' })
+    assert.equal(await pending, '/home/user/projects/copse-demo')
   })
 })

@@ -52,6 +52,52 @@ describe('Settings appearance after a partial save', () => {
     await saveElementScreenshot('#settings-dialog', 'settings-partial-save-restored.png')
   })
 
+  it('reveals connection forms without scanning or importing environment keys', async () => {
+    await browser.url('/?scenario=settings-footer')
+    await $('.prompt-input').waitForExist()
+    await browser.execute(() => {
+      window.api.settings.scanEnvKeys = async (): ReturnType<
+        typeof window.api.settings.scanEnvKeys
+      > => {
+        document.body.dataset['scan'] = 'yes'
+        return []
+      }
+      window.api.settings.importEnvKeys = async (): ReturnType<
+        typeof window.api.settings.importEnvKeys
+      > => {
+        document.body.dataset['scan'] = 'yes'
+        return { imported: [], skipped: [] }
+      }
+    })
+    await $('[aria-label="Settings"]').click()
+    const search = $('#settings-search-input')
+    for (const query of ['Ollama', 'LM Studio', 'llama.cpp', 'Jan', 'vLLM', 'OpenAI API key']) {
+      await search.setValue(query)
+      const shortcut = $('.settings-connection-action')
+      await expect(shortcut).toHaveText(
+        query === 'OpenAI API key' ? 'Add API key' : 'Connect model server',
+      )
+      if (query === 'Ollama') await browser.keys('Enter')
+      else if (query === 'OpenAI API key') {
+        await browser.keys('ArrowDown')
+        await expect(shortcut).toBeFocused()
+        await browser.keys('Enter')
+      } else await shortcut.click()
+      await expect(search).toHaveValue('')
+      if (query === 'OpenAI API key') {
+        await expect($('.paste-key-form input[type="password"]')).toBeFocused()
+      } else {
+        await expect($('[data-testid="connections-server-choice"]')).toBeFocused()
+        await expect($('[data-testid="connections-server-choice"]')).toHaveValue(
+          query.toLowerCase().replace(/[^a-z0-9]/g, ''),
+        )
+        if (query === 'Ollama')
+          await saveElementScreenshot('#settings-dialog', 'settings-find-connection.png')
+      }
+    }
+    expect(await browser.execute(() => document.body.dataset['scan'] ?? 'no')).toBe('no')
+  })
+
   it('restores visible Settings content when recovery arrives during a search', async () => {
     await browser.url('/?scenario=settings-footer')
     await $('.prompt-input').waitForExist()

@@ -89,6 +89,7 @@ export function mountOnboardingDialog(store: AppStore, api: ApiClient): void {
         <section id="onboarding-fallback-panel" hidden></section>
       </div>
 
+      <div id="onboarding-save-error" role="alert" tabindex="-1" hidden></div>
       <footer class="onboarding-footer">
         <button type="button" class="onboarding-skip" id="onboarding-skip">Skip for now</button>
         <button type="button" id="onboarding-finish" class="onboarding-primary" disabled>
@@ -105,6 +106,30 @@ export function mountOnboardingDialog(store: AppStore, api: ApiClient): void {
   const finishBtn = qsRequired<HTMLButtonElement>(overlay, '#onboarding-finish')
   const envScanBtn = qsRequired<HTMLButtonElement>(overlay, '#onboarding-scan-env')
   const envStatusEl = qsRequired(overlay, '#onboarding-env-status')
+
+  const saveError = qsRequired(overlay, '#onboarding-save-error')
+  const skip = qsRequired<HTMLButtonElement>(overlay, '#onboarding-skip')
+  const saved = new Map<string, Set<string>>()
+  const markSaved = (): void => {
+    for (const row of resultsEl.querySelectorAll<HTMLElement>('[data-kind]')) {
+      if (!saved.get(row.dataset['kind'] ?? '')?.has(row.dataset['id'] ?? '')) continue
+      const box = row.querySelector<HTMLInputElement>('input.detected-item-check')
+      if (box) {
+        box.checked = true
+        box.disabled = true
+      }
+    }
+  }
+  function reportFailure(message: string): void {
+    const names = [...saved.values()].flatMap((ids) => [...ids])
+    saveError.textContent = (names.length ? 'Saved ' + names.join(', ') + '. ' : '') + message
+    saveError.hidden = false
+    finishBtn.textContent = 'Retry'
+    skip.textContent = names.length ? 'Continue with saved connections' : 'Continue without a model'
+    const input = fallbackPanel.querySelector<HTMLInputElement>('input[type="password"]')
+    if (mode === 'fallback' && input && input.value) input.focus()
+    else saveError.focus()
+  }
 
   let mode: 'scan' | 'fallback' = 'scan'
   let findings: ScanFindings | null = null
@@ -217,6 +242,7 @@ export function mountOnboardingDialog(store: AppStore, api: ApiClient): void {
         : 'Here’s what Copse found. Untick anything you don’t want.',
       failures.length ? 'warn' : 'ok',
     )
+    markSaved()
     finishBtn.disabled = false
   }
 
@@ -352,7 +378,10 @@ export function mountOnboardingDialog(store: AppStore, api: ApiClient): void {
     store.emit('settings_changed')
   }
 
-  async function finishSetup(): Promise<void> {
+  async function finishSetup(continueSaved = false): Promise<void> {
+    const run = lifecycle
+    skip.disabled = true
+    envScanBtn.disabled = true
     finishBtn.disabled = true
     try {
       const found = findings ?? {
@@ -367,8 +396,19 @@ export function mountOnboardingDialog(store: AppStore, api: ApiClient): void {
           ? readSelection()
           : { envKeyProviders: [], localServerIds: [], acpAgentIds: [] }
       const importErrors: string[] = []
-      if (mode === 'scan') {
+      if (continueSaved) {
+        selection.localServerIds = [...(saved.get('local-server') ?? [])]
+      } else if (mode === 'scan') {
         const result = await importScanFindings(api, found, selection)
+        if (!isCurrent(run)) return
+        const remember = (kind: string, ids: string[]): void => {
+          saved.set(kind, new Set([...(saved.get(kind) ?? []), ...ids]))
+        }
+        remember('env-key', result.saved.envKeyProviders)
+        remember('local-server', result.saved.localServerIds)
+        remember('acp-agent', result.saved.acpAgentIds)
+        markSaved()
+        selection.localServerIds = [...(saved.get('local-server') ?? [])]
         importErrors.push(...result.errors)
       } else if (fallback) {
         try {
@@ -377,19 +417,29 @@ export function mountOnboardingDialog(store: AppStore, api: ApiClient): void {
               'A provider key was not saved. Configure a keyring or use an environment key.',
             )
           }
-        } catch (err) {
-          importErrors.push(err instanceof Error ? err.message : 'Could not save keys')
+        } catch {
+          importErrors.push(
+            'Could not save the provider settings. Check your connection and retry.',
+          )
         }
       }
-      // Imports that failed are reported but don't hold onboarding hostage —
-      // everything here is redoable from Settings.
-      if (importErrors.length) setStatus(importErrors.join(' · '), 'err')
+      if (!isCurrent(run)) return
+      if (importErrors.length) {
+        reportFailure(importErrors.join(' '))
+        return
+      }
       await writeDefaultsAndComplete(
         deriveDefaultSettings(mode === 'scan' ? found : { ...found, lmStudio: null }, selection),
       )
-      dialogShell.close()
+      if (isCurrent(run)) dialogShell.close()
+    } catch {
+      if (isCurrent(run)) reportFailure('Could not save setup. Please retry.')
     } finally {
-      finishBtn.disabled = false
+      if (isCurrent(run)) {
+        skip.disabled = false
+        envScanBtn.disabled = false
+        finishBtn.disabled = false
+      }
     }
   }
 
@@ -399,7 +449,11 @@ export function mountOnboardingDialog(store: AppStore, api: ApiClient): void {
   envScanBtn.addEventListener('click', () => {
     void scanEnvironment()
   })
-  qsRequired(overlay, '#onboarding-skip').addEventListener('click', () => {
+  skip.addEventListener('click', () => {
+    if (!saveError.hidden && [...saved.values()].some((ids) => ids.size > 0)) {
+      void finishSetup(true)
+      return
+    }
     dialogShell.close()
   })
   const closeBtn = qsRequired(overlay, '#onboarding-close')
@@ -412,6 +466,11 @@ export function mountOnboardingDialog(store: AppStore, api: ApiClient): void {
   // path): dismissal counts as completion so onboarding never shows twice.
   overlay.addEventListener('close', () => {
     lifecycle += 1
+    saved.clear()
+    skip.disabled = false
+    saveError.hidden = true
+    saveError.textContent = ''
+    skip.textContent = 'Skip for now'
     if (!completed) void api.settings.set('onboardingCompleted', true)
     completed = false
     fallback?.lmStudio.destroy()
