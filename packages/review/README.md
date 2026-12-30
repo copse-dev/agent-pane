@@ -288,6 +288,14 @@ container run in Copse — and, finding none, the pipeline reviews read-only (th
 and the challenger over the checkouts, no `run_command`) and says so with exit `3`.
 `--allow-unisolated` is not consent for a foreign diff.
 
+## Optional Studio advisory pass
+
+The [Studio secondary review pilot](../../docs/plans/studio-secondary-review-pilot.md)
+reads a small exact public Copse PR diff as data, without checking out or
+executing the PR. It uses a separately configured loopback Glimmer endpoint.
+It is off by default; its candidate command never posts, and any corroborated
+review is an optional advisory comment, not an approval or gate.
+
 ## Reviewing a pull request on this machine (`copse-review pr`)
 
 `copse-review pr` does on one machine what the CI shell spreads over two jobs, with no

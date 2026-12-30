@@ -1106,6 +1106,10 @@ jobs:
           go version
           "$HOME/.cargo/bin/cargo" --version
           python3 -m pip --version
+      # The standalone Studio helper uses only fake GitHub and ephemeral localhost
+      # fixtures. Run it even when the oracle thins/skips the Node unit suite.
+      - name: Studio secondary review unit tests
+        run: python3 scripts/studio_secondary_review_test.py -v
       # Unit suite under c8 + coverage-baseline.json ratchet (replaces the
       # separate coverage job — same tests, no duplicate npm test run).
       #
