@@ -114,6 +114,32 @@ describe('git changes pane restore affordance (#699)', () => {
     assert.equal(label, 'Restore point for 2 files')
   })
 
+  it('lists the saved paths as text and focuses Cancel before replacing any files', async () => {
+    const paths = ['web/index.ts', 'cli/index.ts', 'a & b/<input>.txt', 'notes with spaces.md']
+    const restoreCalls: RestoreCall[] = []
+    const { listRoot } = mount(
+      makeApi({
+        sessionBackup: { ref: 'refs/copse/backups/1', createdAt: 1, paths },
+        restoreCalls,
+      }),
+    )
+    await settle()
+    listRoot.querySelector<HTMLButtonElement>('.git-changes-restore-btn')?.click()
+    await settle()
+    const dialog = document.querySelector('#confirm-dialog[open]')
+    assert.ok(dialog)
+    const items = dialog.querySelectorAll('[role="listitem"]')
+    assert.deepEqual(
+      Array.from(items, (item) => item.textContent),
+      paths,
+    )
+    assert.equal(dialog.querySelector('input'), null)
+    assert.equal(document.activeElement, dialog.querySelector('.confirm-dialog-cancel'))
+    clickActiveConfirmDialogCancel()
+    await settle()
+    assert.deepEqual(restoreCalls, [])
+  })
+
   it('restores on click after confirmation and re-refreshes', async () => {
     const restoreCalls: RestoreCall[] = []
     const { listRoot } = mount(
@@ -127,6 +153,7 @@ describe('git changes pane restore affordance (#699)', () => {
     assert.ok(btn)
     btn.click()
     await settle()
+    assert.equal(document.querySelector('#confirm-dialog [role="listitem"]')?.textContent, 'a.ts')
     clickActiveConfirmDialogConfirm()
     await settle()
     assert.deepEqual(restoreCalls, [['project-1', 'thread-1', 'refs/copse/backups/1']])

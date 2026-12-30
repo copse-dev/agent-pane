@@ -952,11 +952,24 @@ export function mountGitChangesPane(
     if (!owner || ownerKey !== displayedOwnerKey || !backup || restoreInFlight) return
     const count = backup.paths.length
     const files = count === 1 ? '1 file' : `${String(count)} files`
+    const paths = el('span', {
+      class: 'git-changes-restore-paths',
+      role: 'list',
+      'aria-label': 'Files to restore',
+    })
+    for (const path of backup.paths) {
+      paths.append(el('span', { role: 'listitem' }, path))
+    }
     const confirmed = await showConfirmDialog({
       message: `Restore ${files} from the saved snapshot?`,
-      detail:
+      detail: el(
+        'span',
+        {},
+        paths,
         'This replaces all edits to those files since the snapshot. Copse backs up the current files in Git first. Staged changes stay intact.',
+      ),
       confirmLabel: 'Restore',
+      focusCancel: true,
       danger: true,
     })
     if (!confirmed || activeOwnerKey() !== ownerKey || sessionBackup?.ref !== backup.ref) return
