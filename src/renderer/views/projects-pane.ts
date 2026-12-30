@@ -414,6 +414,36 @@ function automationMenuEntries(
 const GROUP_MENU_ORDER: readonly ThreadGroupMode[] = ['status', 'project', 'none']
 
 export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiClient): () => void {
+  // A project or group update can replace a button. A pending menu request
+  // survives until another interaction cancels it or its project disappears.
+  let pendingProjectMenu: { projectId: string } | null = null
+
+  function currentProjectMenuButton(projectId: string): HTMLButtonElement | null {
+    for (const entry of root.querySelectorAll<HTMLElement>('.project-entry')) {
+      if (entry.dataset['projectId'] === projectId) {
+        return entry.querySelector<HTMLButtonElement>('.project-menu-btn')
+      }
+    }
+    return null
+  }
+
+  function cancelPendingProjectMenu(): void {
+    const pending = pendingProjectMenu
+    if (!pending) return
+    pendingProjectMenu = null
+    const button = currentProjectMenuButton(pending.projectId)
+    if (button) button.disabled = false
+  }
+
+  const cancelProjectMenuOnEscape = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape') cancelPendingProjectMenu()
+  }
+  document.addEventListener('pointerdown', cancelPendingProjectMenu, true)
+  document.addEventListener('click', cancelPendingProjectMenu, true)
+  document.addEventListener('contextmenu', cancelPendingProjectMenu, true)
+  document.addEventListener('keydown', cancelProjectMenuOnEscape, true)
+  window.addEventListener('blur', cancelPendingProjectMenu)
+
   // The sidebar's thread list is narrowed from two rows at its top, as in the prototype:
   // the search field with the Activity bell and "+" beside it, then the project
   // filter and the sort and grouping choice.
@@ -1673,6 +1703,43 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
     return entries
   }
 
+  function projectMenuEntries(project: Project): ContextMenuEntry[] {
+    return [
+      {
+        label: 'Remove from sidebar',
+        onSelect: (): void => {
+          void removeProject(store, api, project.id)
+        },
+      },
+      // Saved sessions live on this computer, so a remote project has none to offer.
+      ...(project.missing || project.sshHost
+        ? []
+        : [
+            {
+              label: 'Import sessions…',
+              onSelect: (): void => {
+                const open = (): void => {
+                  if (store.getState().activeProjectId === project.id) {
+                    openImportSessionsDialog(store, api, {
+                      id: project.id,
+                      name: projectDisplayName(project),
+                    })
+                  }
+                }
+                if (store.getState().activeProjectId === project.id) {
+                  open()
+                  return
+                }
+                void switchProjectAndWait(store, api, project.id)
+                  .then(open)
+                  .catch(() => undefined)
+              },
+            },
+          ]),
+      ...groupMenuEntries(project, store.getState().projectGroups),
+    ]
+  }
+
   /**
    * Rebuild the sidebar from state, then reconcile it into `list` by key
    * (`../dom/keyed-reconcile.ts`). Rows that did not change keep their DOM
@@ -2582,44 +2649,10 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         }
         switchProject(store, api, project.id)
       })
-      const projectMenuEntries: ContextMenuEntry[] = [
-        {
-          label: 'Remove from sidebar',
-          onSelect: (): void => {
-            void removeProject(store, api, project.id)
-          },
-        },
-        // Saved sessions live on this computer, so a remote project has none to offer.
-        ...(project.missing || project.sshHost
-          ? []
-          : [
-              {
-                label: 'Import sessions…',
-                onSelect: (): void => {
-                  const open = (): void => {
-                    if (store.getState().activeProjectId === project.id) {
-                      openImportSessionsDialog(store, api, {
-                        id: project.id,
-                        name: projectDisplayName(project),
-                      })
-                    }
-                  }
-                  if (store.getState().activeProjectId === project.id) {
-                    open()
-                    return
-                  }
-                  void switchProjectAndWait(store, api, project.id)
-                    .then(open)
-                    .catch(() => undefined)
-                },
-              },
-            ]),
-        ...groupMenuEntries(project, projectGroups),
-      ]
       projectRow.addEventListener('contextmenu', (e) => {
         e.preventDefault()
         e.stopPropagation()
-        showContextMenu(e.clientX, e.clientY, projectMenuEntries)
+        showContextMenu(e.clientX, e.clientY, projectMenuEntries(project))
       })
       const menuButton = el(
         'button',
@@ -2633,6 +2666,9 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
         moreHorizontalIcon('ui-icon ui-icon-sm'),
       )
       menuButton.addEventListener('click', () => {
+        cancelPendingProjectMenu()
+        const request = { projectId: project.id }
+        pendingProjectMenu = request
         menuButton.disabled = true
         const state = store.getState()
         void Promise.all([
@@ -2647,10 +2683,18 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
             .catch(() => false),
         ])
           .then(([result, appDetected]) => {
-            if (!menuButton.isConnected) return
-            const rect = menuButton.getBoundingClientRect()
+            if (pendingProjectMenu !== request || !root.isConnected) return
+            const currentProject = store.getState().projects.find((item) => item.id === project.id)
+            const anchor = currentProjectMenuButton(project.id)
+            if (!currentProject || !anchor) return
+            const rect = anchor.getBoundingClientRect()
             const entries: ContextMenuEntry[] = []
-            if (appDetected) {
+            if (
+              appDetected &&
+              !currentProject.missing &&
+              currentProject.path === project.path &&
+              currentProject.sshHost === project.sshHost
+            ) {
               entries.push({
                 label: 'Run app…',
                 onSelect: (): void => {
@@ -2681,20 +2725,23 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
                 },
                 {
                   label: 'New automation…',
-                  disabled: project.missing === true,
+                  disabled: currentProject.missing === true,
                   onSelect: (): void => {
                     openAutomationDialog(store, api, { projectId: project.id, createNew: true })
                   },
                 },
               )
             }
-            showContextMenu(rect.left, rect.bottom, [...entries, ...projectMenuEntries])
+            showContextMenu(rect.left, rect.bottom, [
+              ...entries,
+              ...projectMenuEntries(currentProject),
+            ])
           })
           .catch((error: unknown) => {
-            showErrorToast('Could not load project menu', error)
+            if (pendingProjectMenu === request) showErrorToast('Could not load project menu', error)
           })
           .finally(() => {
-            menuButton.disabled = false
+            if (pendingProjectMenu === request) cancelPendingProjectMenu()
           })
       })
       // Both handlers read the project and, for the group entries in the menu,
@@ -3219,6 +3266,12 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
     actionDisposed = true
     clearInterval(actionRefreshTimer)
     unsubActionRefresh()
+    cancelPendingProjectMenu()
+    document.removeEventListener('pointerdown', cancelPendingProjectMenu, true)
+    document.removeEventListener('click', cancelPendingProjectMenu, true)
+    document.removeEventListener('contextmenu', cancelPendingProjectMenu, true)
+    document.removeEventListener('keydown', cancelProjectMenuOnEscape, true)
+    window.removeEventListener('blur', cancelPendingProjectMenu)
     archivedThreads.hide()
     contentFilter.cancel()
     for (const timer of prBackfillRetryTimers) clearTimeout(timer)
