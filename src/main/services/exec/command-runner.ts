@@ -9,6 +9,8 @@ import { afterSandboxedCommand, spawnInProjectSandbox } from '../../project-sand
 import { envForRendererChildProcess } from './child-process-env.ts'
 import {
   CappedOutputAccumulator,
+  commandStdout,
+  type CommandLogOptions,
   COMMAND_OUTPUT_MAX_BYTES,
   COMMAND_RUNNER_DEFAULT_TIMEOUT_MS,
 } from './subprocess-output-cap.ts'
@@ -27,7 +29,7 @@ export interface CommandResult {
   stderr: string
   code: number
   /**
-   * Whether stdout exceeded `stdoutMaxBytes` and lost content.
+   * Whether stdout exceeded the configured output limit and lost content.
    *
    * The retained string keeps a head and tail around a truncation marker, so
    * a line-oriented listing can still look plausible. Callers that reason
@@ -62,6 +64,8 @@ export interface RunCommandOptions {
   lowPriority?: boolean
   /** Defaults to {@link COMMAND_OUTPUT_MAX_BYTES}. */
   stdoutMaxBytes?: number
+  /** Retain diagnostics in human-readable logs. Machine-readable output stays untouched. */
+  stdoutLog?: CommandLogOptions
   /** Overrides workspace seatbelt rules for this spawn (e.g. sandbox-fs worker). */
   sandboxConfig?: Partial<SandboxRuntimeConfig>
   /**
@@ -219,7 +223,7 @@ function runCommandImpl(
         return
       }
 
-      const stdoutAcc = new CappedOutputAccumulator(stdoutMaxBytes)
+      const stdoutAcc = commandStdout(stdoutMaxBytes, opts.stdoutLog)
       const stderrAcc = new CappedOutputAccumulator(COMMAND_OUTPUT_MAX_BYTES)
       const stdoutDecoder = new StringDecoder('utf8')
       const stderrDecoder = new StringDecoder('utf8')

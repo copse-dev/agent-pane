@@ -146,7 +146,7 @@ export const ghRunViewTool = defineTool({
   name: 'gh_run_view',
   provenance: 'external',
   description:
-    'Fetch the logs of a CI workflow run via GitHub CLI (read-only). Defaults to only the failed steps; long logs are truncated to the tail. Use after gh_run_list to read why a check failed.',
+    'Fetch the logs of a CI workflow run via GitHub CLI (read-only). Defaults to failed steps. Long logs keep the start, end and selected diagnostics. Use after gh_run_list to read why a check failed.',
   parameters: z.object({
     run_id: z.number().int().positive().describe('Workflow run id (databaseId from gh_run_list).'),
     failed_only: z
