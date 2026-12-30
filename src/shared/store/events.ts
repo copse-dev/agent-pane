@@ -52,6 +52,8 @@ export interface StoreEvents {
   thread_status_changed: [threadId: string, status: ThreadStatus]
   agent_activity: [threadId: string, label: string | null]
   threads_changed: []
+  // Selecting the current thread again leaves the active id unchanged.
+  thread_reselected: [threadId: string]
   reviewer_input_open: [requestId: string]
   reviewer_input_jump: [messageId: string, requestId: string]
   // Draft composer text changed for a thread. Kept separate from
