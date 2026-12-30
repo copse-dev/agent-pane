@@ -369,6 +369,59 @@ describe('rendered marker', () => {
     assert.equal(unknown.marker, 'invalidated')
     assert.equal(record(unknown, 'settings-provider-hosts-page-2.png').result?.rendered, null)
   })
+
+  it('counts late native writes from reviewed producers without losing the shard', () => {
+    const specs = [
+      'tests/e2e/browser-permissions.e2e.ts',
+      'tests/e2e/context-wheel.e2e.ts',
+      'tests/e2e/foreground-shell-yield.e2e.ts',
+      'tests/e2e/mcp-validate.e2e.ts',
+      'tests/e2e/mermaid-diagram.e2e.ts',
+      'tests/e2e/native-isolated-workers.e2e.ts',
+    ]
+    const files = baseFiles()
+    for (const spec of specs) files[spec] = readFileSync(spec, 'utf8')
+    // Observed writes via local wrappers, table-driven cases and direct PNG
+    // writers. The observations must be independent of the declaration map.
+    const names = [
+      'browser-permissions-denied.png',
+      'context-wheel-live-running.png',
+      'context-wheel-seeded-30pct.png',
+      'foreground-shell-yield-cancelled.png',
+      'foreground-shell-yield-completed.png',
+      'foreground-shell-yield-deadline.png',
+      'foreground-shell-yield-failed.png',
+      'foreground-shell-yield-running.png',
+      'mcp-native-profile-error.png',
+      'mcp-native-simulator-creation-error.png',
+      'mermaid-preview-attacker-guest.png',
+      'native-isolated-worker-preparation.png',
+      'native-isolated-workers-cancelled-clean.png',
+      'native-isolated-workers-cancelled-dirty.png',
+      'native-isolated-workers-running.png',
+      'native-isolated-workers.png',
+    ]
+    const pngs = Object.fromEntries(
+      names.map((name) => [name, { bytes: name, mtimeMs: MARKER_MS + 1 }]),
+    )
+    const records = build({ files, specs, pngs })
+    assert.equal(records.marker, 'valid')
+    for (const name of names) assert.equal(record(records, name).result?.rendered, true, name)
+
+    const unknown = build({
+      files,
+      specs,
+      pngs: { ...pngs, 'unexpected.png': { bytes: 'unknown', mtimeMs: MARKER_MS + 1 } },
+    })
+    assert.equal(unknown.marker, 'invalidated')
+    for (const name of names) assert.equal(record(unknown, name).result?.rendered, null, name)
+
+    // Moving even one producer off its audited source revokes the declaration.
+    const changed = 'tests/e2e/context-wheel.e2e.ts'
+    files[changed] = readFileSync(changed, 'utf8') + '\n'
+    assert.equal(build({ files, specs, pngs }).marker, 'invalidated')
+  })
+
   it('marks PNGs written after the marker as rendered', () => {
     const records = build()
     assert.equal(records.marker, 'valid')
