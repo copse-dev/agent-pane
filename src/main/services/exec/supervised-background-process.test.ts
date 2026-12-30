@@ -11,6 +11,7 @@ import { FileSupervisedTaskStore } from '../supervisor/task-store.ts'
 import { listBackgroundProcesses, stopAllBackgroundProcesses } from './background-process.ts'
 import {
   hasBackgroundCompletionWake,
+  hasSupervisedBackgroundWorkForThread,
   hasThreadBackgroundProcesses,
   installBackgroundProcessSupervisor,
   runWithBackgroundProcessSupervisor,
@@ -157,6 +158,7 @@ describe('supervised background processes', () => {
       // Still the thread's while the line is down and the host may run it.
       mirror.lost(4242)
       assert.equal(hasThreadBackgroundProcesses(OWNER), true)
+      assert.equal(hasSupervisedBackgroundWorkForThread(OWNER), true)
       mirror.replace([{ ...hosted, state: 'completed' }])
       assert.equal(hasThreadBackgroundProcesses(OWNER), false)
     } finally {
