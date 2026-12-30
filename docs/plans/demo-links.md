@@ -2,7 +2,8 @@
 
 **Status: Active.** PR [#989](https://github.com/copse-dev/agent-pane/pull/989) implements the
 browser build, total mock API, initial shared scenarios, CI execution, and the first two geometry
-migrations. The gallery and broader fixture picker remain follow-up work.
+migrations. The [optional gallery](../demo-walkthrough.md#choose-an-example)
+opens the shared examples for review. Further fixture migrations remain separate.
 
 Build the renderer as a static web page backed by a mock API, so a UI change
 can be reviewed as a **shareable demo link** — interactive, both themes, live
@@ -76,32 +77,26 @@ found:
   shared module (`tests/fixtures/` or `src/shared/fixtures/`) consumed by both
   the e2e seeding path (explode to disk, unchanged behavior) and `demo-api`
   (served in-memory).
-- A scenario index page: `dist/demo/?scenario=git-changes` selects the seeded
-  state; the bare URL lists all scenarios. Theme/layout toggles included —
-  one deploy demos dark/light and portrait.
+- `?scenario=activity-home` selects a seeded state. The gallery at `?gallery=1`
+  lists all shared scenarios and supports light, dark and portrait previews.
+  The bare URL keeps the existing walkthrough so saved demo links still work.
 
 ### M2 — interactive playback
 
-- Run `MockLLMProvider` + mock scripts inside `demo-api`'s agent namespace so
-  the composer works: typed prompts match `when:` patterns and stream the
-  scripted response through the real `agent.onChunk` path. This reuses the
-  existing scripts verbatim (e.g. the one in
-  `tests/e2e/mock-script-multiturn.e2e.ts`).
+The [demo API](../../src/renderer/demo/demo-api.ts) replays a recorded turn
+when the typed prompt matches the scenario. It sends chunks through
+`agent.onChunk` and uses the stub reply for other prompts. The
+[replay tests](../../src/renderer/demo/demo-api.test.ts) also cover file edits.
+Running arbitrary multi-turn `MockLLMProvider` scripts from the desktop
+suite in the browser is still a separate task.
 
 ### M3 — deploy
 
-- **Main-branch gallery first**: extend `pages.yml` to build `--demo` and
-  publish under `copse.dev/demo/`. Trivial, trusted content only.
-- **Per-PR previews are specified separately in
-  [demo-links-per-pr-previews.md](demo-links-per-pr-previews.md).** GitHub Pages
-  allows one deployment per repo, so per-PR means either subdirectory-per-PR
-  rebuilds of the whole site, an external preview host (Cloudflare Pages), or a
-  downloadable artifact linked from the existing sticky screenshot comment
-  (`<!-- copse-e2e-screenshots -->` in `ci.yml`'s `commit-screenshots` job).
-  Deploying bundles built from untrusted PR branches to copse.dev is also a
-  real security/phishing consideration. The follow-up plan resolves this in
-  favour of the **Pages subdirectory** approach (`copse.dev/pr-<n>/`, same-repo
-  PRs only) with the downloadable artifact as the fork-PR fallback.
+The [demo workflow](../../.github/workflows/demo-preview.yml) publishes the
+main build at `copse.dev/demo/main/`. For an open same-repository PR, the
+`demo-preview` label opts in to `copse.dev/demo/pr-<n>/`. Both builds can use
+the optional `?gallery=1` link. See the [preview plan](demo-links-per-pr-previews.md)
+for the publishing rules and the remaining fork fallback.
 
 ### M4 — browser test tier (wdio, not Playwright)
 
@@ -151,9 +146,9 @@ evals (`wdio.eval.conf.ts`). `docs/testing-strategy.md` gains a row:
 ## Milestone summary
 
 - **M0** demo build target + total mock `ApiClient` — implemented in #989.
-- **M1** shared scenario data — initial fixtures in #989; picker page remains.
-- **M2** in-browser mock-script playback (interactive demos).
-- **M3** copse.dev/demo gallery from main; per-PR distribution decided
-  separately (artifact link is the default).
+- **M1** shared scenario data and optional picker are implemented. The index
+  uses the same scenarios as the direct links and the browser tests.
+- **M2** recorded turns play in the browser. Desktop script parity remains open.
+- **M3** main and opted-in PR demos use the same static build.
 - **M4** wdio Chromium demo-test config + CI integration — initial two migrations in #989;
   broaden only after the runner-scale soak.

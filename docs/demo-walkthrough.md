@@ -12,6 +12,22 @@ flipping from running to done, and the usage footer all animate because they are
 doing their normal job. If the transcript looks wrong in the demo, it looks wrong
 in the app.
 
+## Choose an example
+
+Build with `pnpm run build:demo` and serve `dist/demo/`. Add `?gallery=1` to the
+demo URL to browse the examples. Search by name or scenario ID and press Enter
+to open the first match. On a phone, use **Scenarios** to switch between the
+list and the example.
+
+Share the address bar link to keep the picker, theme and preview width. For
+example, `?gallery=1&scenario=activity-home&theme=light&width=portrait` opens
+Activity at up to 390 × 844 pixels. Changing width keeps the example running.
+Changing theme restarts it. The search text stays out of the link.
+
+**Open full size** opens the current example directly in another tab. The bare
+URL still plays the landing walkthrough. Embedded demos skip the picker, even
+when a gallery link is used.
+
 ## The moving parts
 
 | File                                | Role                                                          |
