@@ -45,6 +45,7 @@ import { CHARS_PER_TOKEN } from '@copse/agent/token-estimate.ts'
 import {
   ACP_CANCEL_GRACE_MS,
   cancelAgentInitiatedTurn,
+  configOptionsFrom,
   getAcpSessionModelCatalog,
   runAcpSessionPrompt,
   willSandboxAcpAgent,
@@ -1169,8 +1170,15 @@ async function runAcpAgentTurn(
         if (catalog && (agent.modelsProbedAt ?? -1) < catalog.observedAt) {
           void rememberAcpCatalog(
             agent,
-            { models: catalog.models, modes: null },
+            {
+              models: catalog.models,
+              modes: null,
+              ...(canonicalAcpAgentId(agent.id) === 'codex-acp'
+                ? { configOptions: configOptionsFrom(entry.open.session.response) }
+                : {}),
+            },
             catalog.observedAt,
+            'session',
           ).catch(() => undefined)
         }
       }

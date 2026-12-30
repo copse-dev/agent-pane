@@ -69,6 +69,7 @@ export async function rememberAcpCatalog(
   agent: AcpAgentConfig,
   selectors: AcpAgentProbe,
   observedAt: number,
+  source: 'probe' | 'session' = 'probe',
 ): Promise<boolean> {
   const models = selectors.models?.choices
   // Incomplete handshakes and empty/missing catalogs aren't authoritative.
@@ -78,6 +79,22 @@ export async function rememberAcpCatalog(
     current.map((candidate) => {
       if (!sameLaunch(candidate, agent) || (candidate.modelsProbedAt ?? -1) >= observedAt)
         return candidate
+      // Live Codex session modes can reflect a particular workspace's policy.
+      // Only refresh the model and its effort list, including removal of a
+      // previously advertised effort. Preserve the other probed selectors.
+      let options = selectors.configOptions
+      if (source === 'session' && options && canonicalAcpAgentId(agent.id) === 'codex-acp') {
+        options = [
+          ...(candidate.availableConfigOptions ?? []).filter(
+            (option) => option.category !== 'model' && option.configId !== 'reasoning_effort',
+          ),
+          ...options.filter(
+            (option) =>
+              option.category === 'model' ||
+              (option.configId === 'reasoning_effort' && option.category === 'thought_level'),
+          ),
+        ]
+      }
       applied = true
       return {
         ...candidate,
@@ -85,9 +102,7 @@ export async function rememberAcpCatalog(
         ...(selectors.modes?.choices.length
           ? { availablePermissionModes: selectors.modes.choices }
           : {}),
-        ...(selectors.configOptions?.length
-          ? { availableConfigOptions: selectors.configOptions }
-          : {}),
+        ...(options?.length ? { availableConfigOptions: options } : {}),
         modelsProbedAt: observedAt,
       }
     }),

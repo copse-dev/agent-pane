@@ -338,17 +338,30 @@ export function modelSelectorFrom(response: {
   return { configId: option.configId, currentValue: option.currentValue, choices }
 }
 
-type AcpSessionModelObservation = { models: AcpModelSelector; observedAt: number }
+type AcpSessionModelObservation = {
+  models: AcpModelSelector
+  reasoning: AcpConfigOption | undefined
+  observedAt: number
+}
 const observedModelCatalogs = new WeakMap<ManagedAcpSession, AcpSessionModelObservation>()
 
 function observeAcpSessionModelCatalog(session: ManagedAcpSession): void {
   const models = modelSelectorFrom(session.response)
   if (!models?.choices.length) return
   const previous = observedModelCatalogs.get(session)
-  // Current choice, unrelated config, and repeated echoes are not new catalogue
-  // evidence. Compare labels and descriptions too: aliases can gain a version.
-  if (previous && isDeepStrictEqual(previous.models.choices, models.choices)) return
-  observedModelCatalogs.set(session, { models, observedAt: Date.now() })
+  // Codex advertises effort choices for the active model only. A change to
+  // that offer matters even if the list of model IDs is identical.
+  const reasoning = configOptionsFrom(session.response).find(
+    (option) => option.configId === 'reasoning_effort' && option.category === 'thought_level',
+  )
+  if (
+    previous &&
+    isDeepStrictEqual(previous.models.choices, models.choices) &&
+    isDeepStrictEqual(previous.reasoning?.choices, reasoning?.choices) &&
+    (!reasoning || previous.models.currentValue === models.currentValue)
+  )
+    return
+  observedModelCatalogs.set(session, { models, reasoning, observedAt: Date.now() })
 }
 
 /** Capture actual catalogue evidence, never the time a later turn reused it. */
@@ -497,16 +510,16 @@ async function applyConfigOptions(
 ): Promise<Record<string, string>> {
   const next = { ...applied }
   if (!desired) return next
-  const advertised = configOptionsFrom(session.response)
-  if (advertised.length === 0) return next
   for (const [configId, value] of Object.entries(desired)) {
     if (configId === omitConfigId) continue
+    // Each acknowledgement can replace the entire offer. A model switch
+    // may also reset an effort we previously applied on this session.
+    const advertised = configOptionsFrom(session.response)
     const option = advertised.find((entry) => entry.configId === configId)
-    // An explicit per-turn model may have superseded a previously applied
-    // stored model. Only reuse that memo when the adapter still agrees.
     if (
       applied[configId] === value &&
-      (option?.category !== 'model' || option.currentValue === value)
+      ((option?.category !== 'model' && option?.category !== 'thought_level') ||
+        option.currentValue === value)
     )
       continue
     const inEffect = await applyConfigOption(connection, session, advertised, configId, value)

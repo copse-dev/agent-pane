@@ -40,8 +40,13 @@ export const ACP_MODE_GROUP_ID = '__acp_session_mode__'
  * category — models are already the picker's own list, and offering them twice
  * would let the two disagree.
  */
-export function acpOptionGroupsFor(agent: AcpAgentConfig, agentManaged = false): AcpOptionGroup[] {
+export function acpOptionGroupsFor(
+  agent: AcpAgentConfig,
+  agentManaged = false,
+  model = agent.model,
+): AcpOptionGroup[] {
   const groups: AcpOptionGroup[] = []
+  const offeredModel = agent.availableConfigOptions?.find((option) => option.category === 'model')
   for (const option of agent.availableConfigOptions ?? []) {
     if (
       option.category === 'model' ||
@@ -49,11 +54,21 @@ export function acpOptionGroupsFor(agent: AcpAgentConfig, agentManaged = false):
       option.choices.length < 2
     )
       continue
+    // A Codex effort list describes one model, never the whole account.
+    if (
+      canonicalAcpAgentId(agent.id) === 'codex-acp' &&
+      option.category === 'thought_level' &&
+      model &&
+      offeredModel?.currentValue !== model
+    )
+      continue
+    const saved = agent.configOptions?.[option.configId]
     groups.push({
       id: option.configId,
       kind: 'config',
       label: option.name || acpConfigCategoryLabel(option.category),
-      currentValue: agent.configOptions?.[option.configId] ?? option.currentValue,
+      currentValue:
+        option.choices.find((choice) => choice.value === saved)?.value ?? option.currentValue,
       choices: option.choices,
     })
   }
@@ -104,7 +119,7 @@ export async function loadAcpOptionGroups(
   const selectedId = canonicalAcpAgentId(selection.id)
   const agent = (await readAgents(api)).find((candidate) => candidate.id === selectedId)
   if (!agent?.enabled) return null
-  const groups = acpOptionGroupsFor(agent, agentManaged)
+  const groups = acpOptionGroupsFor(agent, agentManaged, selection.model)
   return groups.length > 0 ? { agentId: agent.id, groups } : null
 }
 
