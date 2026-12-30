@@ -77,6 +77,8 @@ export const reviewCompletionSchema = z.object({
   checked: z.string().trim().min(8).max(800),
   /** Anything material the reviewer could not settle; use "Nothing" when there was none. */
   couldNotVerify: z.string().trim().min(2).max(800),
+  /** Material UX vs. protection choice for the product owner, not an approval. */
+  productTradeoff: z.string().trim().min(12).max(800).optional(),
 })
 export type ReviewCompletion = z.infer<typeof reviewCompletionSchema>
 
@@ -104,7 +106,18 @@ const dispositionSchema = z.discriminatedUnion('status', [
 
 type Suspicion = z.infer<typeof suspicionSchema> & { readonly id: string }
 
+function boundedAttestation(text: string): string {
+  if (text.length <= 800) return text
+  const end = text.charCodeAt(798)
+  const cut = end >= 0xd800 && end <= 0xdbff ? 798 : 799
+  return `${text.slice(0, cut)}…`
+}
+
 const reviewClosureSchema = reviewCompletionSchema.extend({
+  // Older or local models may ignore the tool's advertised size bound. Allow
+  // over-long attestations through validation, then normalise what we retain.
+  checked: z.string().trim().min(8),
+  couldNotVerify: z.string().trim().min(2),
   dispositions: z.array(dispositionSchema).max(20).optional().default([]),
   /** Findings not already emitted through report_finding, carried by the final attestation. */
   findings: z.array(candidateFindingSchema).max(20).optional().default([]),
@@ -205,6 +218,13 @@ function finishReviewTool(requireFindings: boolean): LLMTool {
           minLength: 2,
           maxLength: 800,
           description: 'Material uncertainty or unverified work; use "Nothing" when there was none',
+        },
+        productTradeoff: {
+          type: 'string',
+          minLength: 12,
+          maxLength: 800,
+          description:
+            'UX sanity only: material user friction versus a security or consent benefit that needs an owner decision. State frequency, what is protected, and the decision; omit if not applicable.',
         },
         findings: {
           type: 'array',
@@ -864,7 +884,19 @@ export function createReviewerToolExecutor(host: ReviewerToolHost): ReviewerTool
           throw err
         }
         reported.push(...closureFindings)
-        completion = { checked: input.checked, couldNotVerify: input.couldNotVerify }
+        const unresolved = input.dispositions
+          .filter((disposition) => disposition.status === 'unresolved')
+          .map((disposition) => disposition.id)
+        const notes = unresolved.length > 0 ? `Unresolved: ${unresolved.join(', ')}. ` : ''
+        completion = {
+          checked: boundedAttestation(input.checked),
+          couldNotVerify: boundedAttestation(
+            input.couldNotVerify.length > 800 ? notes + input.couldNotVerify : input.couldNotVerify,
+          ),
+          ...(input.productTradeoff === undefined
+            ? {}
+            : { productTradeoff: input.productTradeoff }),
+        }
         completionError = null
         return 'Review completion recorded. Stop now.'
       }

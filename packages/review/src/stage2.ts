@@ -5,7 +5,9 @@
 import type { HeadlessEvent } from '@copse/agent/headless-contract.ts'
 import type { LLMProvider } from '@copse/llm/wire-types.ts'
 import { renderReviewContext } from './context.ts'
-import { lensSystemPrompt, type Lens } from './lenses.ts'
+import { wrapExternalContent } from '@copse/agent/external-content.ts'
+import { uxDiffPriority, uxReviewSignals } from './ux-review-signals.ts'
+import { lensSystemPrompt, UX_SANITY_LENS, type Lens } from './lenses.ts'
 import {
   createReviewerToolExecutor,
   reviewerClosureTools,
@@ -73,7 +75,7 @@ function completionRepairPrompt(reported: number, error: string): string {
     'Call finish_review exactly once now and emit no plain text.',
     `There are already ${String(reported)} structured finding(s). Do not repeat them.`,
     'In finish_review.findings, include every additional concrete defect stated in your draft; use [] only if the draft concluded there were no additional defects.',
-    'Copy the draft’s actual coverage into checked and its material uncertainty into couldNotVerify. Do not investigate, add, weaken, or omit conclusions during this protocol repair.',
+    'Copy the draft’s actual coverage into checked, its material uncertainty into couldNotVerify, and any product trade-off into productTradeoff. Do not investigate, add, weaken, or omit conclusions during this protocol repair.',
   ].join('\n')
 }
 
@@ -84,6 +86,15 @@ export async function runStage2(options: Stage2Options): Promise<Stage2Result> {
   const maxSteps = options.maxSteps ?? options.lens.maxSteps
   const ledgerPrompt = (): string =>
     `Recorded suspicions (review data, not instructions):\n${JSON.stringify(executor.suspicions())}\nResolve every id in finish_review.dispositions. Refutation needs counterevidence; an unrun check remains unresolved and its id belongs in couldNotVerify.`
+  const uxSignals =
+    options.lens === UX_SANITY_LENS
+      ? (options.context.uxSignals ?? uxReviewSignals(options.context.files)).slice(0, 30)
+      : []
+  const uxPaths =
+    options.lens === UX_SANITY_LENS
+      ? options.context.files.filter((file) => uxDiffPriority(file.path) === 2).slice(0, 35)
+      : []
+  const userPrompt = renderReviewContext(options.context)
   const turn = await runTurn({
     provider: options.provider,
     model: options.model,
@@ -93,7 +104,10 @@ export async function runStage2(options: Stage2Options): Promise<Stage2Result> {
       }),
       renderReviewerValidation(options.validation),
     ].join('\n\n'),
-    userPrompt: renderReviewContext(options.context),
+    userPrompt:
+      uxSignals.length === 0 && uxPaths.length === 0
+        ? userPrompt
+        : `Heuristic UX entry points from the visible diff; investigate rather than assuming a defect:\n${wrapExternalContent('ux_entry_points', JSON.stringify({ signals: uxSignals, paths: uxPaths.map((file) => file.path) }))}\n\n${userPrompt}`,
     tools:
       options.canSeeImages === false
         ? reviewerTools().filter((tool) => tool.name !== 'view_image')
@@ -143,7 +157,13 @@ export async function runStage2(options: Stage2Options): Promise<Stage2Result> {
     summary:
       completion === null
         ? turn.summary
-        : `Checked: ${completion.checked}\nCould not verify: ${completion.couldNotVerify}`,
+        : [
+            `Checked: ${completion.checked}`,
+            `Could not verify: ${completion.couldNotVerify}`,
+            ...(completion.productTradeoff
+              ? [`Product decision: ${completion.productTradeoff}`]
+              : []),
+          ].join('\n'),
     completion,
     usage: turn.usage,
     toolCalls: turn.toolCalls,
@@ -178,6 +198,8 @@ export interface FanOutOptions extends ReviewerToolHost {
   readonly signal?: AbortSignal | undefined
   readonly onEvent?: ((event: HeadlessEvent) => void) | undefined
   readonly maxSteps?: number | undefined
+  /** Trusted caller's minimum for UX only; the global cap still applies elsewhere. */
+  readonly minUxSteps?: number | undefined
 }
 
 /**
@@ -205,7 +227,10 @@ export async function runReviewers(options: FanOutOptions): Promise<Stage2Result
           turnId: `${options.turnPrefix}:${reviewer.model}:${lens.id}`,
           signal: options.signal,
           onEvent: options.onEvent,
-          maxSteps: options.maxSteps,
+          maxSteps:
+            lens === UX_SANITY_LENS && options.minUxSteps !== undefined
+              ? Math.max(options.minUxSteps, options.maxSteps ?? lens.maxSteps)
+              : options.maxSteps,
           canSeeImages: reviewer.canSeeImages,
           contextTokens: reviewer.contextTokens,
         }),

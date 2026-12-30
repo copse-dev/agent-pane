@@ -55,6 +55,9 @@ inputs:
     description: Caller workflow token for PR reads and fallback publishing
     required: true
 outputs:
+  verdict:
+    description: Required Copse inference verdict for this run (empty when not executed)
+    value: ${{ steps.required-review.outputs.verdict }}
   summary-artifact-id:
     description: Immutable rendered summary artifact ID
     value: ${{ steps.summary-upload.outputs.artifact-id }}
@@ -110,6 +113,7 @@ runs:
         private-key: ${{ inputs.app-private-key }}
         permission-pull-requests: write
     - name: Review and publish findings
+      id: review
       if: ${{ steps.prepare.outputs.ready == 'true' }}
       shell: bash
       env:
@@ -166,6 +170,9 @@ runs:
           review_base_url="https://api.scaleway.ai/${SCW_DEFAULT_PROJECT_ID}/v1"
           echo '::notice::Copse Reviewer is using an explicit Scaleway project endpoint'
         fi
+        if test "$COPSE_REVIEW_PREPARATION" = copse-pnpm && test "$REVIEW_LENSES" != all; then
+          REVIEW_LENSES="correctness,ux-sanity,$REVIEW_LENSES"
+        fi
         review_args=()
         if test -n "$review_base_url"; then review_args+=(--base-url "$review_base_url"); fi
         if test -n "$REVIEW_FEEDBACK_LABEL"; then review_args+=(--feedback-label "$REVIEW_FEEDBACK_LABEL"); fi
@@ -191,6 +198,13 @@ runs:
           --json "$RUNNER_TEMP/copse-review-findings/report.json" \
           --sarif "$RUNNER_TEMP/copse-review-findings/report.sarif" \
           --events "$RUNNER_TEMP/copse-review-findings/events.jsonl"
+    - name: Evaluate the required Copse inference result
+      id: required-review
+      if: ${{ steps.prepare.outputs.ready == 'true' && inputs.preparation == 'copse-pnpm' && steps.review.outcome == 'success' }}
+      shell: bash
+      env:
+        COPSE_REVIEW_REQUEST: ${{ inputs.request }}
+      run: node "$COPSE_REVIEWER_ROOT/packages/review/ci/required-review.mts"
     - uses: actions/upload-artifact@v7
       if: ${{ always() && steps.prepare.outputs.ready == 'true' }}
       with:

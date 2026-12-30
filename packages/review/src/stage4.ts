@@ -108,6 +108,11 @@ function describeFinding(finding: Finding, context: ReviewContext): string {
     `Finding under verification (class ${finding.class}, severity ${finding.severity}, reviewer confidence ${finding.confidence}):`,
     `  at ${where}`,
     `  claim: ${finding.claim}`,
+    ...([...finding.provenance.raisedBy, ...finding.provenance.corroboratedBy].some(
+      (reviewer) => reviewer.lens === 'ux-sanity',
+    )
+      ? ['  Review lens: UX sanity (interaction regression).']
+      : []),
     `  reviewer's reason: ${finding.verdict.reason}`,
     ...(commands.length > 0
       ? ['  commands the reviewer ran:', ...commands.map((c) => `    ${c}`)]
@@ -134,6 +139,7 @@ const CHALLENGER_SYSTEM = [
   '',
   'The burden of proof is on the finding. Call verdict with refuted when you can show, from specific lines or from a command’s output, that the claim is wrong (the case is handled elsewhere, the caller cannot pass that input, the behaviour is intended and tested, the lines are not reached). Call verdict with stands only when you actively confirmed the defect yourself. Call verdict with undetermined when you could neither refute nor confirm. Never agree by default.',
   'Independently test every necessary premise of the claim: a reachable trigger, the changed behaviour, and the stated effect. For security findings identify the attacker, its existing authority, and the additional authority or access obtained; follow the actual process and sandbox boundaries. Access to a token or a tunnel alone does not establish a privilege increase. A synthetic probe must represent a supported reachable scenario; state any required coincidences or assumptions.',
+  'For an interaction regression raised by UX sanity, intent or tests showing the new flow works as coded are not counterevidence to user cost. Check the before/after path, its frequency, established UI patterns and whether the interruption is needed to maintain the security or consent boundary. Do not substitute personal taste or a proposal that weakens that boundary.',
   'Read historical findings together with their linked responses, then inspect current source. An earlier Copse verdict is not independent evidence. Address rebuttals with new evidence before repeating a disputed finding; neither a reply nor thread resolution proves a fix. Verify platform API semantics against installed manuals or authoritative repository/dependency documentation; an unavailable platform is uncertainty, not proof that an API is invalid.',
   'Do not retain unsupported parts of a claim. If the finding or its explanation overstates the effect, explicitly identify the unsupported part and the narrower effect established by evidence in your verdict reason. Missing tools, checker crashes and setup errors do not demonstrate the product defect.',
   '',

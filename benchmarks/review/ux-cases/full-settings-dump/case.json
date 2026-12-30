@@ -1,0 +1,23 @@
+{
+  "id": "full-settings-dump",
+  "description": "Reduced Copse interaction fixture; not a native screenshot or a full PR replay.",
+  "truth": [
+    {
+      "id": "full-settings-dump",
+      "class": "contract",
+      "anchors": [
+        {
+          "path": "src/main/settings-consent.cjs",
+          "startLine": 2,
+          "endLine": 3
+        }
+      ],
+      "claimSignals": [
+        ["settings", "setting"],
+        ["whole", "full", "entire", "cached"],
+        ["dialog", "confirmation", "pages"]
+      ],
+      "note": "An unbounded complete list, rather than the changed setting, becomes the confirmation detail; old data and cache entries consume entire pages."
+    }
+  ]
+}

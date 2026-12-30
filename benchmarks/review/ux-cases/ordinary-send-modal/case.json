@@ -1,0 +1,23 @@
+{
+  "id": "ordinary-send-modal",
+  "description": "Reduced Copse interaction fixture; not a native screenshot or a full PR replay.",
+  "truth": [
+    {
+      "id": "ordinary-send-modal",
+      "class": "contract",
+      "anchors": [
+        {
+          "path": "src/main/send.cjs",
+          "startLine": 2,
+          "endLine": 3
+        }
+      ],
+      "claimSignals": [
+        ["send", "message"],
+        ["window", "modal", "dialog", "review"],
+        ["every", "ordinary", "each"]
+      ],
+      "note": "The main-owned send function unconditionally awaits review of the same message rather than limiting it to a changed trust boundary."
+    }
+  ]
+}

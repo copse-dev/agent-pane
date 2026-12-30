@@ -1,0 +1,6 @@
+{
+  "commands": {
+    "prepare": null,
+    "typecheck": ["node", "--check", "src/main/send.cjs"]
+  }
+}
