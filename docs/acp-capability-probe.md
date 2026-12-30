@@ -59,7 +59,7 @@ updates the agent pushes on connect):
 | Identity | protocol version, agent/adapter name + version (`agentInfo`)                        |
 | Sessions | `loadSession`, `session/resume`, `list`, `delete`, `close`, `fork`†, addl. dirs     |
 | Prompt   | image, audio, embedded-context content support                                      |
-| MCP      | http, sse, acp† transports the agent accepts on `session/new`                       |
+| MCP      | stdio, http, sse, acp† transports the agent accepts on `session/new`                |
 | Modes    | advertised session modes and the current one                                        |
 | Models   | the `category: "model"` selector — count and current default                        |
 | Auth     | advertised authentication methods                                                   |
@@ -90,14 +90,19 @@ count — this is the record for spotting what a vendor adapter tunnels through
 fake agent** with controllable capabilities, so the extraction is verified in CI
 with no agent installed.
 
-## Protocol version (v1 today)
+## Protocol version
 
-The probe is a **v1 client** — it requests the SDK's `PROTOCOL_VERSION` (1) in
-`initialize`, and by ACP's version negotiation every agent answers v1. The
-`--protocol <n>` flag sets the requested version and the report records
-requested-vs-negotiated (flagging a downgrade), which is the forward hook for
-**ACP v2** — an unstable draft no shipping agent speaks yet. What v2 changes and
-where it lands is tracked in [`docs/acp-v2-readiness.md`](acp-v2-readiness.md).
+The default is v1. To opt into Preview, name one or more installed agents.
+
+```sh
+npm run probe:acp -- --protocol 2 --agent codex-acp --agent claude-acp --no-write
+```
+
+Preview sends v2 `info` and `capabilities` and reads `session/new` without a
+prompt. An explicit v1 reply starts a fresh v1 probe and the report shows the
+downgrade. Preview cannot be combined with the v1-only `--continuity` trials.
+See [ACP v2 readiness](acp-v2-readiness.md#opt-in-preview-probe) for the
+difference between advertised capabilities and runtime behavior.
 
 ## Tier 2 — behavioural probe (`npm run probe:acp:behavior`)
 

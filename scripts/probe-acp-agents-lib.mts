@@ -105,6 +105,11 @@ function envFor(envHints: readonly string[] | undefined): Record<string, string>
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2))
+  if (args.protocolVersion === 2 && (!args.agents.length || args.continuity)) {
+    throw new Error(
+      'Preview requires explicit --agent selections and does not support --continuity',
+    )
+  }
   const cwd = process.cwd()
 
   const catalog = args.agents.length

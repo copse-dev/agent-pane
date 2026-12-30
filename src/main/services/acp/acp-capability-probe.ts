@@ -72,6 +72,7 @@ export interface AcpCapabilitySnapshot {
   promptEmbeddedContext: boolean
 
   // MCP transports the agent will accept over `session/new` (McpCapabilities).
+  mcpStdio: boolean
   mcpHttp: boolean
   mcpSse: boolean
   /** UNSTABLE in the spec. */
@@ -117,7 +118,7 @@ export interface AcpCapabilitySnapshot {
   metaKeys: string[]
 
   /** The full, verbatim `AgentCapabilities` object, for the JSON snapshot. */
-  rawAgentCapabilities: AgentCapabilities | null
+  rawAgentCapabilities: AgentCapabilities | Record<string, unknown> | null
 }
 
 /** The result of probing one agent: either a snapshot, or the error that broke it. */
@@ -174,11 +175,7 @@ export interface AcpProbeOptions {
   /** Overall timeout for the whole probe before the agent is killed. Default 20s. */
   timeoutMs?: number
   /**
-   * Protocol version to request in `initialize`. Defaults to the SDK's
-   * `PROTOCOL_VERSION`. This is the forward hook for ACP v2: once the pinned SDK
-   * can speak a newer protocol, bumping this (via `--protocol`) probes it with no
-   * other change. Today the SDK is v1-only, so a higher value just reveals how
-   * each agent negotiates a newer request down.
+   * Defaults to v1. An explicit 2 opts into Preview for this probe alone.
    */
   protocolVersion?: number
   /** Transport injection point so tests can wire an in-process agent. */
@@ -278,6 +275,7 @@ export function extractCapabilitySnapshot(
     promptAudio: prompt?.audio === true,
     promptEmbeddedContext: prompt?.embeddedContext === true,
 
+    mcpStdio: true, // v1 baseline, explicit marker in Preview
     mcpHttp: mcp?.http === true,
     mcpSse: mcp?.sse === true,
     mcpAcp: mcp?.acp === true,
@@ -402,26 +400,36 @@ export async function probeAgentCapabilities(
   }
 
   let transport: { stream: Stream; dispose: () => void } | null = null
-  // Mutated only inside the timeout closure, so a plain `let` would be
-  // control-flow-narrowed to `false` at the read site below. An object property
-  // keeps its declared type across the async boundary.
-  const state = { timedOut: false }
+  const timeout = new AbortController()
   const timer = setTimeout(() => {
-    state.timedOut = true
+    timeout.abort()
     transport?.dispose()
   }, timeoutMs)
 
   try {
     transport = await createTransport(config)
+    timeout.signal.throwIfAborted()
+    if (requestedProtocolVersion === 2) {
+      const { probePreview } = await import('./acp-preview-probe.ts')
+      const preview = await probePreview(transport.stream, config.cwd, settleMs, timeout.signal)
+      timeout.signal.throwIfAborted()
+      if (preview) return { ...base, ok: true, snapshot: preview }
+      transport.dispose()
+      transport = await createTransport(config)
+      timeout.signal.throwIfAborted()
+    }
     const app = client({ name: 'copse-probe' })
       .onRequest(methods.client.fs.readTextFile, UNSUPPORTED('fs/read_text_file'))
       .onRequest(methods.client.fs.writeTextFile, UNSUPPORTED('fs/write_text_file'))
 
     const snapshot = await app.connectWith(transport.stream, async (ctx) => {
       const init = await ctx.request(methods.agent.initialize, {
-        protocolVersion: requestedProtocolVersion,
+        protocolVersion:
+          requestedProtocolVersion === 2 ? PROTOCOL_VERSION : requestedProtocolVersion,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
       })
+      if (init.protocolVersion !== PROTOCOL_VERSION)
+        throw new Error('Expected ACP v1 initialize response')
       return ctx.buildSession(config.cwd).withSession(async (session) => {
         const observed = await drainUpdates(() => session.nextUpdate(), settleMs)
         // Best-effort tidy close; the process is killed in `finally` regardless.
@@ -432,7 +440,9 @@ export async function probeAgentCapabilities(
 
     return { ...base, ok: true, snapshot }
   } catch (err) {
-    const reason = state.timedOut ? `timed out after ${String(timeoutMs)}ms` : errorMessage(err)
+    const reason = timeout.signal.aborted
+      ? `timed out after ${String(timeoutMs)}ms`
+      : errorMessage(err)
     return { ...base, ok: false, error: reason }
   } finally {
     clearTimeout(timer)

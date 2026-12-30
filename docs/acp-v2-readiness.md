@@ -96,42 +96,28 @@ tracking is automated rather than a periodic manual re-check of npm; see
 > (`scripts/acp-v2-watch.test.ts`): the main entry is `PROTOCOL_VERSION === 1`,
 > and `./experimental/v2` is `PROTOCOL_VERSION === 2`.
 
-## Why the probe can't (and shouldn't) see v2 today
+## Opt-in Preview probe
 
-Three independent facts, all verifiable in the SDK we depend on
-(`@agentclientprotocol/sdk@2.2.0`):
+`npm run probe:acp -- --agent codex-acp --protocol 2 --no-write` requests
+Preview for one explicitly selected adapter. The installed-agent probe defaults
+to v1. The session pool and product defaults are unchanged.
 
-1. **The code path we use is v1.** The probe, the client, and every shipping adapter
-   import the package's `/unstable` v1 entry, where `PROTOCOL_VERSION === 1`, and the
-   probe requests v1 in `initialize`. The v2 types live on
-   a separate `./experimental/v2` entry point nothing in `src/` imports, so they
-   are not reachable from any current code path — importing them is the
-   migration, not a switch.
-2. **Version negotiation downgrades.** The client sends the latest version it
-   supports; the agent answers with the same version or its own latest. To use
-   v2 a client must send `protocolVersion: 2` — which the v1 entry point we
-   build on does not — so a v2-capable agent answers **v1** and we never receive
-   v2 shapes. (This is exactly the mechanism the `--protocol` hook targets.)
-3. **Unknown fields are stripped.** Incoming notifications are zod-parsed
-   (`zSessionNotification.parse`) against a v1-only union, and zod v4 strips
-   unknown keys. Even if a v2 field leaked through, it would be dropped before
-   our code saw it — an unknown `sessionUpdate` kind (e.g. `state_update`) fails
-   the v1 union outright.
+The old flag changed only the version number on the v1 request. A v2 peer
+requires `info` and uses `capabilities`. The [Preview probe](../src/main/services/acp/acp-preview-probe.ts)
+uses the SDK's experimental v2 client for both initialize and session creation.
+It observes the matching initialize result before SDK validation so it can
+recognize a v1 answer and retain capability markers the pinned SDK strips.
+Only an explicit v1 reply triggers a fresh v1 connection. Missing v2 session
+support, malformed v2 answers and transport errors remain probe failures.
 
-So "does the probe cover v2?" is really "should a v1 client synthesize v2
-data?" — no. It's a future migration of the whole integration, not a hole in the
-probe.
+The v2 session baseline includes list, resume and close. The matrix records
+these as advertised, with no claim about history retention or replay quality.
+The JSON keeps the original capability object, including markers newer than
+the SDK. Preview performs no prompt or continuity trials.
 
-### The forward hook that exists now
-
-`npm run probe:acp -- --protocol <n>` sets the version requested in `initialize`
-(default v1). It's wired end-to-end and the report records **requested vs
-negotiated** version, flagging a downgrade in the matrix detail. Today, against a
-v1 SDK, requesting v2 just shows how each agent negotiates a newer request down —
-mildly useful telemetry. Probing v2 for real needs the `./experimental/v2`
-entry point wired into the probe alongside `--protocol 2` (plus a v2 branch in
-`extractCapabilitySnapshot`) — the types exist now, so this is a piece of work
-rather than a wait.
+For comparison, see the published [Codex initialize fixture](https://github.com/agentclientprotocol/codex-acp/blob/39db6945183e308712631e1f2ecec94f2ce4139c/src/__tests__/CodexACPAgent/data/initialize-v2-response.json)
+and [Claude handshake snapshot](https://github.com/agentclientprotocol/claude-agent-acp/blob/37be4f3713172c663ab048485f34e683e117bdc7/src/tests/acp-scenarios/__snapshots__/v2/ask-user-question.jsonl).
+Both include session markers absent from SDK 2.2.0's typed surface.
 
 ## What's in ACP v2 (the incoming surface)
 
@@ -311,9 +297,8 @@ thread store, the writer lease and submission dedupe stay Copse's.
    than a global switch — an install routinely has one v2-capable agent and
    several v1 ones. Keep the v1 surface either way: the migration guide is
    explicit that v1-only agents and clients stay common "for some time."
-2. Add a v2 branch to `extractCapabilitySnapshot` reading the new `capabilities`
-   / `info` shape, and probe with `--protocol 2` (sends `protocolVersion: 2`; a
-   v1 agent still answers v1 and the matrix flags the downgrade).
+2. Use the opt-in Preview probe to compare installed adapter versions and
+   check for downgrades before changing any shipping path.
 3. Add a message-id-keyed replace for text and reasoning to the internal chunk
    vocabulary (finding 3), then teach `session-update-adapter.ts` the new update
    kinds (`state_update`, whole-message, tool-call upsert, `terminal_update`,

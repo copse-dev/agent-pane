@@ -7,6 +7,7 @@ import {
   ndJsonStream,
   PROTOCOL_VERSION,
   type AgentCapabilities,
+  type AnyMessage,
   type AuthMethod,
   type SessionModeState,
   type SessionConfigOption,
@@ -95,6 +96,53 @@ function fakeAgentTransport(spec: FakeAgentSpec): TransportFactory {
       .connect(agentStream)
 
     return Promise.resolve({ stream: clientStream, dispose: () => {} })
+  }
+}
+
+// Serve frames directly so unknown markers and malformed replies reach the SDK intact.
+function previewPeer(answer: unknown, requests: string[]): TransportFactory {
+  return () => {
+    const replies = new TransformStream<AnyMessage, AnyMessage>()
+    const writer = replies.writable.getWriter()
+    const writable = new WritableStream<AnyMessage>({
+      async write(message): Promise<void> {
+        assert.ok('method' in message && 'id' in message)
+        requests.push(message.method)
+        if (message.method === 'initialize') {
+          const params = expectRecord(message.params)
+          assert.equal(params['protocolVersion'], 2)
+          assert.ok(params['info'])
+          assert.deepEqual(params['capabilities'], {})
+        } else assert.equal(message.method, 'session/new')
+        await writer.write({
+          jsonrpc: '2.0',
+          id: message.id,
+          result:
+            message.method === 'initialize'
+              ? answer
+              : {
+                  sessionId: 's',
+                  availableCommands: [{ type: 'command', name: 'review', description: 'Review' }],
+                  configOptions: [
+                    {
+                      configId: 'model',
+                      category: 'model',
+                      name: 'Model',
+                      type: 'select',
+                      currentValue: 'one',
+                      options: [{ name: 'One', value: 'one' }],
+                    },
+                  ],
+                },
+        })
+      },
+    })
+    return Promise.resolve({
+      stream: { readable: replies.readable, writable },
+      dispose: () => {
+        void writer.close().catch(() => {})
+      },
+    })
   }
 }
 
@@ -241,16 +289,92 @@ describe('probeAgentCapabilities (in-memory agent)', () => {
     assert.equal(report.snapshot, undefined)
   })
 
-  it('records the requested protocol version (forward hook for v2)', async () => {
-    // The default fake agent always answers v1; requesting v2 surfaces the
-    // negotiate-down so the matrix can flag it.
+  it('reads Preview markers and initial commands, preserving future capabilities', async () => {
+    const requests: string[] = []
+    const report = await probeAgentCapabilities(CONFIG, {
+      protocolVersion: 2,
+      settleMs: 0,
+      createTransport: previewPeer(
+        {
+          protocolVersion: 2,
+          info: { name: 'preview', version: '1' },
+          capabilities: {
+            session: { prompt: { image: {} }, mcp: { stdio: {}, http: {} }, fork: {}, status: {} },
+          },
+          authMethods: [{ type: 'agent', methodId: 'sign-in', name: 'Sign in' }],
+        },
+        requests,
+      ),
+    })
+    assert.ok(report.snapshot, report.error ?? 'Expected a capability snapshot')
+    const s = report.snapshot
+    assert.deepEqual(requests, ['initialize', 'session/new'])
+    assert.equal(s.protocolVersion, 2)
+    assert.equal(s.agentInfo?.name, 'preview')
+    assert.equal(s.sessionResume, true)
+    assert.equal(s.sessionList, true)
+    assert.equal(s.sessionClose, true)
+    assert.equal(s.loadSession, false)
+    assert.equal(s.promptImage, true)
+    assert.equal(s.promptAudio, false)
+    assert.equal(s.mcpStdio, true)
+    assert.equal(s.mcpHttp, true)
+    assert.equal(s.mcpSse, false)
+    assert.equal(s.sessionFork, true)
+    assert.deepEqual(s.authMethods, [{ id: 'sign-in', name: 'Sign in' }])
+    assert.deepEqual(s.slashCommands, ['review'])
+    assert.deepEqual(s.models, { current: 'one', count: 1, sample: ['One'] })
+    assert.deepEqual(expectRecord(expectRecord(s.rawAgentCapabilities)['session'])['status'], {})
+  })
+
+  it('bounds the Preview update drain by the overall probe timeout', async () => {
+    const report = await probeAgentCapabilities(CONFIG, {
+      protocolVersion: 2,
+      timeoutMs: 100,
+      settleMs: 10000,
+      createTransport: previewPeer(
+        {
+          protocolVersion: 2,
+          info: { name: 'preview', version: '1' },
+          capabilities: { session: {} },
+        },
+        [],
+      ),
+    })
+    assert.equal(report.ok, false)
+    assert.match(report.error ?? '', /timed out/)
+  })
+
+  it('never retries broken Preview replies as v1 or starts an unsupported session', async () => {
+    for (const answer of [
+      { protocolVersion: 2, capabilities: { session: {} } },
+      { protocolVersion: 2, info: { name: 'missing-session', version: '1' }, capabilities: {} },
+      { protocolVersion: 3, info: { name: 'future', version: '1' } },
+    ]) {
+      const requests: string[] = []
+      const report = await probeAgentCapabilities(CONFIG, {
+        protocolVersion: 2,
+        settleMs: 0,
+        createTransport: previewPeer(answer, requests),
+      })
+      assert.equal(report.ok, false)
+      assert.deepEqual(requests, ['initialize'])
+    }
+  })
+
+  it('reconnects with v1 only after an explicit downgrade', async () => {
+    let connections = 0
     const report = await probeAgentCapabilities(CONFIG, {
       settleMs: 0,
       protocolVersion: 2,
-      createTransport: fakeAgentTransport({}),
+      createTransport: (config) => {
+        connections++
+        return fakeAgentTransport({})(config)
+      },
     })
+    assert.equal(connections, 2)
     assert.equal(report.requestedProtocolVersion, 2)
-    assert.ok(report.snapshot)
+    assert.ok(report.snapshot, report.error ?? 'Expected a capability snapshot')
     assert.equal(report.snapshot.protocolVersion, PROTOCOL_VERSION)
     assert.notEqual(report.snapshot.protocolVersion, report.requestedProtocolVersion)
   })
