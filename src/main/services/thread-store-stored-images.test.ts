@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Message, Thread, ToolCall } from '@shared/types'
@@ -142,10 +142,35 @@ describe('thread store: large tool images stay on disk', () => {
     assert.equal(await readStoredToolImage(variant({ sha256: '0'.repeat(64) })), null)
     assert.equal(await readStoredToolImage('copse-stored-image:not/enough'), null)
     // A blob rewritten since the reference was made no longer matches it.
-    const blob = join(threadBlobsDir(PROJECT, THREAD), 'a1.tool-0-img-0.dataurl')
+    assert.equal(address.ref, `blobs/a1.tool-0/${address.sha256}.img-0.dataurl`)
+    const blob = join(root, PROJECT, THREAD, address.ref)
     assert.equal(readFileSync(blob, 'utf8'), LARGE)
     writeFileSync(blob, SECOND)
     assert.equal(await readStoredToolImage(reference), null)
+  })
+
+  it('accepts flat legacy images and rejects unrelated or wrongly named nested images with matching bytes', async () => {
+    const url = imageUrls((await loadThreadMessages(PROJECT, THREAD))[1])[0] ?? ''
+    const address = parseStoredToolImageUrl(url)
+    assert.ok(address)
+    const blobs = threadBlobsDir(PROJECT, THREAD)
+    const legacy = 'a1.tool-0-img-0.dataurl'
+    writeFileSync(join(blobs, legacy), LARGE)
+    assert.equal(
+      await readStoredToolImage(storedToolImageUrl({ ...address, ref: `blobs/${legacy}` })),
+      LARGE,
+    )
+    for (const [folder, file] of [
+      ['evidence', `${address.sha256}.img-0.dataurl`],
+      ['a1.tool-0', `${'0'.repeat(64)}.img-0.dataurl`],
+      ['a1.tool-0', `${address.sha256}.dataurl`],
+      ['a1.tool-0/extra', `${address.sha256}.img-0.dataurl`],
+    ] as const) {
+      mkdirSync(join(blobs, folder), { recursive: true })
+      writeFileSync(join(blobs, folder, file), LARGE)
+      const ref = `blobs/${folder}/${file}`
+      assert.equal(await readStoredToolImage(storedToolImageUrl({ ...address, ref })), null, ref)
+    }
   })
 
   it('writes the image, never its reference, when a read message is written back', async () => {

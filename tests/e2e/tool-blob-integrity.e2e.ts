@@ -3,9 +3,15 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { $, browser, expect } from '@wdio/globals'
-import { e2eWorkspaceDir, resetUserData, writeSeedConfig } from './helpers/seed-config.ts'
+import {
+  e2eWorkspaceDir,
+  resetUserData,
+  seedStableWorkspace,
+  writeSeedConfig,
+} from './helpers/seed-config.ts'
 import { E2E_SCREENSHOT_DIR, saveAppScreenshot } from './helpers/screenshot.ts'
 import { TOOL_RESULT_UNAVAILABLE } from '../../src/shared/threads/fold.ts'
+import { parseSpine } from '../../src/shared/threads/spine-schema.ts'
 import { removeE2eTree } from './helpers/remove-tree.ts'
 
 const PROJECT_ID = 'e2e-tool-blob-integrity-project'
@@ -37,12 +43,14 @@ function damageLikeLegacyIdReuse(): void {
   const dir = join(e2eWorkspaceDir(), PROJECT_ID, THREAD_ID)
   const events = join(dir, 'events.jsonl')
   const legacyRef = `blobs/${REUSED_TOOL_CALL_ID}.result.txt`
-  writeFileSync(
-    events,
-    readFileSync(events, 'utf8')
-      .replace(`blobs/${FIRST_MESSAGE_ID}.tool-0.result.txt`, legacyRef)
-      .replace(`blobs/${SECOND_MESSAGE_ID}.tool-0.result.txt`, legacyRef),
-  )
+  let raw = readFileSync(events, 'utf8')
+  const messages = parseSpine(raw)
+  for (const id of [FIRST_MESSAGE_ID, SECOND_MESSAGE_ID]) {
+    const ref = messages.find((message) => message.id === id)?.toolCalls[0]?.result?.ref
+    assert.ok(ref)
+    raw = raw.replaceAll(JSON.stringify(ref), JSON.stringify(legacyRef))
+  }
+  writeFileSync(events, raw)
   removeE2eTree(join(dir, 'blobs'))
   mkdirSync(join(dir, 'blobs'))
   writeFileSync(join(dir, legacyRef), 'export const second = 2\n')
@@ -57,7 +65,7 @@ describe('tool blob integrity', () => {
     mkdirSync(E2E_SCREENSHOT_DIR, { recursive: true })
     resetUserData()
     writeSeedConfig({
-      projects: [{ id: PROJECT_ID, path: process.cwd(), name: 'workspace' }],
+      projects: [{ id: PROJECT_ID, path: seedStableWorkspace(), name: 'workspace' }],
       activeProjectId: PROJECT_ID,
       activeThreadId: THREAD_ID,
       [`threads:${PROJECT_ID}`]: [
@@ -84,6 +92,15 @@ describe('tool blob integrity', () => {
             toolMessage(SECOND_MESSAGE_ID, 'src/second.ts', 'export const second = 2\n', now + 3),
           ],
           usage: { inputTokens: 0, outputTokens: 0 },
+          // A completed turn already has a measured fill. Keep checkout-specific
+          // pre-send estimates out of the captured context wheel.
+          contextSnapshot: {
+            contextWindow: 200_000,
+            conversationBudget: 180_000,
+            conversationTokens: 27_000,
+            fillRatio: 0.15,
+            updatedAt: now + 3,
+          },
           createdAt: now,
           updatedAt: now + 3,
         },

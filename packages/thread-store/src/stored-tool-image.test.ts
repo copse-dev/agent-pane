@@ -40,7 +40,7 @@ describe('stored tool image references', () => {
     const own = storedToolImageUrl({
       ...address,
       threadId: 'fork',
-      ref: 'blobs/m1.tool-0-img-0.dataurl',
+      ref: `blobs/m1.tool-0/${address.sha256}.img-0.dataurl`,
     })
     const message: Message = {
       id: 'm1',
