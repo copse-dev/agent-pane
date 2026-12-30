@@ -104,18 +104,26 @@ export class SshConnectionManager {
     }
   }
 
+  private stateFor(entry: ManagedConnection): SshConnectionState {
+    const state: SshConnectionState = {
+      hostId: entry.host.id,
+      status: entry.status,
+      label: entry.host.label,
+      target: displayTarget(entry.host),
+    }
+    if (entry.capabilities) state.capabilities = entry.capabilities
+    if (entry.lastError) state.lastError = entry.lastError
+    return state
+  }
+
   listStates(): SshConnectionState[] {
-    return [...this.connections.values()].map((entry) => {
-      const state: SshConnectionState = {
-        hostId: entry.host.id,
-        status: entry.status,
-        label: entry.host.label,
-        target: displayTarget(entry.host),
-      }
-      if (entry.capabilities) state.capabilities = entry.capabilities
-      if (entry.lastError) state.lastError = entry.lastError
-      return state
-    })
+    return [...this.connections.values()].map((entry) => this.stateFor(entry))
+  }
+
+  /** Read an existing observation only for the exact saved host configuration. */
+  getSavedHostState(hostId: string): SshConnectionState | undefined {
+    const entry = this.connections.get(hostId)
+    return entry && savedHostUnchanged(hostId, entry.host) ? this.stateFor(entry) : undefined
   }
 
   private emit(): void {

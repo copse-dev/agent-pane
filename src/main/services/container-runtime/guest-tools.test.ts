@@ -25,6 +25,7 @@ describe('GUEST_ALLOWED_TOOLS', () => {
       'device_hub',
       'ask_user',
       'propose_thread',
+      'lookup_saved_machine',
       'run_checkup',
       'explore',
       'delegate_step',

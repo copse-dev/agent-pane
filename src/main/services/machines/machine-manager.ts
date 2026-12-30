@@ -171,6 +171,20 @@ export class MachineManager {
       models: this.shareable().filter((model) => this.data.sharing.profileIds.includes(model.id)),
     }
   }
+  /** Read the existing records and last observed status without probing a peer. */
+  listPairedMachines(): PairedMachine[] {
+    const enabled = this.store.enabled()
+    return this.data.machines.map((peer) => ({
+      id: peer.id,
+      name: peer.name,
+      address: peer.endpoint.address,
+      models: peer.models,
+      ...(enabled
+        ? (this.states.get(peer.id) ?? { status: 'reconnecting', detail: 'Checking connection…' })
+        : { status: 'unavailable', detail: 'Remote System One models are off.' }),
+    }))
+  }
+
   snapshot(): MachinesState {
     const addresses = [{ address: '127.0.0.1', label: 'This computer (loopback)' }]
     for (const [name, entries] of Object.entries(networkInterfaces())) {
@@ -185,15 +199,7 @@ export class MachineManager {
     }
     return {
       featureEnabled: this.store.enabled(),
-      machines: this.data.machines.map((peer) => ({
-        id: peer.id,
-        name: peer.name,
-        address: peer.endpoint.address,
-        models: peer.models,
-        ...(this.store.enabled()
-          ? (this.states.get(peer.id) ?? { status: 'reconnecting', detail: 'Checking connection…' })
-          : { status: 'unavailable', detail: 'Remote System One models are off.' }),
-      })),
+      machines: this.listPairedMachines(),
       addresses,
       sharing: {
         ...this.data.sharing,

@@ -1,3 +1,4 @@
+import { isSavedMachineLookupOffered } from './saved-machine-availability.ts'
 import { AgentTurnBusyError } from '@shared/agent-turn-busy.ts'
 import { releaseAcpSessionElsewhere } from './acp/acp-session-owner.ts'
 import { shellReplayLeaseStore } from './security/capability-lease.ts'
@@ -465,7 +466,11 @@ function parentTools(
   let tools = withoutUnofferedWriteAccess(
     registry.toLLMTools().filter((tool) => !planToolBlockReason(tool.name)),
     executionContext?.deferredWorktree !== undefined,
-  ).filter((tool) => isAppleDevelopmentToolOffered(tool.name, executionContext?.projectId))
+  ).filter(
+    (tool) =>
+      isAppleDevelopmentToolOffered(tool.name, executionContext?.projectId) &&
+      isSavedMachineLookupOffered(tool.name, executionContext?.projectId),
+  )
   // Hide the advisor tool when the configured advisor is not more capable than
   // the executor (same model, or a confidently weaker annotated pairing) — it
   // would only spend tokens for no lift. Conservative: cross-scale/unannotated

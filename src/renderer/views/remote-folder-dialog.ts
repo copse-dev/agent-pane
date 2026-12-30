@@ -203,9 +203,12 @@ export function openRemoteFolderDialog(
 
   return new Promise((resolve) => {
     let settled = false
+    // Invalidate a listing on host changes or when the user closes the picker.
+    let listing = 0
     const finish = (value: RemoteFolderPick | null): void => {
       if (settled) return
       settled = true
+      listing += 1
       dialog.close()
       resolve(value)
     }
@@ -288,6 +291,7 @@ export function openRemoteFolderDialog(
       status.textContent = 'Loading hosts…'
       try {
         await reloadHosts()
+        if (settled) return
         fillHostSelect()
         if (hosts.length === 0) {
           openBtn.disabled = true
@@ -301,9 +305,6 @@ export function openRemoteFolderDialog(
         setInlineStatus(status, 'error', ipcErrorMessage(err, 'Could not load SSH hosts.'))
       }
     }
-
-    /** Counts listings, so one that a later host choice replaced draws nothing. */
-    let listing = 0
 
     /** Open the chosen host where its user works rather than at `/`. */
     function browseStart(): Promise<void> {
@@ -325,7 +326,7 @@ export function openRemoteFolderDialog(
      */
     async function browse(path: string | null): Promise<void> {
       const hostId = currentHostId
-      if (!hostId || addingHost || (loading && path !== null)) return
+      if (settled || !hostId || addingHost || (loading && path !== null)) return
       const run = ++listing
       loading = true
       openBtn.disabled = true
@@ -413,6 +414,7 @@ export function openRemoteFolderDialog(
     // With SSH workspaces off, say what turning them on means before anything
     // connects. Declining closes the dialog and leaves the setting off.
     void isSshWorkspaceEnabled(api).then((enabled) => {
+      if (settled) return
       if (enabled) {
         void loadHosts()
         return

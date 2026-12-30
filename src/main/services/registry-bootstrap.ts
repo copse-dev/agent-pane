@@ -51,6 +51,7 @@ import { reviewerInputTool } from '../tools/reviewer-input-tool.ts'
 import { REVIEWER_INPUT_PLUGIN_ID } from '@copse/agent/plugins/reviewer-input-plugin.ts'
 import { PROJECT_CONTEXT_PLUGIN_ID } from '@copse/agent/plugins/project-context-plugin.ts'
 import { proposeThreadTool } from '../tools/propose-thread-tool.ts'
+import { savedMachineTool } from '../tools/saved-machine-tool.ts'
 import { listThreadsTool, readThreadTool, sendThreadPromptTool } from '../tools/thread-tools.ts'
 import { subthreadsTool } from '../tools/subthreads-tool.ts'
 import { searchProjectContextTool, readProjectContextTool } from '../tools/project-context-tools.ts'
@@ -255,6 +256,7 @@ export function createRegistry(): ToolRegistry {
   // splitting out in any project, and the card it draws is inert until clicked
   // (see `propose-thread-tool.ts`), so there is nothing to gate.
   registry.register(proposeThreadTool)
+  registry.register(savedMachineTool)
   registry.register(listThreadsTool)
   registry.register(readThreadTool)
   syncProjectContextTools(registry)
