@@ -10,6 +10,26 @@ async function showRelated(): Promise<void> {
   }
 }
 
+describe('Review with a clean working tree', () => {
+  it('opens the linked pull request from the local viewer and returns', async () => {
+    await browser.url('/?scenario=pr-relations')
+    await $('.prompt-input').waitForExist({ timeout: 30000 })
+    await openReviewPicker()
+    await $('.review-local-choice').click()
+    const action = $('.review-browse-pr')
+    await expect(action).toHaveText('Open related PR #42')
+    await expect($('#git-diff-viewer-host .panel-empty')).toHaveText(
+      expect.stringContaining('No local changes'),
+    )
+    await saveElementScreenshot('#pane-files', 'review-clean-next-step.png')
+    await action.click()
+    await expect($('.pr-viewer-title')).toHaveText('Add widget support')
+    await openReviewPicker()
+    await $('.review-local-choice').click()
+    await expect(action).toBeDisplayed()
+  })
+})
+
 describe('PR producing and related threads', () => {
   before(async () => {
     await browser.url('/?scenario=pr-relations')

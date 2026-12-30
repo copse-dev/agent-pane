@@ -28,6 +28,15 @@
   min-height: 0;
   overflow: hidden;
 }
+.review-empty-local {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--spacing-md);
+}
+.review-empty-local .ui-btn {
+  white-space: normal;
+}
 .panel-empty {
   display: flex;
   align-items: center;

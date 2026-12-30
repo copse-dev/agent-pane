@@ -26,7 +26,7 @@ expected to run, read [Approvals](approvals.md).
 
 ## What “in control” looks like
 
-- File edits appear in the Changes pane. Safe worktree edits land directly with
+- File edits appear under **Review → Local changes**. Safe worktree edits land directly with
   a backup; edits that cannot be applied safely wait for your approval.
 - Commands that leave the [project sandbox](project-sandbox.md) ask first,
   unless they match a [recognised auto-approval shape](auto-approval.md).
