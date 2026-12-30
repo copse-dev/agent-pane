@@ -1,6 +1,7 @@
 import '../../../tests/setup-dom.ts'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { browserFrames } from './frame-loop.ts'
 import { STREAM_PAINT_EVENT } from '../markdown/message-markdown.ts'
 import {
   createTranscriptScroll,
@@ -250,6 +251,49 @@ describe('transcript scroll (component)', () => {
     f.scroll.resetForThread()
     assert.equal(f.scroll.isPinnedToBottom(), true)
     f.scroll.scrollToBottom()
+    assert.equal(f.list.scrollTop, f.max())
+  })
+
+  for (const { delay, growth } of [
+    { delay: 80, growth: 95 },
+    { delay: 800, growth: 38 },
+    { delay: 80, growth: 3000 },
+  ]) {
+    it(`follows ${String(growth)}px of new text after ${String(delay)}ms between frames`, (t) => {
+      const f = mount([200, 200])
+      f.scroll.scrollToBottom(true)
+      const row = f.rows[1]
+      assert.ok(row)
+      const frames: Array<() => void> = []
+      let clock = 0
+      t.mock.method(browserFrames, 'now', () => clock)
+      t.mock.method(browserFrames, 'request', (paint: () => void) => frames.push(paint))
+      t.mock.method(browserFrames, 'canAnimate', () => true)
+      row.dataset['h'] = String(200 + growth)
+      f.list.dispatchEvent(new CustomEvent(STREAM_PAINT_EVENT))
+      for (let i = 0; i < 60 && frames.length; i++) {
+        const before = f.list.scrollTop
+        const gap = f.max() - before
+        clock += i === 0 ? delay : 16
+        frames.shift()?.()
+        const step = f.list.scrollTop - before
+        assert.ok(step >= 0)
+        if (gap <= CLIENT_HEIGHT) assert.ok(step <= 24, `moved ${String(step)}px`)
+      }
+      assert.equal(f.list.scrollTop, f.max())
+      assert.equal(frames.length, 0)
+      assert.equal(f.scroll.isPinnedToBottom(), true)
+    })
+  }
+
+  it('still settles in one paint with motion disabled', (t) => {
+    const f = mount([200, 200])
+    f.scroll.scrollToBottom(true)
+    t.mock.method(browserFrames, 'canAnimate', () => false)
+    const row = f.rows[1]
+    assert.ok(row)
+    row.dataset['h'] = '1200'
+    f.list.dispatchEvent(new CustomEvent(STREAM_PAINT_EVENT))
     assert.equal(f.list.scrollTop, f.max())
   })
 

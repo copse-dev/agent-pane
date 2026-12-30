@@ -18,6 +18,8 @@ const SCROLL_PIN_THRESHOLD_PX = 48
 const USER_SCROLL_UP_DEBOUNCE_MS = 150
 /** Time constant of the glide that keeps streamed text in view. */
 const STREAM_FOLLOW_EASE_MS = 90
+/** A late frame should still move at most a line of visible prose. */
+const STREAM_FOLLOW_MAX_STEP_PX = 24
 
 /** Top-level transcript items a reading anchor can hold on to. */
 const READING_ANCHOR_CANDIDATES =
@@ -401,9 +403,11 @@ export function createTranscriptScroll(host: TranscriptScrollHost): TranscriptSc
       scrollToBottom()
       return false
     }
-    setScrollTopProgrammatically(
-      list.scrollTop + Math.ceil(gap * (1 - Math.exp(-dt / STREAM_FOLLOW_EASE_MS))),
-    )
+    const eased = Math.ceil(gap * (1 - Math.exp(-dt / STREAM_FOLLOW_EASE_MS)))
+    // When a burst replaces the entire viewport, keep the fast catch-up.
+    // A fixed step across many pages would leave the live end far behind.
+    const step = gap > list.clientHeight ? eased : Math.min(eased, STREAM_FOLLOW_MAX_STEP_PX)
+    setScrollTopProgrammatically(list.scrollTop + step)
     // Still following: the view is pinned, only a few pixels short mid-glide.
     // A saved reading position keeps its return button, as updateScrollButton does.
     if (returnPosition === null) scrollToBottomBtn.hidden = true

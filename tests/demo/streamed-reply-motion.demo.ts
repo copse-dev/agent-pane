@@ -22,6 +22,9 @@ async function startRecordingFrames(): Promise<void> {
   await browser.execute(() => {
     const frames: StreamFrame[] = []
     const started = performance.now()
+    // The preloaded answer is already settled. WebDriver can take more than
+    // twenty paints to reach Submit, especially when the runner is busy.
+    let sawStream = false
     let settledFrames = 0
     const recording = { frames, done: false }
     Reflect.set(window, '__copseStreamMotionCapture', recording)
@@ -55,7 +58,9 @@ async function startRecordingFrames(): Promise<void> {
       }
       const last = frames[frames.length - 1]
       const running = document.querySelector('.submit-btn.with-stop') !== null
-      if (!running && last?.streaming === false) settledFrames++
+      if (last?.streaming) sawStream = true
+      if (sawStream && !running && last?.streaming === false) settledFrames++
+      else settledFrames = 0
       if (settledFrames > 20 || performance.now() - started > 25_000) recording.done = true
       else requestAnimationFrame(tick)
     }

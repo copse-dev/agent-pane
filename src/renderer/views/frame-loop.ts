@@ -5,10 +5,12 @@
  */
 
 /**
- * A gap between frames longer than this means the window was hidden or the
- * renderer stalled; animating across it would only replay motion nobody saw.
+ * A busy foreground renderer can miss hundreds of milliseconds of paints.
+ * Allow the bounded follow step to resume across those pauses. After a
+ * full second without a frame, skip the backlog. Hidden windows and reduced
+ * motion still finish immediately via canAnimate.
  */
-const MAX_FRAME_GAP_MS = 250
+const MAX_FRAME_GAP_MS = 1_000
 
 export interface FrameSource {
   now: () => number
