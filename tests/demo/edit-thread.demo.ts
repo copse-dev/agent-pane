@@ -1,14 +1,37 @@
 import { $, $$, browser, expect } from '@wdio/globals'
 import { Key } from 'webdriverio'
-import { prepareE2eScreenshot, saveElementScreenshot } from '../e2e/helpers/screenshot.ts'
+import {
+  E2E_VIEWPORT,
+  prepareE2eScreenshot,
+  saveElementScreenshot,
+} from '../e2e/helpers/screenshot.ts'
+
+// The standalone prototype defines this binding in its classic script.
+declare const toastTimer: number
 
 /** The phone-sized page the narrow flow runs on. */
 const PHONE = { width: 390, height: 844 }
 
 async function openPrototype(): Promise<void> {
-  await browser.setWindowSize(1280, 860)
+  // The fixed toast belongs to the page, outside the app frame. A taller
+  // viewport pushes it over Apply when the capture pins the app to 800px.
+  await browser.setWindowSize(E2E_VIEWPORT.width, E2E_VIEWPORT.height)
   await browser.url('/prototypes/edit-thread.html')
   await $('#fork').waitForDisplayed()
+  // Keep the real sample notification through both captures even on a slow
+  // renderer. Cancel only its dismissal after the normal click handler runs.
+  // The next notification installs its own timer.
+  await browser.execute(() => {
+    document.getElementById('sample')?.addEventListener(
+      'click',
+      () => {
+        window.clearTimeout(toastTimer)
+      },
+      {
+        once: true,
+      },
+    )
+  })
   if ((await $('html').getAttribute('data-theme')) === 'light') await $('#theme').click()
 }
 
@@ -69,7 +92,10 @@ describe('edit thread prototype', () => {
     expect(await $$('.preview-message').length).toBe(3)
     await expect($('#history-preview')).not.toHaveText(expect.stringContaining('Fuse.js'))
     await noOverflow()
-    await saveElementScreenshot('#app', 'edit-thread-review-dark.png')
+    await $('#thread-eyebrow').moveTo()
+    await saveElementScreenshot('#app', 'edit-thread-review-dark.png', {
+      beforeCapture: toastClearsEditorFooter,
+    })
     await $('#review').click()
     expect(await $$('.message').length).toBe(3)
     await expect($('#messages')).not.toHaveText(expect.stringContaining('Fuse.js'))
@@ -140,7 +166,10 @@ describe('edit thread prototype', () => {
     await openHistoryEditor()
     await $('#sample').click()
     await $('#review').click()
-    await saveElementScreenshot('#app', 'edit-thread-review-light.png')
+    await $('#thread-eyebrow').moveTo()
+    await saveElementScreenshot('#app', 'edit-thread-review-light.png', {
+      beforeCapture: toastClearsEditorFooter,
+    })
     await $('#cancel').click()
     await browser.setWindowSize(390, 844)
     // Frame the app to the whole phone-sized page, here and in the capture. The
