@@ -148,6 +148,21 @@ describe('real worktree preparation containment', { skip: process.platform === '
     setProjectSandboxEnabled(true)
   })
 
+  it('keeps the selected toolchain before the system tools when /bin aliases /usr/bin', async () => {
+    mkdirSync(root, { recursive: true })
+    const selected = join(parent, 'selected-bin')
+    mkdirSync(selected)
+    const path = await runWorktreePreparationProcess(process.execPath, ['-p', 'process.env.PATH'], {
+      root,
+      env: { ...env, PATH: `${selected}:/usr/bin:/bin` },
+      mode: 'preflight',
+      offline: true,
+    })
+    const entries = path.split(':')
+    const firstSystemTool = entries.findIndex((entry) => entry === '/bin' || entry === '/usr/bin')
+    assert.ok(entries.includes(selected) && entries.indexOf(selected) < firstSystemTool, path)
+  })
+
   it('starts npm, its npx child and Corepack through fnm symlinks while unrelated files remain denied', async () => {
     const installation = join(parent, 'fnm/node-versions/v24.20.0/installation')
     const multishell = join(parent, 'fnm_multishells/session')

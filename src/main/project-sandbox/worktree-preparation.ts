@@ -291,8 +291,11 @@ async function runContainedPreparationProcess(
       GOTMPDIR: scratch,
     }
   }
-  const env = withSandboxShellPath(
-    preparationPathEnvironment(withSandboxTmpEnv(envForRendererChildProcess(options.env), scratch)),
+  // Supply missing shell directories before resolving aliases. On merged-/usr
+  // systems /bin resolves to /usr/bin, so checking afterwards would prepend
+  // /bin and silently select the system tools over the user's toolchain.
+  const env = preparationPathEnvironment(
+    withSandboxShellPath(withSandboxTmpEnv(envForRendererChildProcess(options.env), scratch)),
   )
   // The outer wrapper shell starts before kernel confinement. Never let its
   // startup files execute ambient code before sandbox-exec/bwrap takes over.
