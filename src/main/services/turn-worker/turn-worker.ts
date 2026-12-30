@@ -197,15 +197,22 @@ export async function whyNotContinue(projectId: string, threadId: string): Promi
 export class TurnControl {
   server: TurnWorkerServer | null = null
   private stopped = false
+  /** Send-now, unless a Stop came too: a running command yields rather than dies. */
+  private sendNow = false
   private attached = false
-  private handlers: { onAttach: () => void; onStop: () => void } | null = null
+  private handlers: { onAttach: () => void; onStop: (reason?: 'send_now') => void } | null = null
 
   get stopRequested(): boolean {
     return this.stopped
   }
 
+  /** Why the turn was stopped: `send_now` only when no plain Stop came. */
+  get stopReason(): 'send_now' | undefined {
+    return this.stopped && this.sendNow ? 'send_now' : undefined
+  }
+
   /** The running turn's handlers. An attach that came first is answered now. */
-  bind(handlers: { onAttach: () => void; onStop: () => void }): void {
+  bind(handlers: { onAttach: () => void; onStop: (reason?: 'send_now') => void }): void {
     this.handlers = handlers
     if (this.attached) handlers.onAttach()
   }
@@ -215,9 +222,11 @@ export class TurnControl {
     this.handlers?.onAttach()
   }
 
-  readonly handleStop = (): void => {
+  readonly handleStop = (reason?: 'send_now'): void => {
+    // A Stop outranks a send-now before or after it.
+    this.sendNow = reason === 'send_now' && (!this.stopped || this.sendNow)
     this.stopped = true
-    this.handlers?.onStop()
+    this.handlers?.onStop(this.stopReason)
   }
 
   broadcast(message: WorkerToApp): void {
@@ -343,7 +352,7 @@ async function continueTurn(
       // came between the check above and now still reaches the turn.
       run: (...args): ReturnType<AgentDispatcherDependencies['run']> => {
         const running = defaultAgentDispatcherDependencies.run(...args)
-        if (control.stopRequested) abortAgent(threadId)
+        if (control.stopRequested) abortAgent(threadId, control.stopReason)
         return running
       },
     },
@@ -353,10 +362,11 @@ async function continueTurn(
     onAttach: () => {
       void transcripts.attach(projectId, [threadId])
     },
-    onStop: () => {
-      deps.log(`stop requested for thread ${threadId}`)
-      transcripts.noteUserAbort(threadId, 'stop')
-      abortAgent(threadId)
+    onStop: (reason) => {
+      deps.log(`stop requested for thread ${threadId}${reason ? ` (${reason})` : ''}`)
+      transcripts.noteUserAbort(threadId, reason ?? 'stop')
+      // Send-now keeps the thread's approvals and yields a foreground command.
+      abortAgent(threadId, reason)
     },
   })
 

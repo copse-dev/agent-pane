@@ -20,7 +20,8 @@ import type { StreamChunk, TranscriptSnapshot, TranscriptStamp } from '@shared/t
  * not the turn, and the app falls back to repainting from disk.
  */
 
-export type AppToWorker = { t: 'attach' } | { t: 'stop' }
+/** `reason: 'send_now'`: a queued message interrupts the turn, as send-now does in the app. */
+export type AppToWorker = { t: 'attach' } | { t: 'stop'; reason?: 'send_now' | undefined }
 
 export type WorkerToApp =
   | { t: 'chunk'; threadId: string; chunk: StreamChunk; stamp?: TranscriptStamp | undefined }
@@ -28,7 +29,7 @@ export type WorkerToApp =
 
 const appToWorkerSchema = z.discriminatedUnion('t', [
   z.object({ t: z.literal('attach') }),
-  z.object({ t: z.literal('stop') }),
+  z.object({ t: z.literal('stop'), reason: z.literal('send_now').optional() }),
 ])
 
 // Chunks and snapshots come from this user's own worker, written by the same
@@ -65,7 +66,7 @@ export interface TurnWorkerServer {
 /** Serve `path` until closed. Each `attach` gets a reply through `onAttach`. */
 export async function serveTurnWorker(
   path: string,
-  handlers: { onAttach: () => void; onStop: () => void },
+  handlers: { onAttach: () => void; onStop: (reason?: 'send_now') => void },
 ): Promise<TurnWorkerServer> {
   const server = await serveLocalLine<AppToWorker, WorkerToApp>(
     path,
@@ -76,7 +77,7 @@ export async function serveTurnWorker(
         client.join()
         handlers.onAttach()
       } else {
-        handlers.onStop()
+        handlers.onStop(message.reason)
       }
     },
   )
