@@ -36,8 +36,9 @@ overrides:
   dompurify: ^3.5.1
   js-yaml@4: 4.3.2
   serialize-javascript: ^7.0.7
-  # Only electron-builder and node-gyp still request tar 7.
-  tar@7: 8.0.5
+  # Only electron-builder and node-gyp still request tar 7. Keep this at or above
+  # 8.1.5 (GHSA-q6pp-gp3x-fc7h, GHSA-qxp6-2fh7-hvwj) and in step with the root tar.
+  tar@7: 8.1.7
   sharp: 0.35.5
   fast-xml-parser: 5.10.1
   fast-uri: 3.1.8
