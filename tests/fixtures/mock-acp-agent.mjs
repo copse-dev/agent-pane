@@ -28,6 +28,7 @@
  * | `say:TEXT`       | reply TEXT (the rest of that line), and nothing else            |
  * | `write-files:OPS` | change files in the session cwd itself, past Copse's diff queue |
  * |                  | (#4006): `;`-separated `path=text`, `path<source` (copy), `-path` |
+ * | `fail-keychain-refresh` | fail immediately with Claude’s OAuth save error (-32603) |
  * | `fail-auth-after:TEXT` | stream TEXT as one id-stamped message, then fail the prompt |
  * |                  | with `-32000 Authentication required`, as Claude Agent ACP does |
  * |                  | when the CLI's OAuth refresh fails mid-turn                     |
@@ -246,6 +247,14 @@ agent({ name: 'mock-acp-agent' })
       })
       await say(refuse[2].trim() || 'used my own tools')
       return { stopReason: 'end_turn' }
+    }
+
+    if (text.includes('fail-keychain-refresh')) {
+      throw new RequestError(
+        -32603,
+        "Internal error: Failed to refresh OAuth token: can't save to the Keychain. If sandboxed, use claude setup-token.",
+        { errorKind: 'invalid_request' },
+      )
     }
 
     // Claude Agent ACP when the CLI cannot refresh its OAuth token mid-turn: the

@@ -100,6 +100,27 @@ describe('offerAcpReauth', () => {
     assert.doesNotMatch(asked, /has expired|is not signed in/)
   })
 
+  it('offers Claude login for a Keychain write failure only with consent', async () => {
+    let asked = ''
+    const command = await withAnswer(
+      (question) => {
+        asked = question
+        return 'Not now'
+      },
+      () => offerAcpReauth({ agentId: 'claude-acp', kind: 'keychain_write' }),
+    )
+    assert.match(asked, /Claude couldn’t save its sign-in to the macOS Keychain/)
+    assert.match(asked, /claude-agent-acp --cli auth login/)
+    assert.doesNotMatch(asked, /expired|not signed in|unlock|setup-token/)
+    assert.equal(command, null)
+    assert.deepEqual(launched, [])
+    await withAnswer(
+      () => 'Sign in',
+      () => offerAcpReauth({ agentId: 'claude-acp', kind: 'keychain_write' }),
+    )
+    assert.deepEqual(launched, ['claude-agent-acp --cli auth login'])
+  })
+
   it('launches nothing when the user declines', async () => {
     const command = await withAnswer(
       () => 'Not now',

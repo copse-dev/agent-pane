@@ -117,6 +117,61 @@ describe('classifyAgentError', () => {
     }
   }
 
+  const keychainFailure = "Failed to refresh OAuth token: can't save to the Keychain."
+
+  it('offers the adapter login when Claude cannot save a refreshed sign-in', () => {
+    const err = new RequestError(
+      -32603,
+      `Internal error: ${keychainFailure} Use claude setup-token.`,
+      {
+        errorKind: 'invalid_request',
+      },
+    )
+    const ctx = { acpAgentId: 'claude-agent-acp', acpSandboxed: true }
+    const kind = classifyAcpAuthFailure(err, ctx)
+    assert.equal(kind, 'keychain_write')
+    const notice = withPlatform('darwin', () => classifyAgentError(err, ctx))
+    assert.match(notice, /Claude couldn’t save its sign-in/)
+    assert.match(notice, /Copse’s sandbox.*read-only access to the macOS Keychain/)
+    assert.match(notice, /claude-agent-acp --cli auth login/)
+    assert.match(notice, /ACP error -32603/)
+    assert.doesNotMatch(
+      notice,
+      /setup-token|unlock-keychain|ANTHROPIC_API_KEY|expired|not signed in/,
+    )
+    assert.match(acpTurnInterruptionMarker(kind, ctx.acpAgentId), /Keychain/)
+  })
+
+  it('uses explicit Claude Keychain evidence and only names a local macOS sandbox', () => {
+    const ctx = { acpAgentId: 'claude-acp' }
+    const err = new RequestError(-32603, 'Internal error', { details: keychainFailure })
+    assert.equal(classifyAcpAuthFailure(err, ctx), 'keychain_write')
+    assert.doesNotMatch(
+      withPlatform('darwin', () => classifyAgentError(err, ctx)),
+      /sandbox/,
+    )
+    assert.doesNotMatch(
+      withPlatform('linux', () => classifyAgentError(err, { ...ctx, acpSandboxed: true })),
+      /sandbox/,
+    )
+    assert.equal(classifyAcpAuthFailure(err), null)
+    assert.equal(classifyAcpAuthFailure(err, { acpAgentId: 'codex-acp' }), null)
+    assert.equal(
+      classifyAcpAuthFailure(new Error('Failed to refresh OAuth token: timeout'), ctx),
+      null,
+    )
+    const streamed = { ...ctx, acpFinalMessage: keychainFailure }
+    assert.equal(classifyAcpAuthFailure(RequestError.authRequired(), streamed), 'keychain_write')
+    assert.equal(classifyAcpAuthFailure(new Error('Overloaded'), streamed), null)
+    assert.equal(
+      classifyAcpAuthFailure(RequestError.authRequired(), {
+        ...ctx,
+        acpFinalMessage: `The test fixture says: ${keychainFailure}`,
+      }),
+      'required',
+    )
+  })
+
   // The CLI prints this one message whether Anthropic refused the token or the
   // single, unretried validate request never completed, and its own stderr
   // says it may be a network error. So it is not evidence of an expiry.
