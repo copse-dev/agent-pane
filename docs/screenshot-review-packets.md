@@ -115,3 +115,33 @@ including cumulative stack coverage and already-committed references. Follow
 `pr-screenshot-review` to select/accept/decline through the repository's existing
 workflow. Verify that workflow's result. Never treat this local ledger as a trusted
 status or an automatic authorization to merge.
+
+## Optional Studio pixel advisory
+
+From a **trusted** Copse checkout on the Mac Studio, and when local inference is
+idle, review one changed canonical CI screenshot:
+
+```bash
+node scripts/studio-screenshot-review.mjs --pr 4627 \
+  --head 939a77a6be7ee211b75a34a9e0c01d87f44c230f \
+  --comment 7382490477 --item paired-browser-approval-dark.png
+```
+
+Use the PR's current full head and GitHub Actions screenshot evidence comment
+ID. This read-only advisory supports open same-repository PRs with a current
+canonical manifest compare and candidate artifact. It checks the comment and
+compare against the exact CI run, downloads both PNGs by immutable SHA-256,
+and verifies their lengths and digests. The before image is the PR head's
+committed screenshot reference; it is not a fresh baseline render. It reads the candidate ZIP's identity
+and digest metadata from GitHub but does not download or verify the ZIP itself.
+No PR-embedded URLs, fork code, screenshot attachment discovery or rendering
+are used. Add `--evidence-only` to perform these checks without asking Gemma.
+
+The vision step sends the validated before and after PNG bytes only to the
+already-loaded Gemma 4 31B on the Studio loopback endpoint. It compares visible
+dialog actions and cannot infer clicks, focus, routine interruption or other
+runtime behavior from still pixels. It never loads a model, falls back to a
+hosted provider, or changes the Studio PR poller. Incomplete evidence or
+inference is not a pass. A completed result covers only that one pair, not
+committed baseline changes, other screenshots, or the PR as a whole. It
+publishes no status or decision; keep using the existing screenshot review workflow.
