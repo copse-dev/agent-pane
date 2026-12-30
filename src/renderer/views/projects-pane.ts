@@ -641,8 +641,13 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       store.getState()
     const chosen = projects.find((project) => project.id === sidebarProjectFilterId)
     const projectName = chosen ? projectDisplayName(chosen) : 'All projects'
-    const suffix = archivedOnly ? ' · Archived' : needsCleanupOnly ? ' · Needs cleanup' : ''
-    filterLabel.textContent = `${projectName}${suffix}`
+    // Archives always use archive date. Keep the mode visible even for long project names.
+    sortBtn.hidden = archivedOnly
+    filterLabel.textContent = archivedOnly
+      ? `Archived · ${projectName}`
+      : needsCleanupOnly
+        ? `${projectName} · Needs cleanup`
+        : projectName
     projectFilterBtn.classList.toggle(
       'is-filtering',
       chosen !== undefined || needsCleanupOnly || archivedOnly,
@@ -1725,7 +1730,7 @@ export function mountProjectsPane(root: HTMLElement, store: AppStore, api: ApiCl
       return false
     }
     syncFilterControls()
-    actionProgress.hidden = store.getState().sidebarThreadSort !== 'action'
+    actionProgress.hidden = archivedOnly || store.getState().sidebarThreadSort !== 'action'
     actionProgress.textContent =
       actionState.total === 0
         ? 'Copse checks whether threads need action. Older threads are checked gradually.'

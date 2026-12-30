@@ -1,6 +1,27 @@
 #import-sessions-dialog {
   width: min(640px, calc(100vw - 48px));
-  max-width: 640px;
+  min-width: min(400px, calc(100vw - 48px));
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+}
+.import-sessions-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-height: 0;
+  overflow-y: auto;
+}
+@media (max-height: 700px) {
+  #import-sessions-dialog {
+    padding: var(--spacing-md);
+  }
+  #import-sessions-dialog .field-hint {
+    margin-bottom: var(--spacing-sm);
+  }
+  #import-sessions-dialog .import-sessions-actions {
+    margin-top: var(--spacing-sm);
+  }
 }
 .import-sessions-dialog h3 {
   margin: 0 0 var(--spacing-xs);
@@ -9,12 +30,16 @@
   font-weight: 400;
 }
 .import-sessions-dialog .field-hint {
+  max-height: 22vh;
+  flex: none;
+  overflow-y: auto;
   margin: 0 0 var(--spacing-md);
   color: var(--text-secondary);
   font-size: var(--font-size-sm);
   line-height: var(--line-height-base);
 }
 .import-sessions-list {
+  width: 100%;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -64,6 +89,14 @@
   color: var(--text-primary);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.import-session-error {
+  overflow-wrap: anywhere;
+  color: var(--danger);
+}
+.import-sessions-dialog .field-hint,
+.import-sessions-empty {
+  overflow-wrap: anywhere;
 }
 .import-session-meta {
   overflow: hidden;
