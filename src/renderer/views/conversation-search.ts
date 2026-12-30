@@ -153,8 +153,8 @@ export function isConversationSearchOpen(): boolean {
 }
 
 /**
- * Mount the find bar into the conversation root (`#conversation`). The bar floats
- * over the transcript; the scrollable message list is discovered lazily so this
+ * Mount the find bar into the conversation root (`#conversation`). The bar sits
+ * above the transcript; the scrollable message list is discovered lazily so this
  * can run right after `mountConversation` regardless of child-render timing.
  */
 export function mountConversationSearch(root: HTMLElement): void {
@@ -210,12 +210,13 @@ export function mountConversationSearch(root: HTMLElement): void {
     count,
     el('div', { class: 'chat-search-actions' }, prevBtn, nextBtn, closeBtn),
   )
-  // Float the bar over the chat pane rather than inside `.conversation`, whose
-  // `overflow: hidden` + padding would otherwise constrain it. The transcript
-  // (`.messages-list`) is still discovered under `root` for match collection.
+  // Reserve the bar's height so that the first matching line stays visible.
   const host = root.closest('.pane-chat') ?? root
-  host.append(bar)
+  host.prepend(bar)
 
+  let returnTo: HTMLElement | null = null
+  let caret: Range | null = null
+  let queryChanged = false
   let ranges: Range[] = []
   let currentIdx = 0
   let debounce: ReturnType<typeof setTimeout> | null = null
@@ -240,6 +241,15 @@ export function mountConversationSearch(root: HTMLElement): void {
     let previousBlock: Element | null = null
     let node = walker.nextNode()
     while (node) {
+      // Reply controls (including the hidden Copy label) are not transcript text.
+      if (
+        node.parentElement?.closest(
+          '[hidden], .msg-actions, .msg-reply-actions, .msg-copy, .msg-side-chat-chip',
+        )
+      ) {
+        node = walker.nextNode()
+        continue
+      }
       const block = node.parentElement?.closest(SEARCH_BLOCK_SELECTOR) ?? null
       nodes.push(node)
       segments.push({ text: node.nodeValue ?? '', breakBefore: block !== previousBlock })
@@ -280,23 +290,40 @@ export function mountConversationSearch(root: HTMLElement): void {
 
   function updateCount(): void {
     const total = ranges.length
-    const query = input.value
+    prevBtn.disabled = nextBtn.disabled = total < 2
+    const query = normalizeSearchText(input.value)
     if (!query) {
       count.textContent = ''
       input.classList.remove('chat-search-nomatch')
       return
     }
-    count.textContent = total === 0 ? '0/0' : `${String(currentIdx + 1)}/${String(total)}`
+    count.textContent = total === 0 ? 'No matches' : `${String(currentIdx + 1)}/${String(total)}`
     input.classList.toggle('chat-search-nomatch', total === 0)
   }
 
   function scrollCurrentIntoView(): void {
     const current = ranges[currentIdx]
     const target = current?.startContainer.parentElement
-    if (target) scrollIntoTranscriptView(target, { block: 'center', behavior: 'auto' })
+    if (!target) return
+    scrollIntoTranscriptView(target, { block: 'center', behavior: 'auto' })
+    // A paragraph or code block can be several screens tall. Centering the
+    // element may leave the actual word entirely outside the scrollport.
+    const list = messagesList()
+    if (!list?.clientHeight) return
+    const line = current.getClientRects()[0]
+    if (!line) return
+    const viewport = list.getBoundingClientRect()
+    const band = Number.parseFloat(list.style.getPropertyValue('--sticky-prompt-band')) || 0
+    const top = viewport.top + Math.min(band, viewport.height - line.height)
+    if (line.top < top || line.bottom > viewport.bottom) {
+      list.scrollTop += (line.top + line.bottom - top - viewport.bottom) / 2
+    }
   }
 
   function runSearch(preserveIndex = false): void {
+    if (debounce) clearTimeout(debounce)
+    debounce = null
+    queryChanged = false
     const query = input.value
     const prev = preserveIndex ? currentIdx : 0
     ranges = collectRanges(query)
@@ -306,6 +333,15 @@ export function mountConversationSearch(root: HTMLElement): void {
   }
 
   function step(delta: number): void {
+    // Enter during a keystroke debounce starts at the new query's first
+    // result (last for Shift+Enter), never a position from the old query.
+    if (queryChanged) {
+      runSearch()
+      if (delta > 0) {
+        scrollCurrentIntoView()
+        return
+      }
+    } else if (debounce) runSearch(true)
     if (ranges.length === 0) return
     currentIdx = (currentIdx + delta + ranges.length) % ranges.length
     paintHighlights()
@@ -314,6 +350,7 @@ export function mountConversationSearch(root: HTMLElement): void {
   }
 
   input.addEventListener('input', () => {
+    queryChanged = true
     if (debounce) clearTimeout(debounce)
     debounce = setTimeout(() => {
       runSearch(false)
@@ -346,6 +383,18 @@ export function mountConversationSearch(root: HTMLElement): void {
 
   function open(query?: string): void {
     const alreadyOpen = !bar.hidden
+    const focused = document.activeElement
+    if (focused instanceof HTMLElement && !bar.contains(focused)) {
+      returnTo = focused
+      const selection = window.getSelection()
+      caret =
+        focused.isContentEditable &&
+        selection?.rangeCount &&
+        focused.contains(selection.anchorNode) &&
+        focused.contains(selection.focusNode)
+          ? selection.getRangeAt(0).cloneRange()
+          : null
+    }
     bar.hidden = false
     if (query !== undefined) input.value = query
     if (!alreadyOpen) {
@@ -354,7 +403,8 @@ export function mountConversationSearch(root: HTMLElement): void {
       const container = messagesList()
       if (container) {
         observer = new MutationObserver(() => {
-          if (debounce) clearTimeout(debounce)
+          // A stream must not postpone a typed query indefinitely.
+          if (debounce) return
           debounce = setTimeout(() => {
             runSearch(true)
           }, 120)
@@ -368,14 +418,16 @@ export function mountConversationSearch(root: HTMLElement): void {
       // A new query starts from its first match, shown on screen.
       runSearch(false)
       scrollCurrentIntoView()
-    } else if (input.value) {
+    } else {
       runSearch(true)
     }
   }
 
   function close(): void {
     if (bar.hidden) return
+    const restore = bar.contains(document.activeElement)
     bar.hidden = true
+    queryChanged = false
     if (debounce) {
       clearTimeout(debounce)
       debounce = null
@@ -385,7 +437,20 @@ export function mountConversationSearch(root: HTMLElement): void {
     ranges = []
     currentIdx = 0
     clearHighlights()
-    // Hiding the focused input drops focus to <body>; nothing else to restore.
+    if (restore && returnTo?.isConnected) {
+      returnTo.focus({ preventScroll: true })
+      if (
+        caret &&
+        document.activeElement === returnTo &&
+        returnTo.contains(caret.commonAncestorContainer)
+      ) {
+        const selection = window.getSelection()
+        selection?.removeAllRanges()
+        selection?.addRange(caret)
+      }
+    }
+    returnTo = null
+    caret = null
   }
 
   openImpl = open

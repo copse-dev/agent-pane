@@ -2,6 +2,7 @@
    The list column reuses the git-changes list rows; the viewer is a flex column of
    header, scrolling transcript and composer. */
 .side-chat-viewer-host {
+  container: side-view / inline-size;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -156,6 +157,8 @@
 }
 .side-chat-form {
   display: grid;
+  /* The intrinsic width of a text input must not push Send off the edge. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   padding: var(--spacing-sm) var(--spacing-md);
   border-top: 1px solid var(--border);
@@ -176,6 +179,28 @@
   border: 1px solid var(--border);
   border-radius: var(--radius);
   font: inherit;
+}
+@container side-view (max-width: 17em) {
+  .side-chat-form-row {
+    flex-direction: column;
+  }
+  .side-chat-input {
+    flex: auto;
+    width: 100%;
+  }
+  .side-chat-head-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .side-chat-head-row .side-chat-model {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    justify-self: start;
+    max-width: 100%;
+  }
+  .side-chat-foot .side-chat-action {
+    white-space: normal;
+  }
 }
 .side-chat-input:focus {
   border-color: var(--accent);

@@ -131,9 +131,11 @@ describe('Side chats beside the main thread', () => {
     await expect($('.chat-row.selected .chat-title')).toHaveText(MAIN)
   })
 
-  it("keeps a reply's Side chat action beside Copy, clear of the reply's last line", async () => {
+  it('keeps Side chat and Copy clear of every line of the reply', async () => {
     const reply = $('[data-message-id="sc-assistant-1"] .message-body')
     await reply.scrollIntoView()
+    const prose = reply.$('.message-text')
+    const beforeHover = await prose.getLocation('y')
     await reply.moveTo()
     const action = reply.$('.msg-reply-actions .msg-side-chat')
     await action.waitForDisplayed({ timeout: 5_000 })
@@ -143,18 +145,45 @@ describe('Side chats beside the main thread', () => {
       const copy = body?.querySelector('.msg-reply-actions .msg-copy')
       if (!body || !side || !copy) throw new Error('reply actions missing')
       const bodyRect = body.getBoundingClientRect()
+      const prose = body.querySelector('.message-text')
+      if (!prose) throw new Error('missing reply text')
+      const range = document.createRange()
+      range.selectNodeContents(prose)
+      const lines = [...range.getClientRects()].filter((line) => line.width && line.height)
+      const controls = [side, copy].map((item) => item.getBoundingClientRect())
       const sideRect = side.getBoundingClientRect()
       return {
+        clear:
+          lines.length > 0 &&
+          controls.every((control) =>
+            lines.every(
+              (line) =>
+                control.bottom <= line.top ||
+                line.right <= control.left ||
+                line.left >= control.right,
+            ),
+          ),
         sameRow: Math.abs(sideRect.top - copy.getBoundingClientRect().top) < 1,
         inTopHalf: sideRect.bottom <= bodyRect.top + bodyRect.height / 2,
         opacity: getComputedStyle(side).opacity,
       }
     })
-    expect(geometry).toEqual({ sameRow: true, inTopHalf: true, opacity: '1' })
+    expect(geometry).toEqual({ clear: true, sameRow: true, inTopHalf: true, opacity: '1' })
+    expect(await prose.getLocation('y')).toEqual(beforeHover)
     await saveElementScreenshot(
       '[data-message-id="sc-assistant-1"]',
       'side-chat-reply-actions-top-right.png',
     )
+    await $('.side-chat-input').moveTo()
+    await browser.execute(() => {
+      document
+        .querySelector<HTMLButtonElement>('[data-message-id="sc-assistant-1"] .msg-side-chat')
+        ?.focus()
+    })
+    await browser.keys('Tab')
+    const copy = reply.$('.msg-copy')
+    await expect(copy).toBeFocused()
+    await expect(copy).toHaveStyle({ opacity: '1' })
   })
 
   it('starts a side chat from the actions menu on a prompt and offers suggestions', async () => {
