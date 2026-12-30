@@ -76,8 +76,19 @@ export function installFakeSshHost(options: FakeSshHostOptions = {}): FakeSshHos
     dropForwards,
     remove: (): void => {
       writeE2eEnv({ PATH: originalPath, COPSE_E2E_FAKE_SSH_STATE: undefined })
-      // Socket forwards the app left open.
+      // Socket forwards and loopback TCP forwards the app left open.
       dropForwards()
+      for (const name of readdirSync(stateDir)) {
+        if (!name.startsWith('forward-')) continue
+        const pid = Number(readFileSync(join(stateDir, name), 'utf8'))
+        if (Number.isInteger(pid) && pid > 1) {
+          try {
+            process.kill(pid)
+          } catch {
+            // Already gone.
+          }
+        }
+      }
       rmSync(stateDir, { recursive: true, force: true })
       rmSync(remoteRoot, { recursive: true, force: true })
       if (remoteHome !== undefined) rmSync(remoteHome, { recursive: true, force: true })
