@@ -8,8 +8,7 @@ import { join, resolve as resolvePath } from 'node:path'
 import { z } from 'zod'
 import { decodeWithSchema, safeJsonParse } from '@shared/safe-json.ts'
 import { afterEach, beforeEach, describe, it } from 'node:test'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type { SecretCipher } from '../storage/secret-cipher.ts'
@@ -17,7 +16,7 @@ import {
   getStaticPreviewServer,
   shutdownStaticPreviewServers,
 } from '../browser/static-preview-server.ts'
-import { asProtocolTransport } from './streamable-http-transport.ts'
+import { asProtocolTransport } from './streamable-http-transport.test-support.ts'
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js'
 import {
   COPSE_CLIENT_METADATA_URL,
@@ -339,10 +338,11 @@ async function listToolsWith(
 ): Promise<string[]> {
   const authProvider = storedMcpOAuthProvider(serverUrl, store)
   assert.ok(authProvider, 'a stored sign-in yields a provider')
-  const client = new Client({ name: 'test', version: '0' }, { capabilities: {} })
-  await client.connect(
-    asProtocolTransport(new StreamableHTTPClientTransport(new URL(serverUrl), { authProvider })),
+  const client = new Client(
+    { name: 'test', version: '0' },
+    { capabilities: {}, versionNegotiation: { mode: 'auto' } },
   )
+  await client.connect(new StreamableHTTPClientTransport(new URL(serverUrl), { authProvider }))
   try {
     const { tools } = await client.listTools()
     return tools.map((tool) => tool.name)
@@ -761,11 +761,12 @@ describe('MCP OAuth sign-in', () => {
     })
     const authProvider = storedMcpOAuthProvider(server.mcpUrl, store)
     assert.ok(authProvider)
-    const client = new Client({ name: 'test', version: '0' }, { capabilities: {} })
+    const client = new Client(
+      { name: 'test', version: '0' },
+      { capabilities: {}, versionNegotiation: { mode: 'auto' } },
+    )
     await client.connect(
-      asProtocolTransport(
-        new StreamableHTTPClientTransport(new URL(server.mcpUrl), { authProvider }),
-      ),
+      new StreamableHTTPClientTransport(new URL(server.mcpUrl), { authProvider }),
     )
     try {
       // Connected and working; then the token expires and refresh is refused.
