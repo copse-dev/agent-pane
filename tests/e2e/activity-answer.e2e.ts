@@ -88,6 +88,9 @@ describe('answering a background question from Activity', function () {
     await expect(detail.$('.activity-approve')).toHaveText('Review permission')
     await expect(detail).toHaveText(expect.stringContaining('git status --short'))
     await expect($('#approval-dialog')).not.toBeDisplayed()
+    // The label appears before the settle delay expires. Capture the state
+    // where the user can actually open the review, without acting on it.
+    await expect(detail.$('.activity-approve')).toBeEnabled()
     await saveAppScreenshot('activity-protected-shell-queued.png')
     await browser.execute(async (id) => {
       const bridge = window.__copseE2e

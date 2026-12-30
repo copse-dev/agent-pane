@@ -11,8 +11,10 @@ import {
   chevronDownIcon,
   chevronRightIcon,
   clockIcon,
+  closeIcon,
   messageQuestionIcon,
   runningStatusIcon,
+  searchIcon,
   shieldIcon,
   warningIcon,
 } from '../dom/icons.ts'
@@ -230,6 +232,47 @@ export function createActivityView(
     { section: HTMLElement; count: HTMLElement; rows: HTMLElement }
   >()
   const quiet = el('p', { class: 'activity-quiet' }, 'Nothing needs you right now.')
+  const search = el('input', {
+    type: 'search',
+    placeholder: 'Filter by thread or project',
+    'aria-label': 'Filter activity by thread, project or schedule',
+    autocomplete: 'off',
+    spellcheck: 'false',
+  })
+  const clearSearch = el(
+    'button',
+    {
+      type: 'button',
+      class: 'activity-search-clear',
+      'aria-label': 'Clear activity filter',
+      hidden: true,
+    },
+    closeIcon('ui-icon ui-icon-sm'),
+  )
+  const searchBar = el(
+    'div',
+    { class: 'activity-search' },
+    searchIcon('ui-icon ui-icon-sm'),
+    search,
+    clearSearch,
+  )
+  const feedback = el('p', { class: 'activity-search-feedback', role: 'status' })
+  const showAll = el(
+    'button',
+    { type: 'button', class: 'ui-btn ui-btn-secondary activity-search-all' },
+    'Show all activity',
+  )
+  showAll.addEventListener('click', () => {
+    projectFilter = null
+    clearFilter()
+  })
+  const noMatches = el(
+    'div',
+    { class: 'activity-search-empty' },
+    el('p', { class: 'activity-empty-title', role: 'status' }, 'No matching activity'),
+    el('p', { class: 'activity-empty-body' }, 'Try another thread, project or schedule name.'),
+    showAll,
+  )
   const strip = el('div', {
     class: 'activity-strip',
     role: 'group',
@@ -240,6 +283,9 @@ export function createActivityView(
   const defaultCollapsed = (): Set<ActivityGroupId> =>
     new Set<ActivityGroupId>(host.collapsibleGroups ? ['working'] : [])
   let collapsed = defaultCollapsed()
+  // Search reveals matching work even in a folded group. Keep the user's folds
+  // for when they return to the unfiltered list.
+  let savedFolds: Set<ActivityGroupId> | null = null
   // Needs-you keys already shown: a new one unfolds the group, an old one does not
   // re-open what the user folded.
   const seenNeedsYou = new Set<string>()
@@ -971,7 +1017,11 @@ export function createActivityView(
     const stats = el('span', { class: 'activity-strip-stats' })
     stats.append(
       need > 0
-        ? el('span', { class: 'activity-strip-need' }, `${String(need)} need you`)
+        ? el(
+            'span',
+            { class: 'activity-strip-need' },
+            `${String(need)} ${need === 1 ? 'needs' : 'need'} you`,
+          )
         : el('span', {}, 'All clear'),
     )
     if (working > 0) {
@@ -1113,6 +1163,7 @@ export function createActivityView(
   /** Where focus was, so a re-render can put it back: the list, or a detail control. */
   function captureFocus():
     | { area: 'list' }
+    | { area: 'reset' }
     | { area: 'fold'; key: string }
     | { area: 'toggle'; group: string }
     | { area: 'detail'; key: string; control: string }
@@ -1120,6 +1171,8 @@ export function createActivityView(
     | null {
     const active = document.activeElement
     if (!(active instanceof HTMLElement)) return null
+    if (searchBar.contains(active)) return null
+    if (active === showAll) return { area: 'reset' }
     const toggled = active.dataset['groupToggle']
     if (toggled !== undefined) return { area: 'toggle', group: toggled }
     const projectKey = active.dataset['projectKey']
@@ -1157,6 +1210,10 @@ export function createActivityView(
         toggle.focus({ preventScroll: true })
         return
       }
+    }
+    if (spot.area === 'reset') {
+      if (!list.contains(showAll)) search.focus()
+      return
     }
     if (spot.area === 'strip') {
       const cards = [...strip.querySelectorAll<HTMLElement>('[data-project-key]')]
@@ -1236,13 +1293,9 @@ export function createActivityView(
     for (const requestId of drafts.keys()) {
       if (!waiting.has(requestId)) drafts.delete(requestId)
     }
-    const everything = deriveActivity({
-      threads: allThreads,
-      approvals,
-      questions,
-      runs: timings.runs,
-      now: at,
-    })
+    const input = { threads: allThreads, approvals, questions, runs: timings.runs, now: at }
+    const everything = deriveActivity(input)
+    const query = search.value.trim()
     let groups = everything
     if (projectFilter !== null) {
       // Filter the inputs, not the groups: the Recently finished cap then counts
@@ -1251,15 +1304,19 @@ export function createActivityView(
       const inProject = allThreads.filter((thread) => thread.projectId === projectFilter)
       const ids = new Set(inProject.map((thread) => thread.id))
       groups = deriveActivity({
+        query,
         threads: inProject,
         approvals: approvals.filter((req) => req.threadId !== undefined && ids.has(req.threadId)),
         questions: questions.filter((req) => req.threadId !== undefined && ids.has(req.threadId)),
         runs: timings.runs,
         now: at,
       })
+    } else if (query) {
+      groups = deriveActivity({ ...input, query })
     }
     if (host.projectStrip) renderStrip(everything)
     const needsYou = groups.find((group) => group.id === 'needs-you')
+    const allNeeds = everything.find((group) => group.id === 'needs-you')
     // A request that is new to this view unfolds Needs you; one the user already
     // saw and folded stays folded.
     const currentNeeds = new Set(needsYou?.rows.map((row) => row.key))
@@ -1267,10 +1324,14 @@ export function createActivityView(
       if (!seenNeedsYou.has(key)) {
         seenNeedsYou.add(key)
         collapsed.delete('needs-you')
+        savedFolds?.delete('needs-you')
       }
     }
+    // Filtering a request out and back in does not make it new. Forget it only
+    // when it has actually gone away, or we leave the project outside a search.
+    const pending = query ? new Set(allNeeds?.rows.map((row) => row.key)) : currentNeeds
     for (const key of seenNeedsYou) {
-      if (!currentNeeds.has(key)) seenNeedsYou.delete(key)
+      if (!pending.has(key)) seenNeedsYou.delete(key)
     }
     const working = groups.find((group) => group.id === 'working')
     const signature = needsYou?.rows.map((row) => row.key).join('\n') ?? ''
@@ -1301,8 +1362,12 @@ export function createActivityView(
     }
     shownKey = selectedKey
 
-    const needCount = needsYou?.total ?? 0
-    const workCount = working?.total ?? 0
+    // Keep the overlay header's full attention count visible during a search.
+    const allRequests = allNeeds?.total ?? 0
+    const needCount = query ? allRequests : (needsYou?.total ?? 0)
+    const workCount = query
+      ? (everything.find((group) => group.id === 'working')?.total ?? 0)
+      : (working?.total ?? 0)
     summary.textContent =
       needCount === 0 && workCount === 0
         ? 'Threads in the projects open this session, most urgent first.'
@@ -1313,7 +1378,7 @@ export function createActivityView(
     for (const [groupId, entry] of groupCache) {
       if (!populatedIds.has(groupId)) entry.rows.replaceChildren()
     }
-    if (populated.length === 0) {
+    if (populated.length === 0 && !query) {
       list.hidden = true
       list.replaceChildren()
       rowCache.clear()
@@ -1325,8 +1390,15 @@ export function createActivityView(
     } else {
       list.hidden = false
       delete body.dataset['empty']
-      const children: HTMLElement[] = []
-      if (!needsYou || needsYou.rows.length === 0) children.push(quiet)
+      const children: HTMLElement[] = [searchBar, feedback]
+      const outside = allRequests - (needsYou?.total ?? 0)
+      const message =
+        query && outside > 0
+          ? `${String(outside)} ${outside === 1 ? 'request' : 'requests'} outside this filter.`
+          : ''
+      if (feedback.textContent !== message) feedback.textContent = message
+      if (populated.length === 0) children.push(noMatches)
+      else if (!query && !needCount) children.push(quiet)
       children.push(...populated.map((group) => groupElement(group, at)))
       patchChildren(list, children)
       const live = new Set(shownGroups.flatMap((group) => drawnRows(group)).map((row) => row.key))
@@ -1375,7 +1447,42 @@ export function createActivityView(
     }, ACTIVITY_AGE_REFRESH_MS)
   }
 
+  function updateSearch(): void {
+    clearSearch.hidden = !search.value
+    if (search.value.trim()) {
+      savedFolds ??= collapsed
+      collapsed = new Set()
+    } else if (savedFolds) {
+      collapsed = savedFolds
+      savedFolds = null
+    }
+    userChose = false
+    selectedKey = null
+    selectedIndex = 0
+    list.scrollTop = 0
+    renderNow()
+  }
+
+  function clearFilter(): void {
+    search.value = ''
+    search.focus()
+    updateSearch()
+  }
+
+  search.addEventListener('input', updateSearch)
+  clearSearch.addEventListener('click', clearFilter)
+
   function moveSelection(event: KeyboardEvent): void {
+    if (event.target === search) {
+      if (event.isComposing) return
+      if (event.key === 'Escape' && search.value) {
+        event.preventDefault()
+        event.stopPropagation()
+        clearFilter()
+      }
+      // Home, End and the other editing keys belong to the caret.
+      if (event.key !== 'ArrowDown') return
+    }
     const openers = rowOpeners()
     if (openers.length === 0) return
     const current = event.target instanceof Element ? event.target.closest('.activity-row') : null
@@ -1433,6 +1540,9 @@ export function createActivityView(
     rowCache.clear()
     stripCache.clear()
     collapsed = defaultCollapsed()
+    savedFolds = null
+    search.value = ''
+    clearSearch.hidden = true
     expandedFolds.clear()
     seenNeedsYou.clear()
     projectFilter = null

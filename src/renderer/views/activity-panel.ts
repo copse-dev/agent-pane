@@ -84,7 +84,7 @@ export function mountActivityPanel(
       el(
         'footer',
         { class: 'activity-panel-footer' },
-        el('span', {}, '↑ ↓ choose · Tab to act · Esc closes'),
+        el('span', {}, '↑ ↓ choose · Tab to act · Esc clears the filter or closes'),
         view.status,
       ),
     ),
