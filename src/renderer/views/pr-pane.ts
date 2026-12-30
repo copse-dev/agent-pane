@@ -33,6 +33,9 @@ import {
   isPlaceholderPr,
   mergePrLists,
   placeholderPrTitle,
+  PR_INBOX_GROUPS,
+  prInboxGroup,
+  type PrInboxGroup,
   prListDisplayTitle,
   prMatchesFilter,
   type PrRef,
@@ -242,7 +245,34 @@ export function mountPrPane(
     autocomplete: 'off',
   })
   const listBody = el('div', { class: 'git-changes-list pr-list-body' })
-  listRoot.append(listHeader, filterInput, listBody)
+  let inbox = false
+  const inboxToggle = el(
+    'button',
+    {
+      type: 'button',
+      class: 'pr-inbox-toggle',
+      'aria-pressed': 'false',
+      'data-tooltip': 'Group pull requests by next step',
+    },
+    'Inbox',
+  )
+  function setInbox(next: boolean): void {
+    inbox = next
+    inboxToggle.setAttribute('aria-pressed', String(inbox))
+    setTooltip(
+      inboxToggle,
+      inbox ? 'Show pull requests by source' : 'Group pull requests by next step',
+    )
+  }
+  inboxToggle.addEventListener('click', () => {
+    setInbox(!inbox)
+    renderList()
+  })
+  listRoot.append(
+    listHeader,
+    el('div', { class: 'pr-list-toolbar' }, filterInput, inboxToggle),
+    listBody,
+  )
   let filterQuery = ''
 
   const metaHost = el('div', { class: 'pr-viewer-meta' })
@@ -396,11 +426,12 @@ export function mountPrPane(
   let otherExpanded = false
   let otherLoaded = false
   let otherLoading = false
+  let otherGen = 0
 
   // Per-PR CI rollup. Workspace summaries arrive with `checks` already set;
   // chat-linked / cross-repo rows are filled in lazily and cached by PR key.
   // `ciGen` invalidates in-flight fetches across workspace switches / manual refresh.
-  const checksCache = new Map<string, GhPrChecksState>()
+  const checksCache = new Map<string, GhPrChecksState | 'unavailable'>()
   const checksInFlight = new Set<string>()
   // Titles are shared with chat-link previews. Failed lookups stay in
   // titleAttempted so renderList cannot turn into a fetch loop.
@@ -411,15 +442,15 @@ export function mountPrPane(
   let refreshInFlight = false
   let disposed = false
   let titleGen = 0
-  // Debounce list repaints when several title lookups finish in the same turn.
-  let titleRepaintQueued = false
-  let titleRepaintTimer: ReturnType<typeof setTimeout> | null = null
-  function scheduleTitleRepaint(): void {
-    if (titleRepaintQueued || disposed) return
-    titleRepaintQueued = true
-    titleRepaintTimer = setTimeout(() => {
-      titleRepaintTimer = null
-      titleRepaintQueued = false
+  // Debounce list repaints when several title or CI lookups finish in the same turn.
+  let listRepaintQueued = false
+  let listRepaintTimer: ReturnType<typeof setTimeout> | null = null
+  function scheduleListRepaint(): void {
+    if (listRepaintQueued || disposed) return
+    listRepaintQueued = true
+    listRepaintTimer = setTimeout(() => {
+      listRepaintTimer = null
+      listRepaintQueued = false
       if (!disposed) renderList()
     }, 0)
   }
@@ -433,7 +464,11 @@ export function mountPrPane(
     no_checks: 'No CI checks',
   }
 
-  function knownChecks(pr: GhPrSummary): GhPrChecksState | undefined {
+  function prLifecycle(pr: GhPrSummary): string {
+    return cachedPrTitle(pr)?.state ?? (isPlaceholderPr(pr) ? 'UNKNOWN' : pr.state)
+  }
+
+  function knownChecks(pr: GhPrSummary): GhPrChecksState | 'unavailable' | undefined {
     return pr.checks ?? checksCache.get(githubPrKey(pr))
   }
 
@@ -442,7 +477,7 @@ export function mountPrPane(
     pr: GhPrSummary,
     checks: GhPrChecksState | 'loading' | 'unavailable',
   ): void {
-    const lifecycle = cachedPrTitle(pr)?.state ?? (isPlaceholderPr(pr) ? 'UNKNOWN' : pr.state)
+    const lifecycle = prLifecycle(pr)
     const kind =
       lifecycle === 'OPEN'
         ? 'open'
@@ -478,22 +513,21 @@ export function mountPrPane(
     const gen = ciGen
     void api.gh
       .prChecks(pr.owner, pr.repo, pr.number)
+      .catch((): 'unavailable' => 'unavailable')
       .then((state) => {
-        checksCache.set(key, state)
-      })
-      .catch(() => {
-        checksCache.set(key, 'no_checks')
-      })
-      .finally(() => {
+        // A late response must not replace a newer check or clear its in-flight marker.
+        if (disposed || gen !== ciGen) return
         checksInFlight.delete(key)
-        if (gen !== ciGen) return
+        checksCache.set(key, state)
         const nodes = ciEls.get(key)
-        if (nodes) {
-          const state = checksCache.get(key) ?? 'no_checks'
-          applyPrStatus(nodes.icon, pr, state)
-          nodes.label.textContent = CI_LABEL[state]
-          nodes.label.dataset['state'] = state
+        if (!nodes) return
+        if (inbox) {
+          scheduleListRepaint()
+          return
         }
+        applyPrStatus(nodes.icon, pr, state)
+        nodes.label.textContent = CI_LABEL[state]
+        nodes.label.dataset['state'] = state
       })
   }
 
@@ -556,10 +590,8 @@ export function mountPrPane(
       : 'GitHub CLI is not available'
   }
 
-  function renderPrRow(
-    pr: GhPrSummary,
-    section: 'linked' | 'workspace' | 'mine' | 'viewing',
-  ): HTMLButtonElement {
+  type PrRowSource = 'linked' | 'workspace' | 'mine' | 'viewing'
+  function renderPrRow(pr: GhPrSummary, section: PrRowSource): HTMLButtonElement {
     const isSelected =
       store.getState().rightPanelMode === 'prs' &&
       selectedPr?.owner === pr.owner &&
@@ -611,6 +643,7 @@ export function mountPrPane(
         type: 'button',
         class: `git-change-row pr-list-row${isSelected ? ' is-selected' : ''}`,
         'data-pr-section': section,
+        'data-pr-key': inbox ? githubPrKey(pr) : undefined,
         'aria-pressed': String(isSelected),
       },
       el('span', { class: 'git-change-path pr-list-title', title: titleText }, titleText),
@@ -681,7 +714,7 @@ export function mountPrPane(
         .then((title) => {
           if (disposed || gen !== titleGen || !title) return
           pr.title = title.title
-          scheduleTitleRepaint()
+          scheduleListRepaint()
         })
         .catch(() => {
           // Leave the repo-slug fallback; titleAttempted blocks a retry storm.
@@ -693,6 +726,9 @@ export function mountPrPane(
   }
 
   function renderList(): void {
+    const active = document.activeElement
+    const focused = inbox && active && listBody.contains(active) ? active : null
+    const focusedKey = focused?.getAttribute('data-pr-key')
     clear(listBody)
     ciEls = new Map()
 
@@ -761,41 +797,60 @@ export function mountPrPane(
       selectedSummary && !selectedVisible && (!query || prMatchesFilter(selectedSummary, query))
         ? selectedSummary
         : null
-    if (viewingPr && ghStatus?.authenticated) {
-      const section = el('div', { class: 'git-changes-section' })
-      section.append(el('div', { class: 'git-changes-section-title' }, 'Viewing'))
-      section.append(renderPrRow(viewingPr, 'viewing'))
-      listBody.append(section)
+    // Both views use the same visible rows. Switching views never requests
+    // a cross-repository search or selects a PR.
+    const groups = new Map<PrInboxGroup, HTMLButtonElement[]>()
+    function appendRows(
+      prs: GhPrSummary[],
+      source: PrRowSource,
+      label: string,
+      title?: string,
+    ): void {
+      if (prs.length === 0) return
+      if (source !== 'viewing') ensureTitles(prs)
+      if (!inbox) {
+        const section = el('div', { class: 'git-changes-section' })
+        section.append(el('div', { class: 'git-changes-section-title', title }, label))
+        for (const pr of prs) section.append(renderPrRow(pr, source))
+        listBody.append(section)
+        return
+      }
+      for (const pr of prs) {
+        const info = cachedPrTitle(pr)
+        const group = prInboxGroup(prLifecycle(pr), knownChecks(pr), info)
+        const rows = groups.get(group) ?? []
+        rows.push(renderPrRow(pr, source))
+        groups.set(group, rows)
+      }
     }
 
-    if (linkedPrs.length > 0) {
-      ensureTitles(linkedPrs)
-      const section = el('div', { class: 'git-changes-section' })
-      section.append(
-        el(
-          'div',
-          { class: 'git-changes-section-title' },
-          `Related PRs · this thread (${String(linkedPrs.length)})`,
-        ),
-      )
-      for (const pr of linkedPrs) section.append(renderPrRow(pr, 'linked'))
-      listBody.append(section)
-    }
-
+    if (viewingPr && ghStatus?.authenticated) appendRows([viewingPr], 'viewing', 'Viewing')
+    appendRows(linkedPrs, 'linked', `Related PRs · this thread (${String(linkedPrs.length)})`)
     if (repoPrs.length > 0 && ghStatus?.authenticated) {
-      ensureTitles(repoPrs)
-      const firstRepoPr = at(repoPrs, 0)
-      const slug = `${firstRepoPr.owner}/${firstRepoPr.repo}`
-      const section = el('div', { class: 'git-changes-section' })
-      section.append(
-        el(
-          'div',
-          { class: 'git-changes-section-title', title: `Open pull requests in ${slug}` },
-          `${slug} (${String(repoPrs.length)})`,
-        ),
+      const first = at(repoPrs, 0)
+      const slug = `${first.owner}/${first.repo}`
+      appendRows(
+        repoPrs,
+        'workspace',
+        `${slug} (${String(repoPrs.length)})`,
+        `Open pull requests in ${slug}`,
       )
-      for (const pr of repoPrs) section.append(renderPrRow(pr, 'workspace'))
-      listBody.append(section)
+    }
+    if (inbox) {
+      if (otherExpanded && !otherLoading && ghStatus?.authenticated)
+        appendRows(otherPrs, 'mine', '')
+      for (const label of PR_INBOX_GROUPS) {
+        const rows = groups.get(label)
+        if (!rows) continue
+        listBody.append(
+          el(
+            'div',
+            { class: 'git-changes-section pr-inbox-group' },
+            el('div', { class: 'git-changes-section-title' }, `${label} (${String(rows.length)})`),
+            ...rows,
+          ),
+        )
+      }
     }
 
     // "Your (other) open PRs" — collapsed by default and queried only on expand,
@@ -818,17 +873,21 @@ export function mountPrPane(
           { class: `pr-other-chevron${otherExpanded ? ' expanded' : ''}` },
           chevronRightIcon('ui-icon ui-icon-sm'),
         ),
-        el('span', {}, title),
+        el(
+          'span',
+          {},
+          inbox ? (otherExpanded ? 'Hide other open PRs' : 'Include your other open PRs') : title,
+        ),
       )
       header.addEventListener('click', () => void toggleOther())
       section.append(header)
       if (otherExpanded) {
         if (otherLoading) {
           section.append(el('div', { class: 'git-changes-empty' }, 'Loading…'))
-        } else if (otherPrs.length > 0) {
+        } else if (!inbox && otherPrs.length > 0) {
           ensureTitles(otherPrs)
           for (const pr of otherPrs) section.append(renderPrRow(pr, 'mine'))
-        } else {
+        } else if (otherPrs.length === 0 && (!inbox || !query || groups.size === 0)) {
           section.append(
             el(
               'div',
@@ -839,6 +898,12 @@ export function mountPrPane(
         }
       }
       listBody.append(section)
+      if (focused?.classList.contains('pr-other-toggle')) header.focus({ preventScroll: true })
+    }
+    if (focusedKey) {
+      for (const row of listBody.querySelectorAll<HTMLButtonElement>('.pr-list-row')) {
+        if (row.dataset['prKey'] === focusedKey) row.focus({ preventScroll: true })
+      }
     }
 
     // Global empty state: nothing in any *visible* group matched the filter. The
@@ -862,11 +927,10 @@ export function mountPrPane(
     if (otherExpanded && !otherLoaded && !otherLoading) {
       otherLoading = true
       renderList()
-      try {
-        myPrs = (await api.gh.listMyOpenPrs()) ?? []
-      } catch {
-        myPrs = []
-      }
+      const gen = otherGen
+      const results = await api.gh.listMyOpenPrs().catch(() => null)
+      if (disposed || gen !== otherGen) return
+      myPrs = results ?? []
       otherLoaded = true
       otherLoading = false
       prList = mergePrLists(linkedRefs, [workspacePrs, myPrs])
@@ -1516,7 +1580,7 @@ export function mountPrPane(
         if (row) {
           row.title = details.title
           row.state = details.state
-          scheduleTitleRepaint()
+          scheduleListRepaint()
         }
       }
     } catch (err) {
@@ -1572,6 +1636,7 @@ export function mountPrPane(
     // A new listing context invalidates any in-flight CI fetches and the lazy
     // cross-repo list, which belongs to the previous workspace.
     ciGen++
+    otherGen++
     otherExpanded = false
     otherLoaded = false
     otherLoading = false
@@ -1617,6 +1682,7 @@ export function mountPrPane(
     }
 
     const gen = ++agentLinksGen
+    const isStale = (): boolean => disposed || gen !== agentLinksGen
     threadLinks = indexThreadLinks(store)
     // Independent IPCs: run them together instead of paying a serial round trip each.
     const [, status, entries] = await Promise.all([
@@ -1625,8 +1691,8 @@ export function mountPrPane(
       // Agent links are local (no gh needed), so load them regardless of gh auth.
       api.gh.agentPrLinks().catch(() => [] as RemoteAgentPrIndexEntry[]),
     ])
+    if (isStale()) return
     ghStatus = status
-    if (gen !== agentLinksGen) return
     agentLinks = indexAgentLinksByPrKey(entries)
     linkedRefs = collectLinkedPrs(store)
     if (!ghStatus.installed || !ghStatus.authenticated) {
@@ -1647,15 +1713,13 @@ export function mountPrPane(
     // Only the workspace repo's open PRs (plus chat-linked ones) are fetched up
     // front; the cross-repo "your PRs" list is loaded lazily when expanded, and
     // re-fetched here once it has been opened so a poll doesn't collapse it.
-    workspacePrs = await api.gh.listWorkspaceOpenPrs().catch(() => [] as GhPrSummary[])
-    if (gen !== agentLinksGen) return
+    const workspace = await api.gh.listWorkspaceOpenPrs().catch(() => null)
+    if (isStale()) return
+    workspacePrs = workspace ?? []
     if (otherLoaded) {
-      try {
-        myPrs = (await api.gh.listMyOpenPrs()) ?? []
-      } catch {
-        myPrs = []
-      }
-      if (gen !== agentLinksGen) return
+      const results = await api.gh.listMyOpenPrs().catch(() => null)
+      if (isStale()) return
+      myPrs = results ?? []
     }
     prList = mergePrLists(linkedRefs, [workspacePrs, myPrs])
     renderList()
@@ -1750,6 +1814,7 @@ export function mountPrPane(
       titleInFlight.clear()
       // Shared PR titles are keyed by owner/repo#n and stay valid across workspaces.
       resetOther()
+      setInbox(false)
       // A different workspace's list is a fresh context; carrying a stale filter
       // over risks silently hiding every PR in it.
       filterQuery = ''
@@ -1824,11 +1889,11 @@ export function mountPrPane(
     disposed = true
     document.removeEventListener('pointerdown', dismissActions)
     titleGen++
-    if (titleRepaintTimer != null) {
-      clearTimeout(titleRepaintTimer)
-      titleRepaintTimer = null
+    if (listRepaintTimer != null) {
+      clearTimeout(listRepaintTimer)
+      listRepaintTimer = null
     }
-    titleRepaintQueued = false
+    listRepaintQueued = false
     void api.gh.setListWatch(false, false)
     unregisterPopoutSeed()
     detailsRequestId++

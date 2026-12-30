@@ -79,3 +79,28 @@ export function mergePrLists(linked: PrRef[], pools: GhPrSummary[][]): GhPrSumma
   }
   return merged
 }
+
+/** Suggested next steps from known signals. None of these establish merge eligibility. */
+export const PR_INBOX_GROUPS = [
+  'Needs a fix',
+  'For review',
+  'Waiting on CI',
+  'Drafts',
+  'Check status',
+  'Closed or merged',
+] as const
+
+export type PrInboxGroup = (typeof PR_INBOX_GROUPS)[number]
+
+export function prInboxGroup(
+  lifecycle: string,
+  checks: GhPrSummary['checks'] | 'unavailable',
+  title: { conflicts?: boolean; isDraft?: boolean } | undefined,
+): PrInboxGroup {
+  if (lifecycle === 'CLOSED' || lifecycle === 'MERGED') return 'Closed or merged'
+  if (lifecycle !== 'OPEN') return 'Check status'
+  if (title?.conflicts || checks === 'failure') return 'Needs a fix'
+  if (checks === 'pending') return 'Waiting on CI'
+  if (title?.isDraft) return 'Drafts'
+  return checks === 'success' ? 'For review' : 'Check status'
+}
