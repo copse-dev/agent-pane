@@ -746,6 +746,9 @@ jobs:
             if (latest?.state === 'success' && /^(?:Accepted|Declined) by @/.test(latest.description ?? '')) {
               core.info(`Keeping the recorded decision: ${latest.description}`);
               core.setOutput('decision', latest.description);
+              if (latest.creator?.id === 41898282 && latest.creator.login === 'github-actions[bot]') {
+                core.setOutput('trusted-decision', latest.description);
+              }
               await syncReviewLabel(false);
               return;
             }
@@ -887,6 +890,8 @@ jobs:
           CANDIDATE_NAMES: ${{ steps.candidates.outputs.names }}
           CANDIDATE_COUNT: ${{ steps.candidates.outputs.count }}
           REVIEW_DECISION: ${{ steps.gate.outputs.decision }}
+          TRUSTED_REVIEW_DECISION: ${{ steps.gate.outputs.trusted-decision }}
+          SCREENSHOT_EVIDENCE: ${{ steps.discover.outputs.screenshot-evidence }}
           REVIEW_PENDING: ${{ steps.gate.outputs.pending }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
@@ -1111,8 +1116,58 @@ jobs:
             const review = reviewState.length
               ? ['<!-- copse-screenshot-review-state -->', ...reviewState, '<!-- /copse-screenshot-review-state -->', '']
               : [];
+            // The accepted manifest commit has no new candidate artifact. Rebuild
+            // its display from the two immutable manifests rather than keeping
+            // stale compare-branch links, review buttons, or unaccepted images.
+            const acceptedParent = /^Accepted by @[A-Za-z0-9-]+; screenshot-only follow-up of ([a-f0-9]{12})$/
+              .exec(process.env.TRUSTED_REVIEW_DECISION || '')?.[1];
+            let accepted = [];
+            const head = process.env.EXPECTED_HEAD_SHA;
+            if (!process.env.ARTIFACT_ID && process.env.SCREENSHOT_EVIDENCE === 'reference-followup' &&
+                acceptedParent && /^[a-f0-9]{40}$/.test(head)) {
+              try {
+                const { validateManifestCompare } = require(
+                  `${process.env.GITHUB_WORKSPACE}/.screenshot-policy/scripts/lib/screenshot-review-manifest.mts`
+                );
+                const { SCREENSHOT_PUBLIC_URL, screenshotObjectKey } = require(
+                  `${process.env.GITHUB_WORKSPACE}/.screenshot-policy/scripts/lib/screenshot-manifest.mts`
+                );
+                const { data: after } = await github.rest.git.getCommit({ owner, repo, commit_sha: head });
+                const base = after.parents.length === 1 ? after.parents[0].sha : '';
+                if (/^[a-f0-9]{40}$/.test(base) && base.startsWith(acceptedParent)) {
+                  const { data: before } = await github.rest.git.getCommit({ owner, repo, commit_sha: base });
+                  const { before: old, after: next, changed } =
+                    await validateManifestCompare(github, owner, repo, before.tree.sha, after.tree.sha);
+                  const image = (entry) => `<img src="${SCREENSHOT_PUBLIC_URL}/${screenshotObjectKey(entry)}" width="360">`;
+                  accepted = [
+                    '**Accepted reference screenshots.**',
+                    `[Accepted manifest changes](https://github.com/${owner}/${repo}/commit/${head}) ` +
+                      `for \`${sha12}\`, based on the reviewed source \`${acceptedParent}\`.`,
+                    '',
+                    '| Screenshot | Before | After |',
+                    '| --- | --- | --- |',
+                    ...changed.slice(0, previewLimit).map((name) =>
+                      `| \`${name}\` | ${Object.hasOwn(old.screenshots, name) ? image(old.screenshots[name]) : '*new*'} | ${image(next.screenshots[name])} |`),
+                    ...(changed.length > previewLimit
+                      ? ['', `Showing ${previewLimit} of ${changed.length}; see the linked manifest commit for the rest.`] : []),
+                    '',
+                  ];
+                }
+              } catch (error) {
+                core.notice(`Could not reconstruct accepted reference evidence: ${error.message}`);
+              }
+            }
             let body;
-            if (process.env.ARTIFACT_ID) {
+            if (accepted.length > 0) {
+              body = [
+                marker,
+                '### Screenshot evidence',
+                '',
+                ...review,
+                ...accepted,
+                `[CI run ${process.env.RUN_ID}](${process.env.RUN_URL}) checked the accepted head without rendering new candidates.`,
+              ].join('\n');
+            } else if (process.env.ARTIFACT_ID) {
               const artifactUrl = `${process.env.RUN_URL}/artifacts/${process.env.ARTIFACT_ID}`;
               const artifactLink =
                 `[the screenshot artifact](${artifactUrl}) from [CI run ${process.env.RUN_ID}](${process.env.RUN_URL})`;
