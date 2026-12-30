@@ -468,9 +468,51 @@ The additive evidence pipeline and advisory selector are documented in
 [the first-slice report](main-gate-shadow-first-slice.md). This leaves the policy and exit criteria
 above unchanged; the historical replay and live reliability window remain outstanding.
 
+## Retained reports, 21 December 2026
+
+**Keep the current gate.** The five retained daily reports contain **124 distinct
+complete full replays** against the target of 300. The full replays showed no
+estimated saving in spec minutes. The runs span noncontiguous weeks and do not
+establish four continuous weeks of observation. No real failure was classified,
+so the fraction missed is unknown. Promotion assurance is still separate.
+
+| Daily report (UTC)                                                              | Entries | Complete full replays |
+| ------------------------------------------------------------------------------- | ------: | --------------------: |
+| [17 December](https://github.com/copse-dev/agent-pane/actions/runs/49975048347) |     300 |                   106 |
+| [18 December](https://github.com/copse-dev/agent-pane/actions/runs/50224015847) |     300 |                   100 |
+| [19 December](https://github.com/copse-dev/agent-pane/actions/runs/50442692978) |     300 |                    88 |
+| [20 December](https://github.com/copse-dev/agent-pane/actions/runs/50580228757) |     300 |                    82 |
+| [21 December](https://github.com/copse-dev/agent-pane/actions/runs/50727635840) |     300 |                    68 |
+
+Each Actions archive matched its published SHA-256. The single-manifest command
+reproduced each report byte for byte. The daily windows overlap. Adding the five
+counts gives 444 and would incorrectly clear the sample threshold. Among the
+1,500 entries, 1,072 repeat an attempt. The remaining 428 comprise 124 complete
+full replays, 21 complete subset controls, 30 skips, 19 incomplete full runs, 70
+missing records and 164 excluded runs. Three attempts that had a record earlier
+were missing one in their final observation. No selected record failed validation.
+
+To repeat with retained Actions downloads, put each report's manifest and its
+referenced JSON files together in their own directory. Pass the manifests in
+order from oldest to newest.
+
+```sh
+node scripts/report-gate-evidence.mts --window \
+  day17/manifest.json day18/manifest.json day19/manifest.json \
+  day20/manifest.json day21/manifest.json
+```
+
+The report uses each attempt's last observation, including missing evidence, and
+counts only the highest attempt for each run. It rejects duplicate attempts in
+one manifest, inconsistent run identities and conflicting recorded evidence.
+It validates the selected bytes with the ordinary reporter. The extra `window`
+fields count input observations and distinct attempts before selecting the
+highest attempt. `lostRecords` counts attempts whose last observation no longer
+has a record. Neither overlapping days nor passing reruns supply missing labels.
+
 ## Next action
 
-Open the per-spec result artifact and plan artifact as the first implementation PR (it is
-needed by the replay, by attestation and by the screenshot work in the recovery plan), then run
-the offline replay against the window above and publish the first report in this plan's PR
-thread. Keep the gate change separate.
+Investigate gaps in record discovery and classify repeated failures with cited
+evidence. Compare the selected specs for full runs with the actual suite before
+assuming a speedup. Collect continuous observations and promotion evidence, then
+revisit the exit criteria. Keep policy changes in a separate review.
