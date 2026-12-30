@@ -57,6 +57,9 @@ export function detectLanguage(filePath: string): string {
   return LANG[lower.split('.').pop() ?? ''] ?? 'plaintext'
 }
 
+// A slow read must not take the viewer back from a newer file choice.
+const latestOpen = new WeakMap<AppStore, symbol>()
+
 export async function openWorkspaceFile(
   store: AppStore,
   api: ApiClient,
@@ -64,6 +67,8 @@ export async function openWorkspaceFile(
   reveal?: { line: number; column?: number },
 ): Promise<void> {
   const { projectId, threadId } = requireActiveThreadOwner(store)
+  const request = Symbol()
+  latestOpen.set(store, request)
   if (isImagePath(path) && (!reveal || isRasterImagePath(path))) {
     const unsubs: (() => void)[] = []
     const preview = openAttachmentPreview({
@@ -105,9 +110,22 @@ export async function openWorkspaceFile(
     }
     return
   }
-  const content = await api.fs.readFile(projectId, threadId, path)
-  const currentOwner = getActiveThreadOwner(store)
-  if (currentOwner?.projectId !== projectId || currentOwner.threadId !== threadId) return
+  const isCurrent = (): boolean => {
+    const owner = getActiveThreadOwner(store)
+    return (
+      latestOpen.get(store) === request &&
+      owner?.projectId === projectId &&
+      owner.threadId === threadId
+    )
+  }
+  let content: string
+  try {
+    content = await api.fs.readFile(projectId, threadId, path)
+  } catch (error) {
+    if (isCurrent()) throw error
+    return
+  }
+  if (!isCurrent()) return
   store.setState({
     openFile: { path, content, language: detectLanguage(path), ...(reveal ? { reveal } : {}) },
     panelTab: 'file',
@@ -136,6 +154,7 @@ export function canOpenWorkspaceFileInBrowser(store: AppStore): boolean {
 
 /** Reveal a workspace directory in the explorer tree without opening a file viewer tab. */
 export function revealWorkspaceDirectory(store: AppStore, path: string): void {
+  latestOpen.delete(store)
   store.setState({
     openFile: null,
     panelTab: 'file',

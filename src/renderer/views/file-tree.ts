@@ -21,7 +21,7 @@ import type { PanelTab } from '@shared/types/state.ts'
 import { getActiveThreadOwner } from '../controller/active-thread-owner.ts'
 import { showErrorToast } from './toast.ts'
 import { awaitPendingThreadPersistence } from '../controller/persistence.ts'
-import { unwrapIpcErrorText } from '../ipc-error-message.ts'
+import { ipcErrorMessage, unwrapIpcErrorText } from '../ipc-error-message.ts'
 
 function join(parent: string, child: string): string {
   return parent ? `${parent}/${child}` : child
@@ -41,11 +41,13 @@ export function mountFileTree(root: HTMLElement, store: AppStore, api: ApiClient
     paneMaximizeButton(store, 'explorer'),
     refreshBtn,
   )
-  const treeEl = el('div', { class: 'file-tree', role: 'tree' })
+  const treeEl = el('div', { class: 'file-tree', role: 'tree', 'aria-label': 'Explorer' })
   root.append(header, treeEl)
 
   let selectedRow: HTMLElement | null = null
-  let rootLoad: Promise<void> | null = null
+  let tabStop: HTMLElement | null = null
+  let revealGeneration = 0
+  let rootLoad: Promise<boolean> | null = null
   let loadGeneration = 0
   const rowByPath = new Map<string, HTMLElement>()
   const dirByPath = new Map<
@@ -55,23 +57,64 @@ export function mountFileTree(root: HTMLElement, store: AppStore, api: ApiClient
     }
   >()
 
-  function selectRow(row: HTMLElement): void {
+  function makeTabStop(row: HTMLElement): void {
+    if (tabStop === row) return
+    if (tabStop) tabStop.tabIndex = -1
+    row.tabIndex = 0
+    tabStop = row
+  }
+
+  function selectRow(row: HTMLElement | null): void {
     if (selectedRow === row) return
     selectedRow?.classList.remove('selected')
-    row.classList.add('selected')
+    selectedRow?.setAttribute('aria-selected', 'false')
     selectedRow = row
+    row?.classList.add('selected')
+    row?.setAttribute('aria-selected', 'true')
+    if (row && !treeEl.contains(document.activeElement)) makeTabStop(row)
   }
+
+  treeEl.addEventListener('keydown', (event) => {
+    const row = event.target
+    if (!(row instanceof HTMLButtonElement) || event.altKey || event.ctrlKey || event.metaKey)
+      return
+    const key = event.key
+    if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return
+    event.preventDefault()
+    const expanded = row.getAttribute('aria-expanded')
+    if (key === 'ArrowRight') {
+      if (expanded === 'false') row.click()
+      else if (expanded === 'true')
+        row.nextElementSibling?.querySelector<HTMLElement>('.tree-row')?.focus()
+    } else if (key === 'ArrowLeft') {
+      if (expanded === 'true') row.click()
+      else {
+        const parent = row.closest('.tree-children')?.previousElementSibling
+        if (parent instanceof HTMLButtonElement) parent.focus()
+      }
+    } else {
+      const visible = [...treeEl.querySelectorAll<HTMLButtonElement>('.tree-row')].filter(
+        (item) => !item.closest('[hidden]'),
+      )
+      const index = visible.indexOf(row)
+      if (key === 'Home') visible[0]?.focus()
+      else if (key === 'End') visible.at(-1)?.focus()
+      else visible[index + (key === 'ArrowDown' ? 1 : -1)]?.focus()
+    }
+  })
 
   async function openFile(path: string): Promise<void> {
     try {
       await openWorkspaceFile(store, api, path)
-    } catch {
-      // ignore read errors (binary files, permissions, etc.)
+    } catch (error) {
+      showErrorToast(`Could not open ${path}`, ipcErrorMessage(error, 'Could not read this file.'))
     }
   }
 
   async function revealPath(path: string, isDirectory = false): Promise<void> {
+    const request = ++revealGeneration
     await rootLoad
+    if (request !== revealGeneration) return
     const segments = path.split('/').filter(Boolean)
     let dir = ''
     const expandThrough = isDirectory ? segments.length : segments.length - 1
@@ -82,9 +125,10 @@ export function mountFileTree(root: HTMLElement, store: AppStore, api: ApiClient
       const controller = dirByPath.get(dir)
       if (!controller) return
       await controller.expand()
+      if (request !== revealGeneration) return
     }
     const row = rowByPath.get(path)
-    if (!row) return
+    if (!row || row.closest('.tree-children[hidden]')) return
     selectRow(row)
     row.scrollIntoView({ block: 'nearest' })
   }
@@ -108,12 +152,24 @@ export function mountFileTree(root: HTMLElement, store: AppStore, api: ApiClient
     }
     const row = el(
       'button',
-      { class: 'tree-row', role: 'treeitem', title: path },
+      {
+        class: 'tree-row',
+        role: 'treeitem',
+        title: path,
+        'aria-label': entry.name,
+        'aria-level': String(depth + 1),
+        'aria-selected': 'false',
+      },
       twisty,
       icon,
       el('span', {}, entry.name),
     )
     row.style.paddingLeft = `${String(8 + depth * 14)}px`
+    row.tabIndex = -1
+    if (!tabStop) makeTabStop(row)
+    row.addEventListener('focus', () => {
+      makeTabStop(row)
+    })
     rowByPath.set(path, row)
 
     const container = el('div', {})
@@ -123,23 +179,35 @@ export function mountFileTree(root: HTMLElement, store: AppStore, api: ApiClient
       const childrenEl = el('div', { class: 'tree-children' })
       childrenEl.hidden = true
       container.append(childrenEl)
-      let loaded = false
+      row.setAttribute('aria-expanded', 'false')
+      let loading: Promise<boolean> | null = null
       let expanded = false
       const expand = async (): Promise<void> => {
-        if (expanded) return
+        if (expanded && loading) {
+          await loading
+          return
+        }
         expanded = true
+        row.setAttribute('aria-expanded', 'true')
         twisty.classList.add('expanded')
         mountMaterialIcon(icon, materialFolderIconUrl(path, expanded), `${entry.name} folder`)
         childrenEl.hidden = false
-        if (!loaded) {
-          loaded = true
-          await loadInto(childrenEl, path, depth + 1, generation)
-        }
+        if (!loading) {
+          row.setAttribute('aria-busy', 'true')
+          childrenEl.replaceChildren(
+            el('div', { class: 'sidebar-empty', role: 'status' }, 'Loading…'),
+          )
+          loading = loadInto(childrenEl, path, depth + 1, generation)
+          if (!(await loading)) loading = null
+          row.removeAttribute('aria-busy')
+        } else await loading
       }
       dirByPath.set(path, { expand })
       row.addEventListener('click', () => {
         if (expanded) {
           expanded = false
+          row.setAttribute('aria-expanded', 'false')
+          if (tabStop && childrenEl.contains(tabStop)) makeTabStop(row)
           twisty.classList.remove('expanded')
           mountMaterialIcon(icon, materialFolderIconUrl(path, false), `${entry.name} folder`)
           childrenEl.hidden = true
@@ -154,14 +222,12 @@ export function mountFileTree(root: HTMLElement, store: AppStore, api: ApiClient
         if (e.dataTransfer) e.dataTransfer.effectAllowed = 'copy'
       })
       row.addEventListener('click', () => {
-        selectRow(row)
         void openFile(path)
       })
       row.addEventListener('contextmenu', (event) => {
         if (!canOpenWorkspaceFileInBrowser(store)) return
         event.preventDefault()
         event.stopPropagation()
-        selectRow(row)
         showContextMenu(event.clientX, event.clientY, [
           {
             label: 'Open in browser',
@@ -182,7 +248,7 @@ export function mountFileTree(root: HTMLElement, store: AppStore, api: ApiClient
     dirPath: string,
     depth: number,
     generation: number,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       const owner = getActiveThreadOwner(store)
       if (!owner) throw new Error('No active task')
@@ -190,38 +256,45 @@ export function mountFileTree(root: HTMLElement, store: AppStore, api: ApiClient
       // then `fs:list-dir` rejects with "not persisted yet". Autosave starts
       // that create on the `threads_changed` a new thread's writer emits.
       await awaitPendingThreadPersistence()
-      if (generation !== loadGeneration) return
+      if (generation !== loadGeneration) return false
       const entries = await api.fs.listDir(owner.projectId, owner.threadId, dirPath)
-      if (generation !== loadGeneration) return
+      if (generation !== loadGeneration) return false
       clear(target)
       if (entries.length === 0) {
         target.append(el('div', { class: 'sidebar-empty' }, '(empty)'))
-        return
+        return true
       }
       for (const entry of entries) {
         target.append(renderRow(entry, join(dirPath, entry.name), depth, generation))
       }
+      return true
     } catch (err) {
-      if (generation !== loadGeneration) return
+      if (generation !== loadGeneration) return false
       clear(target)
       const message =
         err instanceof Error ? err.message : typeof err === 'string' ? err : 'Could not read folder'
-      target.append(el('div', { class: 'sidebar-empty' }, unwrapIpcErrorText(message)))
+      target.append(
+        el('div', { class: 'sidebar-empty', role: 'alert' }, unwrapIpcErrorText(message)),
+      )
+      return false
     }
   }
 
   function refresh(): void {
     const generation = ++loadGeneration
-    if (!store.getState().workspaceRoot) {
-      clear(treeEl)
-      treeEl.append(el('div', { class: 'sidebar-empty' }, 'No folder open'))
-      return
-    }
+    ++revealGeneration
+    tabStop = null
     selectedRow = null
     rowByPath.clear()
     dirByPath.clear()
+    clear(treeEl)
+    if (!store.getState().workspaceRoot) {
+      treeEl.append(el('div', { class: 'sidebar-empty' }, 'No folder open'))
+      return
+    }
     rootLoad = loadInto(treeEl, '', 0, generation)
-    void rootLoad.then(() => {
+    void rootLoad.then((loaded) => {
+      if (!loaded || generation !== loadGeneration) return
       const openPath = store.getState().openFile?.path
       if (openPath) void revealPath(openPath)
     })
@@ -245,6 +318,10 @@ export function mountFileTree(root: HTMLElement, store: AppStore, api: ApiClient
       (s) => s.openFile,
       (openFile) => {
         if (openFile) void revealPath(openFile.path)
+        else {
+          ++revealGeneration
+          selectRow(null)
+        }
       },
     ),
     store.on('explorer_reveal', (path) => {
@@ -269,6 +346,8 @@ export function mountFileTree(root: HTMLElement, store: AppStore, api: ApiClient
     },
   })
   return () => {
+    ++loadGeneration
+    ++revealGeneration
     unregisterPopoutSeed()
     unsubs.forEach((unsub) => {
       unsub()

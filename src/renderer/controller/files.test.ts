@@ -25,6 +25,29 @@ function apiWithFile(content: string): ApiClient {
 }
 
 describe('files controller', () => {
+  it('ignores stale reads and stale failures after a newer file opens', async () => {
+    const store = createStore({ activeProjectId: 'project-1', activeThreadId: 'thread-1' })
+    const base = createFakeApi()
+    const slow = Promise.withResolvers<string>()
+    const failed = Promise.withResolvers<string>()
+    const api: ApiClient = {
+      ...base,
+      fs: {
+        ...base.fs,
+        readFile: async (_project, _thread, path) =>
+          path === 'slow' ? slow.promise : path === 'failed' ? failed.promise : 'latest',
+      },
+    }
+    const first = openWorkspaceFile(store, api, 'slow')
+    const second = openWorkspaceFile(store, api, 'failed')
+    await openWorkspaceFile(store, api, 'now')
+    slow.resolve('obsolete')
+    failed.reject(new Error('gone'))
+    await Promise.all([first, second])
+    assert.equal(store.getState().openFile?.path, 'now')
+    assert.equal(store.getState().openFile?.content, 'latest')
+  })
+
   it('detects common Monaco languages from filenames', () => {
     assert.equal(detectLanguage('src/app.tsx'), 'typescript')
     assert.equal(detectLanguage('Dockerfile'), 'dockerfile')

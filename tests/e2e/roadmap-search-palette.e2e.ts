@@ -59,18 +59,10 @@ describe('roadmap items in the quick-open palette (Cmd/Ctrl+P)', () => {
     })
     await dialog.waitForDisplayed({ timeout: 10_000 })
 
-    // Results wait on the workspace file index even for roadmap matches (the
-    // query runs both lookups), so keep re-typing until the row surfaces —
-    // the same pattern as the file-search palette spec.
+    // One query must be enough, even when roadmap items arrive after the files.
     const input = await $('.file-search-input').getElement()
-    await browser.waitUntil(
-      async () => {
-        await input.setValue('quokka')
-        const rows = await $$('.file-search-roadmap-item').getElements()
-        return rows.length > 0
-      },
-      { timeout: 20_000, interval: 1000, timeoutMsg: 'no roadmap result for "quokka"' },
-    )
+    await input.setValue('quokka')
+    await $('.file-search-roadmap-item').waitForDisplayed({ timeout: 20_000 })
 
     // Only the quokka item matches; it renders under the "Roadmap" section
     // header. Default `ready` stays silent (no status chip) — same rule as the
