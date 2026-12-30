@@ -9,6 +9,14 @@
   overflow: hidden;
   min-height: 0;
 }
+.memories-load-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-sm);
+  font-size: var(--font-size-sm);
+}
 .memories-new-btn {
   font-size: var(--font-size-lg);
 }

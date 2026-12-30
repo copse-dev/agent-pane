@@ -9,11 +9,15 @@ import { nonEmptyStringOr } from '@shared/unknown-value.ts'
 import { plusIcon, refreshIcon } from '../dom/icons.ts'
 import { paneLoadingRow } from '../dom/pane-loading.ts'
 import { selectRightPanelMode, rightPanelShows } from '../controller/panels.ts'
+import { ipcErrorMessage } from '../ipc-error-message.ts'
 import { selectActiveWorkspace } from '../controller/active-workspace.ts'
 
 // A memory is one `Memory`-typed knowledge note. Derive the shape from the IPC
 // surface so this view never imports main-process types directly.
 type Memory = Awaited<ReturnType<ApiClient['memories']['list']>>[number]
+
+type Draft = { title: string; tags: string; body: string }
+type Drafts = Map<string | null, Draft>
 
 function memoriesModeActive(store: AppStore): boolean {
   return rightPanelShows(store.getState(), 'memories')
@@ -43,6 +47,23 @@ export function mountMemoriesPane(
   let selectedId: string | null = null
   let creating = false
   let loadToken = 0
+  let workspaceRevision = 0
+  let loadFailed = false
+  let busy = false
+  // Drafts live only for this pane's lifetime. Different projects can use
+  // the same note ID. The null key holds this project's new-note draft.
+  const byWorkspace = new Map<string, Drafts>()
+  function activeDrafts(): Drafts {
+    const { activeProjectId, workspaceRoot } = store.getState()
+    const key = JSON.stringify([activeProjectId, workspaceRoot])
+    let existing = byWorkspace.get(key)
+    if (!existing) {
+      existing = new Map()
+      byWorkspace.set(key, existing)
+    }
+    return existing
+  }
+  let drafts = activeDrafts()
   // True while the first (or a re-triggered empty-list) fetch is in flight, so
   // renderList() shows "Loading…" rather than the "No memories yet" onboarding
   // copy — which, before the fetch answers, is a claim about a store we have
@@ -107,7 +128,7 @@ export function mountMemoriesPane(
     'aria-label': 'Memory content',
   })
   const metaLine = el('div', { class: 'memories-meta' })
-  const errorLine = el('div', { class: 'memories-error', hidden: true })
+  const errorLine = el('div', { class: 'memories-error', role: 'alert', hidden: true })
 
   const saveBtn = el(
     'button',
@@ -144,39 +165,38 @@ export function mountMemoriesPane(
     errorLine.hidden = false
   }
 
-  /** True when the visible form holds edits not yet reflected in the stored note. */
-  function isEditorDirty(note: Memory | null | undefined): boolean {
-    return (
-      titleInput.value !== (note?.title ?? '') ||
-      tagsInput.value !== (note?.tags.join(', ') ?? '') ||
-      bodyInput.value !== (note?.body ?? '')
-    )
+  function captureDraft(): void {
+    if (form.hidden) return
+    const note = memories.find((m) => m.id === selectedId)
+    const title = titleInput.value
+    const tags = tagsInput.value
+    const body = bodyInput.value
+    if (
+      title === (note?.title ?? '') &&
+      tags === (note?.tags.join(', ') ?? '') &&
+      body === (note?.body ?? '')
+    ) {
+      drafts.delete(selectedId)
+    } else drafts.set(selectedId, { title, tags, body })
   }
 
-  // `preserveDirty` is set by background refreshes (store events) so an in-progress
-  // edit or new-note draft is not silently overwritten with the persisted values.
-  // Explicit navigation (selecting a note, New, Cancel) passes it unset to load fresh.
-  function renderEditor(opts?: { preserveDirty?: boolean }): void {
-    errorLine.hidden = true
-    const note = selectedId ? memories.find((m) => m.id === selectedId) : null
-    const editing = !form.hidden
-    const dirty = editing && (creating || isEditorDirty(note))
-    if (!note && !creating) {
-      // Keep an in-progress draft visible rather than collapsing to the empty
-      // state when a refresh fires while the user is typing.
-      if (opts?.preserveDirty && dirty) return
-      form.hidden = true
-      emptyState.hidden = false
+  function renderEditor(): void {
+    const note = memories.find((m) => m.id === selectedId)
+    const draft = drafts.get(selectedId)
+    const missing = selectedId !== null && !note && !!draft
+    form.hidden = !note && !creating && !missing
+    emptyState.hidden = !form.hidden
+    if (form.hidden) {
+      titleInput.value = tagsInput.value = bodyInput.value = ''
       return
     }
-    emptyState.hidden = true
-    form.hidden = false
-    if (!(opts?.preserveDirty && dirty)) {
-      titleInput.value = note?.title ?? ''
-      tagsInput.value = note?.tags.join(', ') ?? ''
-      bodyInput.value = note?.body ?? ''
-    }
+    titleInput.value = draft?.title ?? note?.title ?? ''
+    tagsInput.value = draft?.tags ?? note?.tags.join(', ') ?? ''
+    bodyInput.value = draft?.body ?? note?.body ?? ''
     deleteBtn.hidden = !note
+    saveBtn.textContent = missing ? 'Save as new' : 'Save'
+    if (missing) showError('This memory no longer exists. Save your edits as a new memory.')
+    else if (!draft) errorLine.hidden = true
     if (note?.updatedAt) {
       metaLine.hidden = false
       metaLine.textContent = `Updated ${knowledgeDate(note.updatedAt)}`
@@ -189,9 +209,60 @@ export function mountMemoriesPane(
     }
   }
 
+  function select(id: string | null): void {
+    if (busy) return
+    captureDraft()
+    selectedId = id
+    creating = id === null
+    errorLine.hidden = true
+    renderList()
+    renderEditor()
+    titleInput.focus()
+  }
+
+  function memoryRow(id: string | null): HTMLButtonElement {
+    const selected = id === selectedId && (id !== null || creating)
+    const row = el('button', {
+      type: 'button',
+      class: `git-change-row memories-row${selected ? ' is-selected' : ''}`,
+      disabled: busy,
+    })
+    row.addEventListener('click', () => {
+      select(id)
+    })
+    return row
+  }
+
   function renderList(): void {
     clear(listBody)
-    if (memories.length === 0) {
+    if (loadFailed) {
+      const retry = el(
+        'button',
+        { type: 'button', class: 'ui-btn ui-btn-compact', disabled: busy },
+        'Retry',
+      )
+      retry.addEventListener('click', () => void refresh())
+      listBody.append(
+        el(
+          'div',
+          { class: 'memories-load-error', role: 'alert' },
+          'Could not load memories.',
+          retry,
+        ),
+      )
+    }
+    const ids = new Set(memories.map((note) => note.id))
+    for (const [id, draft] of drafts) {
+      // An unloaded list is not evidence that the note has been deleted.
+      if (id !== null && (ids.has(id) || (!memories.length && (loading || loadFailed)))) continue
+      const row = memoryRow(id)
+      row.append(
+        el('span', { class: 'memories-row-title' }, draft.title || 'Untitled'),
+        el('span', { class: 'memories-tag' }, 'Draft'),
+      )
+      listBody.append(row)
+    }
+    if (!listBody.childElementCount && memories.length === 0) {
       listBody.append(
         loading
           ? paneLoadingRow('Loading memories…')
@@ -204,11 +275,7 @@ export function mountMemoriesPane(
       return
     }
     for (const note of memories) {
-      const isSelected = note.id === selectedId
-      const row = el('button', {
-        type: 'button',
-        class: `git-change-row memories-row${isSelected ? ' is-selected' : ''}`,
-      })
+      const row = memoryRow(note.id)
       const main = el('div', { class: 'memories-row-main' })
       main.append(el('span', { class: 'memories-row-title' }, note.title || '(untitled)'))
       if (note.fields['externalContext'] === 'true') {
@@ -233,55 +300,55 @@ export function mountMemoriesPane(
         main.append(tagWrap)
       }
       row.append(main)
-      row.addEventListener('click', () => {
-        selectedId = note.id
-        creating = false
-        renderList()
-        renderEditor()
-      })
+      if (drafts.has(note.id)) row.append(el('span', { class: 'memories-tag' }, 'Draft'))
       listBody.append(row)
     }
   }
 
-  // `preserveDirty` is passed only by background store-event refreshes so an
-  // in-progress edit/draft is not clobbered. Explicit actions (save, delete,
-  // workspace change) refresh without it so the editor renders fresh.
-  async function refresh(opts?: { preserveDirty?: boolean }): Promise<void> {
+  async function refresh(): Promise<void> {
+    if (busy) return
     const token = ++loadToken
-    // Only flip on the loading state (and repaint) when the list is currently
-    // empty — a background refresh of an already-populated list shouldn't flash
-    // "Loading…" over the existing rows.
-    if (memories.length === 0 && !loading) {
-      loading = true
+    loading = true
+    if (loadFailed || !memories.length) {
+      loadFailed = false
       renderList()
     }
     let next: Memory[]
     try {
       next = await api.memories.list()
     } catch {
-      next = []
+      if (token !== loadToken) return
+      loading = false
+      loadFailed = true
+      renderList()
+      return
     }
     if (token !== loadToken) return
     loading = false
+    // Compare with the version that populated the form, before replacing
+    // the list. Otherwise external edits make a clean editor look dirty.
+    captureDraft()
     memories = next
-    // Drop a selection whose note vanished (deleted elsewhere), but keep an
-    // in-progress new-note form open.
-    if (selectedId && !memories.some((m) => m.id === selectedId) && !creating) {
+    if (selectedId && !drafts.has(selectedId) && !memories.some((m) => m.id === selectedId))
       selectedId = null
-    }
-    renderList()
-    renderEditor(opts)
-  }
-
-  function startNew(): void {
-    selectedId = null
-    creating = true
     renderList()
     renderEditor()
-    titleInput.focus()
+  }
+
+  function setBusy(value: boolean): void {
+    busy = value
+    if (value) {
+      ++loadToken
+      loading = false
+    }
+    for (const input of [titleInput, tagsInput, bodyInput]) input.readOnly = value
+    for (const control of [saveBtn, deleteBtn, cancelBtn, newBtn, refreshBtn])
+      control.disabled = value
+    for (const row of listBody.querySelectorAll('button')) row.disabled = value
   }
 
   async function save(): Promise<void> {
+    if (busy || form.hidden) return
     const title = titleInput.value.trim()
     const body = bodyInput.value
     const tags = parseTags(tagsInput.value)
@@ -289,61 +356,89 @@ export function mountMemoriesPane(
       showError('Add a title or some content before saving.')
       return
     }
-    saveBtn.disabled = true
+    const revision = workspaceRevision
+    captureDraft()
+    const owner = drafts
+    const id = selectedId
+    const submitted = owner.get(id)
+    const existing = id && memories.some((note) => note.id === id)
+    setBusy(true)
     try {
-      if (creating || !selectedId) {
-        const created = await api.memories.create(title, body, tags)
-        selectedId = created.id
-        creating = false
-      } else {
-        const updated = await api.memories.update(selectedId, title, body, tags)
-        if (!updated) {
-          showError('This memory no longer exists.')
-          selectedId = null
-          creating = false
-        }
+      const saved = existing
+        ? await api.memories.update(id, title, body, tags)
+        : await api.memories.create(title, body, tags)
+      if (saved && owner.get(id) === submitted) owner.delete(id)
+      if (revision !== workspaceRevision) return
+      if (!saved) {
+        drafts.set(id, { title: titleInput.value, tags: tagsInput.value, body })
+        memories = memories.filter((note) => note.id !== id)
+        renderList()
+        renderEditor()
+        return
       }
-      await refresh()
+      errorLine.hidden = true
+      memories = [saved, ...memories.filter((note) => note.id !== saved.id)]
+      selectedId = saved.id
+      creating = false
+      renderList()
+      renderEditor()
     } catch (err) {
-      showError(err instanceof Error ? err.message : 'Could not save memory.')
+      if (revision === workspaceRevision) showError(ipcErrorMessage(err, 'Could not save memory.'))
+      return
     } finally {
-      saveBtn.disabled = false
+      if (revision === workspaceRevision) setBusy(false)
     }
+    await refresh()
   }
 
   async function remove(): Promise<void> {
-    if (!selectedId) return
-    const note = memories.find((m) => m.id === selectedId)
+    const id = selectedId
+    if (!id || busy) return
+    const revision = workspaceRevision
+    const note = memories.find((m) => m.id === id)
+    if (!note) return
     if (
       !(await showConfirmDialog({
-        message: `Delete memory "${nonEmptyStringOr(note?.title, 'untitled')}"?`,
+        message: `Delete memory "${nonEmptyStringOr(note.title, 'untitled')}"?`,
         confirmLabel: 'Delete',
         danger: true,
-      }))
-    ) {
+      })) ||
+      revision !== workspaceRevision ||
+      id !== selectedId
+    )
       return
-    }
-    deleteBtn.disabled = true
+    captureDraft()
+    const owner = drafts
+    const deleted = owner.get(id)
+    setBusy(true)
     try {
-      await api.memories.delete(selectedId)
-      selectedId = null
-      creating = false
-      await refresh()
+      await api.memories.delete(id)
+      if (owner.get(id) === deleted) owner.delete(id)
+      if (revision !== workspaceRevision) return
+      memories = memories.filter((m) => m.id !== id)
+      cancel()
     } catch (err) {
-      showError(err instanceof Error ? err.message : 'Could not delete memory.')
+      if (revision === workspaceRevision)
+        showError(ipcErrorMessage(err, 'Could not delete memory.'))
+      return
     } finally {
-      deleteBtn.disabled = false
+      if (revision === workspaceRevision) setBusy(false)
     }
+    await refresh()
   }
 
   function cancel(): void {
+    drafts.delete(selectedId)
+    errorLine.hidden = true
     creating = false
     selectedId = null
     renderList()
     renderEditor()
   }
 
-  newBtn.addEventListener('click', startNew)
+  newBtn.addEventListener('click', () => {
+    select(null)
+  })
   refreshBtn.addEventListener('click', () => void refresh())
   form.addEventListener('submit', (e) => {
     e.preventDefault()
@@ -354,18 +449,23 @@ export function mountMemoriesPane(
 
   const unsubs = [
     selectRightPanelMode(store, 'memories', (active) => {
-      if (active) void refresh({ preserveDirty: true })
+      if (active) void refresh()
     }),
     selectActiveWorkspace(store, () => {
-      // Memories are per-project; drop the previous workspace's selection.
+      if (!busy) captureDraft()
+      ++workspaceRevision
+      ++loadToken
+      drafts = activeDrafts()
+      setBusy(false)
+      loading = false
+      loadFailed = false
+      errorLine.hidden = true
       selectedId = null
       creating = false
       memories = []
+      renderEditor()
       if (memoriesModeActive(store)) void refresh()
-      else {
-        renderList()
-        renderEditor()
-      }
+      else renderList()
     }),
   ]
 
@@ -377,6 +477,8 @@ export function mountMemoriesPane(
   if (memoriesModeActive(store)) void refresh()
 
   return () => {
+    ++workspaceRevision
+    ++loadToken
     unsubs.forEach((u) => {
       u()
     })

@@ -302,6 +302,114 @@ describe('memories pane', () => {
     }
   })
 
+  it('keeps cached rows and the draft on failure, and reloads clean edits after retry', async () => {
+    const store = createStore({ filesPaneOpen: true, rightPanelMode: 'memories' })
+    const { api } = makeApi([makeNote('a', 'Title', 'Original')])
+    const { list, viewer } = mountHosts()
+    const unmount = mountMemoriesPane(list, viewer, store, api)
+    try {
+      await flush()
+      list.querySelector<HTMLButtonElement>('.memories-row')?.click()
+      const body = viewer.querySelector<HTMLTextAreaElement>('.memories-body-input')
+      assert.ok(body)
+      body.value = 'Unfinished'
+      api.memories.list = async (): Promise<never> => {
+        throw new Error('offline')
+      }
+      list.querySelector<HTMLButtonElement>('.memories-refresh-btn')?.click()
+      await flush()
+      assert.equal(list.querySelector('.memories-list-empty'), null)
+      assert.equal(list.querySelector('.memories-row-title')?.textContent, 'Title')
+      assert.equal(body.value, 'Unfinished')
+      api.memories.list = async (): Promise<KnowledgeNote[]> => [makeNote('a', 'Title', 'Latest')]
+      list.querySelector<HTMLButtonElement>('.memories-load-error button')?.click()
+      await flush()
+      assert.equal(list.querySelector('.memories-load-error'), null)
+      assert.equal(body.value, 'Unfinished')
+      viewer.querySelector<HTMLButtonElement>('.memories-cancel-btn')?.click()
+      list.querySelector<HTMLButtonElement>('.memories-row')?.click()
+      assert.equal(body.value, 'Latest')
+      api.memories.list = async (): Promise<KnowledgeNote[]> => [
+        makeNote('a', 'Title', 'Changed elsewhere'),
+      ]
+      list.querySelector<HTMLButtonElement>('.memories-refresh-btn')?.click()
+      await flush()
+      assert.equal(body.value, 'Changed elsewhere')
+    } finally {
+      unmount()
+    }
+  })
+
+  it('retains a vanished note for explicit recovery without overwriting a parked new draft', async () => {
+    const store = createStore({ filesPaneOpen: true, rightPanelMode: 'memories' })
+    const { api, calls } = makeApi([makeNote('a', 'Title', 'Original')])
+    const { list, viewer } = mountHosts()
+    const unmount = mountMemoriesPane(list, viewer, store, api)
+    try {
+      await flush()
+      const body = viewer.querySelector<HTMLTextAreaElement>('.memories-body-input')
+      assert.ok(body)
+      list.querySelector<HTMLButtonElement>('.memories-new-btn')?.click()
+      body.value = 'Unrelated draft'
+      list.querySelector<HTMLButtonElement>('.memories-row')?.click()
+      body.value = 'Edited'
+      await api.memories.delete('a')
+      const save = viewer.querySelector<HTMLButtonElement>('.memories-save-btn')
+      assert.ok(save)
+      save.click()
+      await flush()
+      assert.equal(body.value, 'Edited')
+      assert.equal(save.textContent, 'Save as new')
+      assert.equal(calls.create.length, 0)
+      save.click()
+      await flush()
+      assert.equal(calls.create[0]?.body, 'Edited')
+      list.querySelector<HTMLButtonElement>('.memories-new-btn')?.click()
+      assert.equal(body.value, 'Unrelated draft')
+    } finally {
+      unmount()
+    }
+  })
+
+  it('isolates matching note IDs across projects even during an outstanding save', async () => {
+    const store = createStore({
+      filesPaneOpen: true,
+      rightPanelMode: 'memories',
+      activeProjectId: 'a',
+    })
+    const { api } = makeApi([makeNote('same', 'Title', 'Original')])
+    const pending = Promise.withResolvers<KnowledgeNote>()
+    api.memories.update = (): Promise<KnowledgeNote> => pending.promise
+    const { list, viewer } = mountHosts()
+    const unmount = mountMemoriesPane(list, viewer, store, api)
+    try {
+      await flush()
+      const body = viewer.querySelector<HTMLTextAreaElement>('.memories-body-input')
+      assert.ok(body)
+      list.querySelector<HTMLButtonElement>('.memories-row')?.click()
+      body.value = 'First project'
+      viewer.querySelector<HTMLButtonElement>('.memories-save-btn')?.click()
+      assert.ok(body.readOnly)
+      store.setState({ activeProjectId: 'b' })
+      assert.equal(body.value, '')
+      await flush()
+      list.querySelector<HTMLButtonElement>('.memories-row')?.click()
+      assert.equal(body.value, 'Original')
+      body.value = 'Second project'
+      pending.resolve(makeNote('same', 'Title', 'First project'))
+      await flush()
+      assert.equal(body.value, 'Second project')
+      store.setState({ activeProjectId: 'a' })
+      await flush()
+      store.setState({ activeProjectId: 'b' })
+      await flush()
+      list.querySelector<HTMLButtonElement>('.memories-row')?.click()
+      assert.equal(body.value, 'Second project')
+    } finally {
+      unmount()
+    }
+  })
+
   it('drops the selection and lists the new project’s memories when setState alone switches projects', async () => {
     const store = createStore({
       activeProjectId: 'p1',
