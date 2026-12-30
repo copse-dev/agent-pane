@@ -44,6 +44,68 @@ afterEach(() => {
 })
 
 describe('file tree selection', () => {
+  it('refreshes a failed tree after this thread restores its checkout', async () => {
+    const store = localStore()
+    const base = makeApi([])
+    let reads = 0
+    const api: ApiClient = {
+      ...base,
+      fs: {
+        ...base.fs,
+        listDir: async () => {
+          if (++reads === 1) throw new Error('Checkout unavailable')
+          return [{ name: 'restored.ts', isDir: false }]
+        },
+      },
+    }
+    const root = document.createElement('div')
+    document.body.append(root)
+    const unmount = mountFileTree(root, store, api)
+    await tick()
+    assert.equal(root.querySelector('.sidebar-empty')?.textContent, 'Checkout unavailable')
+    store.emit('thread_checkout_changed', 'thread-2')
+    await tick()
+    assert.equal(reads, 1)
+    store.emit('thread_checkout_changed', 'thread-1')
+    await tick()
+    assert.ok(root.querySelector('.tree-row[title="restored.ts"]'))
+    assert.equal(root.querySelector('.sidebar-empty'), null)
+    unmount()
+    store.emit('thread_checkout_changed', 'thread-1')
+    await tick()
+    assert.equal(reads, 2)
+  })
+
+  it('ignores a late listing failure from the checkout that was restored', async () => {
+    const store = localStore()
+    const base = makeApi([])
+    const previous = Promise.withResolvers<never>()
+    let reads = 0
+    const api: ApiClient = {
+      ...base,
+      fs: {
+        ...base.fs,
+        listDir: async () => {
+          if (++reads === 1) return previous.promise
+          return [{ name: 'restored.ts', isDir: false }]
+        },
+      },
+    }
+    const root = document.createElement('div')
+    document.body.append(root)
+    const unmount = mountFileTree(root, store, api)
+    await tick()
+    assert.equal(reads, 1)
+    store.emit('thread_checkout_changed', 'thread-1')
+    await tick()
+    assert.ok(root.querySelector('.tree-row[title="restored.ts"]'))
+    previous.reject(new Error('Checkout unavailable'))
+    await tick()
+    assert.ok(root.querySelector('.tree-row[title="restored.ts"]'))
+    assert.equal(root.querySelector('.sidebar-empty'), null)
+    unmount()
+  })
+
   it('shows checkout recovery guidance without exposing Electron transport details', async () => {
     const store = localStore()
     const base = makeApi([])

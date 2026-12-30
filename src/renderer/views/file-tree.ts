@@ -241,6 +241,10 @@ export function mountFileTree(root: HTMLElement, store: AppStore, api: ApiClient
       },
       sameItems,
     ),
+    // A restored checkout keeps the same project, root and thread IDs.
+    store.on('thread_checkout_changed', (threadId) => {
+      if (threadId === store.getState().activeThreadId) refresh()
+    }),
     store.select(
       (s) => s.openFile,
       (openFile) => {

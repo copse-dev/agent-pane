@@ -492,15 +492,16 @@ describe('footer branch status for a detached thread worktree', function () {
     await expect($('.composer-checkout-error')).toBeDisplayed()
 
     await button.click()
+    // The confirmation is transient. Observe it before the slower Git and layout checks.
+    const restored = $(
+      `.toast=Restored worktree for ${detachedBranch}. You can continue this chat.`,
+    )
+    await expect(restored).toBeDisplayed({ wait: 20_000 })
     await expect(button).not.toBeDisplayed({ wait: 20_000 })
     await expect($(`[data-thread-id="${detachedThreadId}"]`)).toHaveElementClass('selected')
     await expect($('.footer-branch-label')).toHaveText(detachedBranch)
     expect(git(worktreeRoot, ['rev-parse', 'HEAD'])).toBe(tip)
     await expect($('.toast-error')).not.toExist()
-    const restored = $(
-      `.toast=Restored worktree for ${detachedBranch}. You can continue this chat.`,
-    )
-    await expect(restored).toBeDisplayed()
     await restored.waitForExist({ reverse: true, timeout: 10_000 })
     await expect($('.toast-error')).not.toExist()
     await saveElementScreenshot('.input-footer', 'footer-branch-restored-worktree.png')
@@ -516,5 +517,14 @@ describe('footer branch status for a detached thread worktree', function () {
       ),
     )
     await saveAppScreenshot('footer-branch-restored-composer.png')
+
+    // Restoring keeps the same thread ID. Explorer must recover its failed
+    // listing without the user switching threads or clicking Refresh.
+    if (!(await $('.file-tree').isDisplayed()))
+      await $('.titlebar-btn[aria-label="Toggle right panel"]').click()
+    await $('.file-tree').waitForDisplayed()
+    await expect($('.file-tree .tree-row[title="README.md"]')).toBeDisplayed()
+    await expect($('.file-tree .sidebar-empty')).not.toExist()
+    await saveAppScreenshot('footer-branch-restored-explorer.png')
   })
 })
