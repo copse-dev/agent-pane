@@ -342,7 +342,6 @@
       "tests/e2e/thread-proposal-card.e2e.ts": 1,
       "tests/e2e/thread-running-status.e2e.ts": 1,
       "tests/e2e/titlebar-tooltip.e2e.ts": 1,
-      "tests/e2e/todos-plugin.e2e.ts": 1,
       "tests/e2e/tool-display-rollup.e2e.ts": 1,
       "tests/e2e/unicode-chat.e2e.ts": 1,
       "tests/e2e/user-prompt-fold.e2e.ts": 1,
