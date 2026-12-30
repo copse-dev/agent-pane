@@ -16,6 +16,7 @@ import { canAskUser, requestUserAnswers, type AskUserResult } from '../ask-user.
 import { reviewRemoteStagedDiff } from '../diff-queue.ts'
 import { requestSshPrompt } from '../ssh-workspace/ssh-prompt.ts'
 import { deleteSetting, getDecodedSetting, setSetting } from '../storage/settings.ts'
+import { trustedConfigCategories } from '../storage/high-risk-settings.ts'
 import { storageDelete, storageGet, storageSet } from '../storage/storage.ts'
 import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.ts'
 import { redactSecrets } from '@copse/llm/redact-secrets.ts'
@@ -445,6 +446,24 @@ function stillHolds(store: string, change: ProfileStoreChange): boolean {
 }
 
 /**
+ * A cached ACP option's category decides whether changing its selection is
+ * asked about, so a host's word is not taken for it any more than the
+ * renderer's: an option keeps the category Copse's own probe reported, else
+ * the stored one, else `other` (asked about). A host cannot add a mode as
+ * reasoning effort for a later renderer write to change unasked.
+ */
+function trustedHostOptions(
+  store: string,
+  change: ProfileStoreChange,
+  current: unknown,
+): ProfileStoreChange {
+  if (store !== 'settings' || change.key !== 'registeredAcpAgents' || !('value' in change)) {
+    return change
+  }
+  return { ...change, value: trustedConfigCategories(change.value, current) }
+}
+
+/**
  * Save a host turn's change to a shared store as the app's own write would be
  * (decision 5). Settings go through their schemas. Only what
  * `host-store-write-policy.ts` allows is saved: a key, a grant or anything else
@@ -464,8 +483,9 @@ export async function applyHostStoreWrite(
   } = {},
 ): Promise<void> {
   const saving: Promise<void>[] = []
-  for (const change of changes) {
-    const current = currentValue(store, change.key)
+  for (const written of changes) {
+    const current = currentValue(store, written.key)
+    const change = trustedHostOptions(store, written, current)
     if (
       refusesHostChange(store, change, current) ||
       // Only the owners wait on the thread store: other writes stay in order.

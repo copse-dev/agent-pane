@@ -12,6 +12,7 @@
 
 import { isDeepStrictEqual } from 'node:util'
 import { AUTOMATIONS_PLUGIN_ID } from '@copse/agent/plugins/automations-plugin.ts'
+import { isAcpTuningCategory } from '@shared/acp.ts'
 import { isRecord } from '@shared/unknown-value.ts'
 import { runPromptDigest } from '../automations/run-prompt-digest.ts'
 import type { ProfileStoreChange } from '../turn-worker/read-only-profile-store.ts'
@@ -68,6 +69,35 @@ const ACP_PROBED_FIELDS: ReadonlySet<string> = new Set([
   'availablePermissionModes',
   'availableConfigOptions',
 ])
+
+/** `configId → category` of the config options an agent row caches. */
+function optionCategories(row: unknown): Map<unknown, unknown> {
+  const options = isRecord(row) ? row['availableConfigOptions'] : undefined
+  const pairs = Array.isArray(options)
+    ? options
+        .filter(isRecord)
+        .map((option): [unknown, unknown] => [option['configId'], option['category']])
+    : []
+  return new Map(pairs)
+}
+
+/**
+ * A cached option's category decides whether changing its selection asks in
+ * Copse's own window (`high-risk-settings.ts`), so a host may add options it
+ * probed but not relabel one already stored, such as a mode as reasoning
+ * effort. Nor may it drop an option that is asked about: dropping it in one
+ * write and adding its `configId` back as effort in the next would relabel it
+ * all the same. Only an effort or tuning option may be dropped.
+ */
+function keepsOptionCategories(current: unknown, next: unknown): boolean {
+  const before = rowsOf(current) ?? []
+  return before.every((row, index) => {
+    const after = optionCategories(Array.isArray(next) ? next[index] : undefined)
+    return [...optionCategories(row)].every(([id, category]) =>
+      after.has(id) ? after.get(id) === category : isAcpTuningCategory(category),
+    )
+  })
+}
 
 const SCHEDULE_RUN_FIELDS: ReadonlySet<string> = new Set([
   'updatedAt',
@@ -199,7 +229,8 @@ const HOST_SETTINGS: ReadonlyMap<string, NarrowCheck | null> = new Map<string, N
   // An agent's probed models are stamped on its existing entry.
   [
     'registeredAcpAgents',
-    (current, next): boolean => rowsSameExcept(current, next, ACP_PROBED_FIELDS),
+    (current, next): boolean =>
+      rowsSameExcept(current, next, ACP_PROBED_FIELDS) && keepsOptionCategories(current, next),
   ],
 ])
 

@@ -1,0 +1,172 @@
+@import './tokens.css';
+
+/* A small sheet-sized window: the question, what changes, two buttons. It
+   grows to fit its content up to the cap main sets, then only the list of
+   changes scrolls. */
+:root {
+  color-scheme: dark;
+  font-family: var(--font-family);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--bg-elevated);
+}
+
+body {
+  overflow: hidden;
+}
+
+.hrc {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 560px;
+  padding: 20px 20px 16px;
+}
+
+.hrc-header {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.hrc-icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--warning) 22%, transparent);
+  position: relative;
+}
+
+.hrc-icon::after {
+  content: '!';
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--warning);
+  font-weight: 700;
+  font-size: calc(15px * var(--ui-scale));
+}
+
+/* A utility title in the UI face, not the display serif. */
+h1 {
+  margin: 2px 0 4px;
+  font-family: var(--font-family);
+  font-size: calc(15px * var(--ui-scale));
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.hrc-summary {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: calc(13px * var(--ui-scale));
+  line-height: 1.45;
+}
+
+.hrc-rows {
+  flex: 0 1 auto;
+  min-height: 0;
+  margin: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-base);
+}
+
+.hrc-row {
+  padding: 8px 12px;
+}
+
+.hrc-row + .hrc-row {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.hrc-row dt {
+  color: var(--text-muted);
+  font-size: calc(11.5px * var(--ui-scale));
+  margin-bottom: 3px;
+}
+
+.hrc-row dd {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hrc-row code,
+.hrc-row del {
+  font-family: var(--font-mono);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.hrc-row del {
+  color: var(--text-muted);
+}
+
+.hrc-row code {
+  color: var(--text-primary);
+}
+
+.hrc-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.hrc-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: calc(11.5px * var(--ui-scale));
+}
+
+.hrc-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+button {
+  min-height: 28px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 0 14px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: calc(13px * var(--ui-scale));
+  font-weight: 500;
+  cursor: pointer;
+}
+
+button.hrc-primary {
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--text-on-accent);
+  font-weight: 600;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
