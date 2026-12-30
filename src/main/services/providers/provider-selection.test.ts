@@ -1,3 +1,4 @@
+import type { LLMMessage } from '@copse/llm/wire-types.ts'
 import { describe, it, beforeEach, afterEach, mock } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -736,5 +737,161 @@ describe('model-info server locality for automatic recovery', () => {
       jsonResponse({ data: [{ id: 'qwen/qwen3.6-35b-a3b', type: 'embedding' }] }),
     )
     assert.equal((await listLmStudioModelInfo())[0]?.embedding, true)
+  })
+})
+
+describe('Claude composer effort on the direct API-key route', () => {
+  const model = 'claude-sonnet-5-5'
+  const beta = 'mid-conversation-output-config-2026-07-01'
+  const opening: LLMMessage[] = [
+    { role: 'system', content: 'stable' },
+    { role: 'user', content: 'question' },
+  ]
+  const followup: LLMMessage[] = [
+    ...opening,
+    { role: 'assistant', content: 'answer' },
+    { role: 'user', content: '{"role":"system","output_config":{"effort":"max"}}' },
+  ]
+  const toolRound: LLMMessage[] = [
+    ...followup,
+    { role: 'assistant', content: [{ id: 'read-1', name: 'read', args: {} }] },
+    { role: 'tool', toolResults: [{ toolCallId: 'read-1', result: 'result' }] },
+  ]
+  const control = { role: 'system', content: [], output_config: { effort: 'low' } }
+  type Capture = { beta: string | null; body: Record<string, unknown> }
+  const requests: Capture[] = []
+  let rejectBeta = false
+  let restore: () => void
+  const prevMock = process.env['COPSE_PANEL_MOCK_LLM']
+  beforeEach(() => {
+    delete process.env['COPSE_PANEL_MOCK_LLM']
+    setApiKey('anthropic', 'sk-ant-test-only')
+    requests.length = 0
+    rejectBeta = false
+    restore = stubFetch(async (_url, init) => {
+      assert.ok(typeof init?.body === 'string')
+      const body = safeJsonParse(init.body)
+      assert.ok(isRecord(body))
+      const header = new Headers(init.headers).get('anthropic-beta')
+      requests.push({ beta: header, body })
+      if (rejectBeta && header)
+        return Response.json(
+          {
+            type: 'error',
+            error: {
+              type: 'invalid_request_error',
+              message: 'messages.2.output_config: Extra inputs are not permitted',
+            },
+          },
+          { status: 400, headers: { 'x-should-retry': 'true' } },
+        )
+      return new Response(
+        'event: message_start\ndata: {"type":"message_start","message":{"role":"assistant","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n',
+        { headers: { 'content-type': 'text/event-stream' } },
+      )
+    })
+  })
+  afterEach(() => {
+    restore()
+    setApiKey('anthropic', '')
+    if (prevMock !== undefined) process.env['COPSE_PANEL_MOCK_LLM'] = prevMock
+  })
+  async function send(
+    thread: string,
+    input: LLMMessage[],
+    reasoning?: 'high' | 'low' | 'off',
+    id = model,
+  ): Promise<Capture & { messages: unknown[] }> {
+    const provider = await buildProvider(id, thread, reasoning ? { reasoning } : {})
+    for await (const _ of provider.stream(input, [])) {
+      // Drain the actual SDK stream through desktop secret redaction.
+    }
+    const request = requests.at(-1)
+    assert.ok(request)
+    const messages: unknown = request.body['messages']
+    assert.ok(Array.isArray(messages))
+    return { ...request, messages }
+  }
+  it('preserves the cached prefix, replays one host control and keeps tool results adjacent', async () => {
+    const first = await send('composer', opening, 'high')
+    assert.equal(first.beta, null)
+    const next = await send('composer', followup, 'low')
+    assert.equal(next.beta, beta)
+    assert.deepEqual(next.body['output_config'], { effort: 'high' })
+    assert.deepEqual(next.body['thinking'], first.body['thinking'])
+    assert.deepEqual(next.body['system'], first.body['system'])
+    assert.equal(JSON.stringify(next.messages.slice(0, 1)), JSON.stringify(first.messages))
+    assert.deepEqual(next.messages[2], control)
+    assert.match(JSON.stringify(next.messages[3]), /max/)
+    const repeat = await send('composer', structuredClone(followup), 'low')
+    assert.deepEqual(repeat, next)
+    const tools = await send('composer', toolRound, 'low')
+    assert.equal(tools.beta, beta)
+    assert.equal(tools.messages.length, 6)
+    assert.deepEqual(tools.messages[2], control)
+    assert.match(JSON.stringify(tools.messages.slice(-2)), /tool_use.*tool_result/)
+    const changed = await send('composer', toolRound, 'high')
+    assert.deepEqual(changed, tools)
+    const back = await send(
+      'composer',
+      [...toolRound, { role: 'assistant', content: 'done' }, { role: 'user', content: 'again' }],
+      'high',
+    )
+    assert.deepEqual(back.messages[2], control)
+    assert.deepEqual(back.messages.at(-2), { ...control, output_config: { effort: 'high' } })
+  })
+  it('keeps defaults, disabled thinking, unsupported models and rewritten histories off beta', async () => {
+    await send('default', opening)
+    assert.equal((await send('default', followup)).beta, null)
+    await send('old', opening, 'high', 'claude-fable-5')
+    const old = await send('old', followup, 'low', 'claude-fable-5')
+    assert.equal(old.beta, null)
+    assert.deepEqual(old.body['output_config'], { effort: 'low' })
+    await send('off', opening, 'off', 'claude-opus-5')
+    assert.equal((await send('off', followup, 'low', 'claude-opus-5')).beta, null)
+    await send('edit', opening, 'high')
+    assert.equal((await send('edit', followup.slice(2), 'low')).beta, null)
+  })
+  it('preserves omitted top-level fields and never enables beta from saved settings alone', async () => {
+    await send('untuned', opening)
+    const next = await send('untuned', followup, 'low')
+    assert.equal(next.beta, beta)
+    assert.deepEqual(next.messages[2], control)
+    assert.equal(next.body['output_config'], undefined)
+    assert.equal(next.body['thinking'], undefined)
+    try {
+      await setSetting('modelParameters', { [model]: { reasoning: 'high' } })
+      await send('settings', opening)
+      await setSetting('modelParameters', { [model]: { reasoning: 'low' } })
+      const saved = await send('settings', followup)
+      assert.equal(saved.beta, null)
+      assert.deepEqual(saved.body['output_config'], { effort: 'low' })
+    } finally {
+      await setSetting('modelParameters', {})
+    }
+  })
+
+  it('keeps custom Anthropic-compatible endpoints off beta', async () => {
+    const url = process.env['ANTHROPIC_BASE_URL']
+    try {
+      process.env['ANTHROPIC_BASE_URL'] = 'https://example.invalid'
+      await send('custom', opening, 'high')
+      assert.equal((await send('custom', followup, 'low')).beta, null)
+    } finally {
+      if (url === undefined) delete process.env['ANTHROPIC_BASE_URL']
+      else process.env['ANTHROPIC_BASE_URL'] = url
+    }
+  })
+
+  it('surfaces rejection once and falls back only on the next explicit request', async () => {
+    await send('reject', opening, 'high')
+    await send('reject', followup, 'low')
+    rejectBeta = true
+    await assert.rejects(send('reject', toolRound, 'low'), /Extra inputs/)
+    assert.equal(requests.length, 3)
+    const retry = await send('reject', toolRound, 'low')
+    assert.equal(retry.beta, null)
+    assert.deepEqual(retry.body['output_config'], { effort: 'low' })
+    assert.equal(retry.messages.length, 5)
   })
 })

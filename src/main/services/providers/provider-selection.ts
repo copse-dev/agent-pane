@@ -342,7 +342,12 @@ export async function buildProvider(
     )
   }
   const description = await describeProvider(model, opts)
-  return buildResolvedProvider(description, apiKeyForDescription(description), promptCacheKey)
+  return buildResolvedProvider(
+    description,
+    apiKeyForDescription(description),
+    promptCacheKey,
+    opts.reasoning !== undefined && opts.maxReasoning === undefined,
+  )
 }
 
 type InferenceRelay = (
@@ -391,9 +396,11 @@ export function buildResolvedProvider(
   description: ProviderDescription,
   apiKey: string | null,
   promptCacheKey?: string,
+  explicitEffort = false,
 ): LLMProvider {
   const provider = buildProviderFromDescription(description, {
     apiKey,
+    explicitEffort,
     ...(promptCacheKey !== undefined ? { promptCacheKey } : {}),
     approvedHosts: getApprovedProviderHosts(),
   })

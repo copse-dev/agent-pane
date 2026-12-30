@@ -1,3 +1,4 @@
+import { prepareEffort } from './anthropic-effort.ts'
 import Anthropic from '@anthropic-ai/sdk'
 import { withoutProviderState } from './provider-state.ts'
 import type {
@@ -17,6 +18,8 @@ import { toolResultContentBlocks } from './tool-result-images.ts'
 import { PromptCacheDiagnostics, type PromptAttemptOutcome } from './prompt-cache-diagnostics.ts'
 
 export class AnthropicProvider implements LLMProvider {
+  private readonly thread: string | undefined
+  private readonly explicitEffort: boolean
   private client: Anthropic
   private readonly model: string
   /** User-tuned generation parameters, already sanitized for this model. */
@@ -26,9 +29,16 @@ export class AnthropicProvider implements LLMProvider {
 
   constructor(
     model: string,
-    opts: { apiKey?: string; params?: ModelParameters; promptCacheKey?: string } = {},
+    opts: {
+      apiKey?: string
+      params?: ModelParameters
+      promptCacheKey?: string
+      explicitEffort?: boolean
+    } = {},
   ) {
     this.model = model
+    this.thread = opts.promptCacheKey
+    this.explicitEffort = opts.explicitEffort ?? false
     this.params = opts.params ?? {}
     this.cacheDiagnostics = new PromptCacheDiagnostics(
       'anthropic',
@@ -60,9 +70,6 @@ export class AnthropicProvider implements LLMProvider {
     // will not resend (#1286).
     const operatorStart = trailingSystemStart(conversation)
     const apiMessages = toAnthropicMessages(conversation.slice(0, operatorStart))
-    markPreviousToolRoundCacheBreakpoint(apiMessages)
-    markTrailingCacheBreakpoint(apiMessages)
-    apiMessages.push(...toAnthropicMessages(conversation.slice(operatorStart)))
     // A caller-supplied ceiling (e.g. the advisor's fixed output budget) can only
     // lower the catalog cap. User settings never reach here with one: the
     // Anthropic routes declare no user output cap, so sanitizing strips it.
@@ -72,6 +79,22 @@ export class AnthropicProvider implements LLMProvider {
     // they tuned it, so an untouched model's request body is byte-identical to
     // what it was before — no accidental cache invalidation (#582).
     const tuned = anthropicParameterFields(this.params, model, maxTokens)
+
+    const effort = prepareEffort(
+      model,
+      client.baseURL === 'https://api.anthropic.com' ? this.thread : undefined,
+      this.explicitEffort,
+      tuned,
+      apiMessages,
+    )
+    // Preserve the previous cached tail across an effort change, unless a
+    // large tool round needs the fourth and final cache slot.
+    if (!markPreviousToolRoundCacheBreakpoint(apiMessages) && effort?.breakpoint) {
+      markTrailingCacheBreakpoint(apiMessages.slice(0, effort.breakpoint))
+    }
+    markTrailingCacheBreakpoint(apiMessages)
+    const betaOptions = effort?.apply()
+    apiMessages.push(...toAnthropicMessages(conversation.slice(operatorStart)))
 
     return yieldStreamWithRetry(
       async function* () {
@@ -138,9 +161,10 @@ export class AnthropicProvider implements LLMProvider {
           signal?.throwIfAborted()
           const stream = client.messages.stream(request, {
             signal,
+            ...betaOptions,
             ...(options?.beforeRequest ? { maxRetries: 0 } : {}),
           })
-          for await (const event of stream) {
+          for await (const event of effort?.observe(stream) ?? stream) {
             if (event.type === 'message_start') {
               receivedUsage = true
               const u = event.message.usage
@@ -207,6 +231,7 @@ export class AnthropicProvider implements LLMProvider {
           }
           const usage = { inputTokens, outputTokens }
           self.lastUsage = usage
+          effort?.commit()
           outcome = 'completed'
           // Emit usage per-stream so consumers can attribute it to this exact
           // stream rather than racing on the shared lastUsage field (#112).
@@ -334,7 +359,7 @@ export function markTrailingCacheBreakpoint(apiMessages: Anthropic.MessageParam[
  * the tail. This uses the fourth slot only when the round is large enough to
  * exhaust the lookback window.
  */
-function markPreviousToolRoundCacheBreakpoint(apiMessages: Anthropic.MessageParam[]): void {
+function markPreviousToolRoundCacheBreakpoint(apiMessages: Anthropic.MessageParam[]): boolean {
   for (let index = apiMessages.length - 2; index > 0; index--) {
     const message = apiMessages[index]
     const next = apiMessages[index + 1]
@@ -347,8 +372,9 @@ function markPreviousToolRoundCacheBreakpoint(apiMessages: Anthropic.MessagePara
     )
       continue
     markTrailingCacheBreakpoint(apiMessages.slice(0, index))
-    return
+    return true
   }
+  return false
 }
 
 function toAnthropicMessages(messages: LLMMessage[]): Anthropic.MessageParam[] {

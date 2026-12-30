@@ -112,6 +112,7 @@ export function createProvider(
   opts: {
     serviceTier?: ServiceTier
     params?: ModelParameters
+    explicitEffort?: boolean
     forceChatCompletions?: boolean
   } = {},
 ): LLMProvider {
@@ -164,7 +165,12 @@ export function createProvider(
         'Anthropic is not configured. Add ANTHROPIC_API_KEY in Settings or choose an OpenAI or LM Studio model.',
       )
     }
-    return new AnthropicProvider(m, { apiKey: anthropicApiKey, ...paramsOpt, ...cacheKeyOpt })
+    return new AnthropicProvider(m, {
+      explicitEffort: opts.explicitEffort ?? false,
+      apiKey: anthropicApiKey,
+      ...paramsOpt,
+      ...cacheKeyOpt,
+    })
   }
   if (anthropicApiKey) {
     return new AnthropicProvider(model ?? process.env['ANTHROPIC_MODEL'] ?? DEFAULT_CLOUD_MODEL, {

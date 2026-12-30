@@ -135,6 +135,7 @@ export interface BuildFromDescriptionOptions {
   /** The key for `apiKeySlug`, or null when there is none. */
   apiKey: string | null
   fetch?: typeof globalThis.fetch
+  explicitEffort?: boolean
   promptCacheKey?: string
   /** Hosts the user approved for custom endpoints; see `assertProviderHostAllowed`. */
   approvedHosts?: readonly string[]
@@ -189,7 +190,7 @@ export function buildProviderFromDescription(
         description.model,
         apiKey ? { anthropicApiKey: apiKey } : {},
         options.promptCacheKey,
-        { params: description.params },
+        { params: description.params, explicitEffort: options.explicitEffort ?? false },
       )
     case 'openai':
       return createProvider(
