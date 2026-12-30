@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { nativeConfirmationPages } from '../native-confirmation-pages.ts'
 
@@ -222,4 +223,104 @@ export function settingsConsentDetail(
     throw new Error('Too many settings to confirm at once. Save a smaller change.')
   }
   return detail
+}
+
+type SettingsConsentPrompt = { title: string; detail: string; approveLabel?: string }
+type SettingsConsentReview = { prompt: SettingsConsentPrompt; binding: string }
+
+const plainSshHost = z.strictObject({ id: z.string(), label: z.string(), host: z.string() })
+
+/**
+ * Use task vocabulary only when the actual proposal is an ordinary SSH save.
+ * Generic renderer settings writes do not prove that the payload originated in
+ * ~/.ssh/config. Advanced fields, removals and reordering use the full review.
+ */
+function plainSshReview(
+  changes: Record<string, unknown>,
+  current: unknown,
+): SettingsConsentReview | null {
+  const previous = asIdList(current === undefined ? [] : current)
+  const next = asIdList(changes['sshWorkspaceHosts'])
+  if (!previous || !next || previous.length > next.length) return null
+  const updates: string[] = []
+  const additions: string[] = []
+  let updateCount = 0
+  for (const [index, record] of next.entries()) {
+    const old = previous[index]
+    if (old && old.id !== record.id) return null
+    if (old && isDeepStrictEqual(old, record)) continue
+    const after = plainSshHost.safeParse(record)
+    if (!after.success) return null
+    const { label, host } = after.data
+    const target = label === host ? show(host) : `${show(label)} (${show(host)})`
+    if (!old) {
+      additions.push(`• ${target}`)
+      continue
+    }
+    const before = plainSshHost.safeParse(old)
+    if (!before.success) return null
+    const fields: string[] = []
+    if (before.data.label !== label)
+      fields.push(`  Name: ${show(before.data.label)} → ${show(label)}`)
+    if (before.data.host !== host)
+      fields.push(`  Destination: ${show(before.data.host)} → ${show(host)}`)
+    updateCount += 1
+    updates.push(`• ${show(before.data.label)} (${show(before.data.host)})`, ...fields)
+  }
+  const count = additions.length + updateCount
+  if (!count) return null
+  const mixed = additions.length > 0 && updates.length > 0
+  const detail = [
+    'This saves the entries in Copse on this computer. It won’t connect to them now.',
+    '',
+    ...(mixed
+      ? ['New machines', ...additions, '', 'Updated machines', ...updates]
+      : [...additions, ...updates]),
+  ].join('\n')
+  if (nativeConfirmationPages(detail).length > 3) {
+    throw new Error('Too many settings to confirm at once. Save a smaller change.')
+  }
+  return {
+    prompt: {
+      title: `Save ${String(count)} SSH machine${count === 1 ? '' : 's'}?`,
+      detail,
+      approveLabel: 'Save',
+    },
+    // Keep the actual before/after (including IDs) out of the UI but in the
+    // recheck. Two human-readable previews can look identical after a race.
+    binding: JSON.stringify(['ssh-machines', current, changes['sshWorkspaceHosts']]),
+  }
+}
+
+function reviewSettingsWrite(
+  changes: Record<string, unknown>,
+  current: (key: string) => unknown,
+  title: string,
+): SettingsConsentReview | null {
+  if (Object.keys(changes).length === 1 && Object.hasOwn(changes, 'sshWorkspaceHosts')) {
+    const before = current('sshWorkspaceHosts')
+    const compact = plainSshReview(changes, before)
+    if (compact) return compact
+    const detail = settingsConsentDetail(changes, () => before)
+    return detail === null ? null : { prompt: { title, detail }, binding: detail }
+  }
+  const detail = settingsConsentDetail(changes, current)
+  return detail === null ? null : { prompt: { title, detail }, binding: detail }
+}
+
+/** Recompute the reviewed change against stored values after each answer. */
+export async function confirmSettingsWrite(
+  changes: Record<string, unknown>,
+  current: (key: string) => unknown,
+  title: string,
+  confirm: (prompt: SettingsConsentPrompt) => Promise<boolean>,
+): Promise<boolean> {
+  let shown: string | null = null
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const review = reviewSettingsWrite(changes, current, title)
+    if (review === null || review.binding === shown) return true
+    if (!(await confirm(review.prompt))) return false
+    shown = review.binding
+  }
+  return reviewSettingsWrite(changes, current, title)?.binding === shown
 }

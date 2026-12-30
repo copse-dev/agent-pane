@@ -5,7 +5,7 @@ import {
   settingsUpdateSchema,
   updateSettings,
 } from '../services/storage/settings-transaction.ts'
-import { settingsConsentDetail } from '../services/storage/settings-consent.ts'
+import { confirmSettingsWrite } from '../services/storage/settings-consent.ts'
 import { confirmNativeAction } from '../services/native-human-confirmation.ts'
 import { modelInvalidationService } from '../services/providers/model-invalidation.ts'
 import { BrowserWindow, dialog, ipcMain, type WebContents } from 'electron'
@@ -133,14 +133,9 @@ async function confirmSettingsChange(
   title: string,
   changes: Record<string, unknown>,
 ): Promise<boolean> {
-  let shown: string | null = null
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const detail = settingsConsentDetail(changes, getRegisteredSetting)
-    if (detail === null || detail === shown) return true
-    if (!(await confirmNativeAction(sender, { title, detail }))) return false
-    shown = detail
-  }
-  return settingsConsentDetail(changes, getRegisteredSetting) === shown
+  return confirmSettingsWrite(changes, getRegisteredSetting, title, (prompt) =>
+    confirmNativeAction(sender, prompt),
+  )
 }
 
 export function registerSettingsHandlers(win: BrowserWindow, registry: ToolRegistry): void {
