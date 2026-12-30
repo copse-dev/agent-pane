@@ -1,7 +1,7 @@
 import '../../../tests/setup-dom.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { renderMarkdown } from '@copse/streaming-markdown'
+import { renderMarkdown, StreamingMarkdownRenderer } from '@copse/streaming-markdown'
 import {
   paintAssistantMarkdown,
   paintUserMarkdown,
@@ -26,6 +26,35 @@ test('a settled reply gets every shared enhancement plus the host decoration', (
   assert.ok(el.querySelector('.table-copy'))
   assert.ok(el.querySelector('.code-block-copy'))
   assert.ok(el.querySelector('.code-block-run'))
+})
+
+test('settling a bare streaming fence keeps its position after adding the copy shell', () => {
+  const el = document.createElement('div')
+  const renderer = new StreamingMarkdownRenderer(el)
+  const fence = '```text\n' + '0123456789'.repeat(18) + '\n```\n\n'
+  renderer.update(fence)
+  const pre = el.querySelector('pre')
+  assert.ok(pre)
+  pre.scrollLeft = 160
+  const final = fence + 'Details.[^1]\n\n[^1]: Report.\n'
+  renderer.update(final)
+  renderSettledMessageMarkdown(el, final)
+  assert.equal(el.querySelector('.code-block-shell > pre')?.scrollLeft, 160)
+  assert.equal(el.querySelectorAll('.code-block-copy').length, 1)
+})
+
+test('the copy control keeps the live table’s keyboard scroll region', () => {
+  const el = document.createElement('div')
+  el.append(document.createComment('retained message'))
+  const markdown = '| a | b |\n| - | - |\n| 1 | 2 |\n\nDone.\n\n'
+  paintAssistantMarkdown(el, markdown, true)
+  const region = el.querySelector('.table-copy-scroll[role="region"][tabindex="0"]')
+  assert.ok(region)
+  assert.equal(el.querySelector('.table-copy'), null)
+  paintAssistantMarkdown(el, markdown, false)
+  assert.equal(el.querySelectorAll('.table-copy-scroll').length, 1)
+  assert.ok(el.querySelector('.table-copy-shell > .table-copy-scroll') === region)
+  assert.ok(el.querySelector('.table-copy-shell > .table-copy'))
 })
 
 test('settling a paced message preserves existing text, selection, and decorations', () => {

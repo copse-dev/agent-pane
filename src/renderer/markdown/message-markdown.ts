@@ -38,24 +38,48 @@ export const STREAM_PAINT_EVENT = 'copse:stream-paint'
 /** A paced stream finished revealing and took its final render. Bubbles. */
 export const STREAM_SETTLED_EVENT = 'copse:stream-settled'
 
-// Per-message incremental renderers for the active streaming pass. Keyed by the
-// message element so re-entrant token events reuse the same DOM regions instead
-// of rebuilding the whole message innerHTML each token (O(n²)).
-const streamingRenderers = new WeakMap<HTMLElement, StreamingMarkdownRenderer>()
+// Use the renderer's region from the first forming row. The copy control
+// adopts that region at settlement, outside the renderer's live DOM.
+function assistantOptions(host: MessageMarkdownHost): MarkdownConfig {
+  return { tableWrapper: { className: 'table-wrapper table-copy-scroll' }, ...host.renderOptions }
+}
+
+// A closing fence, a forming table or a late footnote can replace a block
+// before settlement. On an append, occurrences within each kind stay in order
+// even when two fences contain identical text. Prefer surviving nodes.
+function captureBlockScroll(el: HTMLElement): () => void {
+  const positions: {
+    box: HTMLElement
+    selector: string
+    index: number
+    left: number
+    end: boolean
+  }[] = []
+  for (const selector of ['pre:not(.mermaid, .mermaid-diagram pre)', '.table-copy-scroll']) {
+    el.querySelectorAll<HTMLElement>(selector).forEach((box, index) => {
+      const left = box.scrollLeft
+      if (left <= 0) return
+      const max = box.scrollWidth - box.clientWidth
+      const end = max > 0 && max - left <= 1
+      positions.push({ box, selector, index, left, end })
+    })
+  }
+  return () => {
+    for (const { box, selector, index, left, end } of positions) {
+      const next = el.contains(box) ? box : el.querySelectorAll<HTMLElement>(selector)[index]
+      // The browser clamps to the new range. An untouched left edge never
+      // starts following when the first long line arrives.
+      if (!next) continue
+      const target = end ? next.scrollWidth - next.clientWidth : left
+      if (next.scrollLeft !== target) next.scrollLeft = target
+    }
+  }
+}
+
 // Streamed text reaches the element through the package's input smoother, one
 // frame at a time, so a transcript learns about each paint and the deferred final
 // render through the events above rather than at the call site.
-const streamSmoothers = new WeakMap<HTMLElement, InputSmoother>()
-
-function paintStreamingMarkdown(el: HTMLElement, display: string, host: MessageMarkdownHost): void {
-  let renderer = streamingRenderers.get(el)
-  if (!renderer) {
-    renderer = new StreamingMarkdownRenderer(el, host.renderOptions)
-    streamingRenderers.set(el, renderer)
-  }
-  renderer.update(display)
-  attachCodeBlockCopyButtons(el, { runCommands: host.runCommands === true })
-}
+const streamSmoothers = new WeakMap<HTMLElement, { smoother: InputSmoother; stop: () => void }>()
 
 function streamSmootherFor(
   el: HTMLElement,
@@ -63,27 +87,48 @@ function streamSmootherFor(
   host: MessageMarkdownHost,
 ): InputSmoother {
   const existing = streamSmoothers.get(el)
-  if (existing) return existing
+  if (existing) return existing.smoother
+  const renderer = new StreamingMarkdownRenderer(el, assistantOptions(host))
+  // No layout reads per frame for readers who never pan a block. Scroll
+  // doesn't bubble, so listen in capture. Sample the actual position just
+  // before each paint, including frames draining after the last push.
+  let scrolled = false
+  const onScroll = (): void => {
+    scrolled = true
+  }
+  el.addEventListener('scroll', onScroll, { capture: true, once: true })
+  let previous = ''
+  const paint = (text: string): void => {
+    const restore = scrolled && text.startsWith(previous) ? captureBlockScroll(el) : null
+    renderer.update(text)
+    attachCodeBlockCopyButtons(el, { runCommands: host.runCommands === true })
+    restore?.()
+    previous = text
+  }
   // Text already on screen — a message rebuilt mid-stream — stays put; only
   // what arrives from now on is paced. A fresh bubble paces from its start.
   const shown = el.hasChildNodes() ? display : ''
-  if (shown) paintStreamingMarkdown(el, shown, host)
+  if (shown) paint(shown)
   const smoother = createInputSmoother({
     update: (text) => {
-      paintStreamingMarkdown(el, text, host)
+      paint(text)
       el.dispatchEvent(new CustomEvent(STREAM_PAINT_EVENT, { bubbles: true }))
     },
     // Follow the provider's own rate: a steady reveal a little behind it.
     cadence: 'adaptive',
     initial: shown,
   })
-  streamSmoothers.set(el, smoother)
+  streamSmoothers.set(el, {
+    smoother,
+    stop: () => {
+      el.removeEventListener('scroll', onScroll, true)
+    },
+  })
   return smoother
 }
 
 function enhanceSettledMessage(el: HTMLElement, host: MessageMarkdownHost): void {
-  // Tables only on the committed final render — during streaming they are
-  // patched with pending rows, so wrapping them then would fight the DOM sync.
+  // Keep the copy button outside the live region while rows are patched.
   attachTableCopyButtons(el)
   host.decorate?.(el)
   void renderMermaidIn(el)
@@ -95,23 +140,29 @@ export function renderSettledMessageMarkdown(
   markdown: string,
   host: MessageMarkdownHost = {},
 ): void {
+  const complete = el.firstElementChild
+  if (complete?.classList.contains('stream-complete')) {
+    const restore = captureBlockScroll(el)
+    settlePacedMarkdown(el, complete, markdown, host)
+    restore()
+    return
+  }
   el.classList.remove('is-streaming')
-  streamingRenderers.delete(el)
-  el.innerHTML = renderMarkdown(markdown, host.renderOptions)
+  el.innerHTML = renderMarkdown(markdown, assistantOptions(host))
   attachCodeBlockCopyButtons(el, { runCommands: host.runCommands === true })
   enhanceSettledMessage(el, host)
 }
 
-function settlePacedMarkdown(el: HTMLElement, markdown: string, host: MessageMarkdownHost): void {
+function settlePacedMarkdown(
+  el: HTMLElement,
+  complete: Element,
+  markdown: string,
+  host: MessageMarkdownHost,
+): void {
   // Keep the at-rest renderer as the source of truth, including its EOF
   // behavior. Compare complete blocks only, excluding the provisional EOF line.
-  const complete = el.querySelector(':scope > .stream-complete')
-  if (!complete) {
-    renderSettledMessageMarkdown(el, markdown, host)
-    return
-  }
   const final = el.ownerDocument.createElement('template')
-  final.innerHTML = renderMarkdown(markdown, host.renderOptions)
+  final.innerHTML = renderMarkdown(markdown, assistantOptions(host))
   // The live host has already wrapped completed fences. Compare the entire
   // decorated shell, including the controls that this host allows.
   attachCodeBlockCopyButtons(final.content, { runCommands: host.runCommands === true })
@@ -150,7 +201,6 @@ function settlePacedMarkdown(el: HTMLElement, markdown: string, host: MessageMar
       : null
 
   el.classList.remove('is-streaming')
-  streamingRenderers.delete(el)
   // Unwrap the scaffold without detaching a retained subtree. Passing even
   // identical nodes to replaceChildren would first move them into a fragment.
   const scaffold = [...el.childNodes]
@@ -187,16 +237,18 @@ export function paintAssistantMarkdown(
     streamSmootherFor(el, display, host).push(display)
     return
   }
-  const smoother = streamSmoothers.get(el)
-  if (smoother) {
+  const stream = streamSmoothers.get(el)
+  if (stream) {
+    const { smoother } = stream
     // Let the reveal catch up before the final render reconciles the scaffold,
     // so the end of the answer doesn't arrive in one pop. A later call pushes
     // again, which voids this settle in favour of its own content.
     smoother.push(display)
     smoother.finish(() => {
       smoother.dispose()
+      stream.stop()
       streamSmoothers.delete(el)
-      settlePacedMarkdown(el, display, host)
+      renderSettledMessageMarkdown(el, display, host)
       onSettled?.()
       el.dispatchEvent(new CustomEvent(STREAM_SETTLED_EVENT, { bubbles: true }))
     })
