@@ -49,3 +49,21 @@ It publishes only fixed categories, coverage and checked source-signals,
 not free-text model output. Do not make this check required. Existing local results do not
 retroactively publish; the check first appears on the next eligible head.
 Luna, branch protection, required checks and screenshot review are unchanged.
+
+### Optional inline comments
+
+The default remains Checks only. After the repository owner enables **Pull
+requests: Read and write** for the same repository-scoped GitHub App and accepts
+the updated permission, set `"commentsEnabled": true` in the private
+`publisher.json`. The worker requests a separate short-lived token limited to
+that one repository and permission. It leaves Checks unchanged if comments
+cannot run.
+
+Only a fully covered, completed review can comment. The initial rule rechecks a
+non-scheduled human Send review and cancellation directly in the complete
+GitHub comparison, then anchors a fixed advisory message to its added line on
+the current head. It does not post Gemma's free text. It makes at most two
+comments per run and one thread per rule and file for that PR, even across
+pushes; if it cannot confirm comment history, it does not post. It never
+requests changes or marks a review approved. Drafts, forks, and manual replays
+cannot post.

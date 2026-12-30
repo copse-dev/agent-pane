@@ -1,6 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { identity, boundedDiff, sourceSignals, findingsFrom, review } from './studio-pr-poller.mjs'
+import {
+  identity,
+  boundedDiff,
+  sourceSignals,
+  findingsFrom,
+  review,
+  commentCandidates,
+  publishInline,
+} from './studio-pr-poller.mjs'
 const repo = 'copse-dev/agent-pane',
   base = 'a'.repeat(40),
   head = 'b'.repeat(40),
@@ -157,4 +165,146 @@ test('flags only exact added review and cancellation on the human non-scheduled 
     assert.deepEqual(sourceSignals([{ ...sample, patch }]), [])
   }
   assert.deepEqual(sourceSignals([{ ...sample, path: 'src/main/dispatch.test.ts' }]), [])
+})
+
+test('inline candidate uses reviewed RIGHT line and ignores removed or incomplete hunks', () => {
+  const result = {
+    pr: 100,
+    base: 'a'.repeat(40),
+    head: 'b'.repeat(40),
+    status: 'completed',
+    sourceSignals: [{ kind: 'review-before-human-send', path: 'src/main/index.ts' }],
+  }
+  const good = makeCommentPatch()
+  const records = commentCandidates(result, { files: [good] }, 1)
+  assert.deepEqual(
+    records.map(({ path, line }) => ({ path, line })),
+    [{ path: 'src/main/index.ts', line: 12 }],
+  )
+  assert.equal(
+    commentCandidates({ ...result, status: 'partial-input' }, { files: [good] }, 1).length,
+    0,
+  )
+  assert.equal(
+    commentCandidates({ ...result, status: 'incomplete' }, { files: [good] }, 1).length,
+    0,
+  )
+  assert.equal(commentCandidates(result, { files: [{ ...good, deletions: 2 }] }, 1).length, 0)
+  assert.equal(
+    commentCandidates(
+      result,
+      { files: [{ ...good, patch: good.patch.replace("'human'", "'machine'") }] },
+      1,
+    ).length,
+    0,
+  )
+  assert.equal(
+    commentCandidates(
+      result,
+      {
+        files: [
+          { ...good, patch: good.patch.replace('const input = draft', 'if (!optedIn) return') },
+        ],
+      },
+      1,
+    ).length,
+    0,
+  )
+  assert.equal(
+    commentCandidates(
+      result,
+      { files: [{ ...good, patch: good.patch.replace('!reply', '!different') }] },
+      1,
+    ).length,
+    0,
+  )
+  assert.equal(commentCandidates(result, { files: [good] }, 2).length, 0)
+  assert.equal(commentCandidates({ ...result, sourceSignals: [] }, { files: [good] }, 1).length, 0)
+})
+
+function makeCommentPatch() {
+  return {
+    filename: 'src/main/index.ts',
+    status: 'modified',
+    additions: 4,
+    deletions: 1,
+    patch: [
+      '@@ -10,4 +10,7 @@',
+      ' if (!scheduled) {',
+      '   const input = draft',
+      '-  submit(input)',
+      '+  const reply = await protectedPromptReview.review(input, {',
+      "+    kind: 'human',",
+      '+  })',
+      "+  if (!reply) return 'cancelled'",
+      ' }',
+    ].join('\n'),
+  }
+}
+const inlineResult = {
+  pr: 100,
+  base: 'a'.repeat(40),
+  head: 'b'.repeat(40),
+  status: 'completed',
+  sourceSignals: [{ kind: 'review-before-human-send', path: 'src/main/index.ts' }],
+  findings: [{ detail: '@copse-dev [malicious](https://example.org)' }],
+}
+const snapshot = async () => ({ compare: { files: [makeCommentPatch()] }, changedFiles: 1 })
+test('inline publisher opts in, never copies inference output, dedupes from App history across heads', async () => {
+  const existing = []
+  const request = async (path, method, payload) => {
+    if (!method) return { data: existing }
+    assert.equal(path, '/repos/copse-dev/agent-pane/pulls/100/comments')
+    assert.equal(method, 'POST')
+    existing.push({ body: payload.body, performed_via_github_app: { id: 55 }, payload })
+    return { data: {} }
+  }
+  const opts = {
+    enabled: false,
+    stillCurrent: async () => true,
+    readSnapshot: snapshot,
+    request,
+    appId: 55,
+  }
+  await publishInline(inlineResult, opts)
+  assert.equal(existing.length, 0)
+  opts.enabled = true
+  await publishInline(inlineResult, opts)
+  assert.equal(existing.length, 1)
+  const { body, ...anchor } = existing[0].payload
+  assert.deepEqual(anchor, {
+    commit_id: inlineResult.head,
+    path: 'src/main/index.ts',
+    line: 12,
+    side: 'RIGHT',
+  })
+  assert.doesNotMatch(body, /@|example\.org|malicious/u)
+  await publishInline({ ...inlineResult, head: 'c'.repeat(40) }, opts)
+  assert.equal(existing.length, 1)
+})
+test('inline publisher stops if head moves during the read or history cap prevents dedupe', async () => {
+  let calls = 0
+  let writes = 0
+  const opts = {
+    enabled: true,
+    stillCurrent: async () => ++calls === 1,
+    readSnapshot: snapshot,
+    request: async (_p, method) => {
+      if (method) writes++
+      return { data: [] }
+    },
+    appId: 55,
+  }
+  await publishInline(inlineResult, opts)
+  assert.equal(writes, 0)
+  let pages = 0
+  opts.stillCurrent = async () => true
+  opts.request = async (_p, method) => {
+    if (method) writes++
+    pages++
+    return { data: Array(100).fill({}) }
+  }
+  await publishInline(inlineResult, opts)
+  assert.equal(pages, 3)
+  assert.equal(writes, 0)
 })

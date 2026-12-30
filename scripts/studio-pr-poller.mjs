@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile, rename, realpath, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
-import { sign } from 'node:crypto'
+import { createHash, sign } from 'node:crypto'
 
 const repo = 'copse-dev/agent-pane'
 const model = 'google/gemma-4-31b'
@@ -403,6 +403,208 @@ async function save(path, value) {
   await rename(path + '.tmp', path)
 }
 
+const commentKind = 'review-before-human-send'
+const commentText =
+  'This adds a review before the non-scheduled human Send path and lets cancelling stop dispatch. ' +
+  'Please check that routine Send stays direct unless this crosses a new trust boundary or the user opted in.'
+
+function addedHunks(file) {
+  if (
+    typeof file.patch !== 'string' ||
+    !Number.isSafeInteger(file.additions) ||
+    !Number.isSafeInteger(file.deletions)
+  )
+    return []
+  const hunks = []
+  let current
+  let added = 0
+  let removed = 0
+  for (const line of file.patch.replace(/\n$/u, '').split('\n')) {
+    const h = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u.exec(line)
+    if (h) {
+      if (current && (current.oldLeft || current.newLeft)) return []
+      current = {
+        oldLeft: Number(h[2] ?? 1),
+        newLeft: Number(h[4] ?? 1),
+        nextLine: Number(h[3]),
+        lines: [],
+      }
+      if (![current.oldLeft, current.newLeft, current.nextLine].every(Number.isSafeInteger))
+        return []
+      hunks.push(current)
+      continue
+    }
+    if (!current) return []
+    if (line === '\\ No newline at end of file') continue
+    const prefix = line[0]
+    if (prefix !== '+' && prefix !== '-' && prefix !== ' ') return []
+    current.lines.push({ text: line, line: current.nextLine })
+    if (prefix !== '-') {
+      current.newLeft--
+      current.nextLine++
+    }
+    if (prefix !== '+') current.oldLeft--
+    if (prefix === '+') added++
+    if (prefix === '-') removed++
+    if (current.oldLeft < 0 || current.newLeft < 0) return []
+  }
+  if (
+    !current ||
+    current.oldLeft ||
+    current.newLeft ||
+    added !== file.additions ||
+    removed !== file.deletions
+  )
+    return []
+  return hunks
+}
+
+export function commentCandidates(result, compare, changedFiles) {
+  if (
+    result.status !== 'completed' ||
+    !Number.isSafeInteger(result.pr) ||
+    result.pr < 1 ||
+    !tokenPattern.test(result.base) ||
+    !tokenPattern.test(result.head) ||
+    !Number.isSafeInteger(changedFiles) ||
+    changedFiles >= 300 ||
+    !Array.isArray(compare?.files) ||
+    compare.files.length !== changedFiles
+  )
+    return []
+  const grounded = new Set(
+    (result.sourceSignals ?? [])
+      .filter((signal) => signal.kind === commentKind)
+      .map((signal) => signal.path),
+  )
+  const candidates = []
+  for (const file of compare.files) {
+    if (
+      !grounded.has(file.filename) ||
+      file.filename !== 'src/main/index.ts' ||
+      !['added', 'modified'].includes(file.status)
+    )
+      continue
+    for (const hunk of addedHunks(file)) {
+      for (const [i, line] of hunk.lines.entries()) {
+        const awaitCall = /^\+([ \t]+)const\s+([\w$]+)\s*=\s*await\s+([\w$.]+)\s*\(/u.exec(
+          line.text,
+        )
+        if (
+          !awaitCall ||
+          awaitCall[3] !== 'protectedPromptReview.review' ||
+          line.line < 1 ||
+          !Number.isSafeInteger(line.line)
+        )
+          continue
+        const indent = awaitCall[1]
+        // Fail closed if another executable guard or block splits the
+        // branch/call. Keep this rule deliberately narrower than Checks.
+        const before = hunk.lines
+          .slice(Math.max(0, i - 8), i)
+          .filter((x) => !x.text.startsWith('-'))
+        const guard = before.findLastIndex((x) =>
+          /^[+ ]\s*if\s*\(\s*!\s*(?:scheduled|isScheduled)\s*\)\s*\{\s*$/u.test(x.text),
+        )
+        if (
+          guard < 0 ||
+          !before.slice(guard + 1).every((x) => {
+            const part = x.text.slice(1)
+            return (
+              part.startsWith(indent) && /^\s*(?:(?:const|let)\s+\w+\s*=.*|\/\/.*)?$/u.test(part)
+            )
+          })
+        )
+          continue
+        const guardIndent = /^\s*/u.exec(before[guard].text.slice(1))[0]
+        if (indent.length <= guardIndent.length || !indent.startsWith(guardIndent)) continue
+        const after = hunk.lines
+          .slice(i + 1, i + 18)
+          .map(({ text }) => text)
+          .filter((text) => !text.startsWith('-') && text.slice(1).trim())
+        const close = after.findIndex((text) => text.slice(1) === indent + '})')
+        if (
+          close < 0 ||
+          !after
+            .slice(0, close)
+            .every(
+              (text) =>
+                /^\+\s*[\w$]+:\s*[^,(){}]+,?\s*$/u.test(text) &&
+                /^\s*/u.exec(text.slice(1))[0].length > indent.length,
+            )
+        )
+          continue
+        if (
+          !after.slice(0, close).some((text) => /^\+\s*kind:\s*['"]human['"]\s*,?\s*$/u.test(text))
+        )
+          continue
+        const cancel = /^\+([ \t]+)if\s*\(\s*!\s*([\w$]+)\s*\)\s*return\s+['"]cancelled['"]/u.exec(
+          after[close + 1] ?? '',
+        )
+        const cancelled = cancel?.[1] === indent && cancel[2] === awaitCall[2]
+        if (!cancelled) continue
+        // One thread per rule/file per PR, even if lines shift or the head changes.
+        const id = createHash('sha256')
+          .update(JSON.stringify([repo, result.pr, commentKind, file.filename]))
+          .digest('hex')
+        candidates.push({
+          marker: '<!-- copse-mac-review-inline:' + id + ' -->',
+          path: file.filename,
+          line: line.line,
+        })
+        break
+      }
+      if (candidates.at(-1)?.path === file.filename) break
+    }
+  }
+  return candidates.slice(0, 2)
+}
+
+export async function publishInline(
+  result,
+  { enabled, stillCurrent, readSnapshot, request, appId },
+) {
+  if (
+    enabled !== true ||
+    result.status !== 'completed' ||
+    !result.sourceSignals?.some((signal) => signal.kind === commentKind) ||
+    !(await stillCurrent())
+  )
+    return
+  const snapshot = await readSnapshot()
+  const candidates = commentCandidates(result, snapshot?.compare, snapshot?.changedFiles)
+  if (!candidates.length) return
+  const route = '/repos/' + repo + '/pulls/' + result.pr + '/comments'
+  const seen = new Set()
+  for (let page = 1; ; page++) {
+    const list = (await request(route + '?per_page=100&page=' + page)).data
+    if (!Array.isArray(list) || list.length > 100) return
+    for (const comment of list) {
+      const isOwn =
+        comment.performed_via_github_app?.id === appId ||
+        (comment.user?.type === 'Bot' && comment.user.login === 'copse-mac-review[bot]')
+      if (!isOwn || typeof comment.body !== 'string') continue
+      const marker = /^<!-- copse-mac-review-inline:[0-9a-f]{64} -->$/mu.exec(comment.body)
+      if (marker) seen.add(marker[0])
+    }
+    if (list.length < 100) break
+    if (page === 3) return // Unable to establish dedupe history; do not guess.
+  }
+
+  for (const candidate of candidates) {
+    if (seen.has(candidate.marker)) continue
+    if (!(await stillCurrent())) return
+    await request(route, 'POST', {
+      body: commentText + '\n\n' + candidate.marker,
+      commit_id: result.head,
+      path: candidate.path,
+      line: candidate.line,
+      side: 'RIGHT',
+    })
+    seen.add(candidate.marker)
+  }
+}
+
 const checkName = 'Copse Mac Review (advisory)'
 async function publisher(root) {
   const configPath = join(root, 'publisher.json')
@@ -441,6 +643,47 @@ async function publisher(root) {
   let token
   return async (result, stillCurrent) => {
     if (result.status === 'stale' || !(await stillCurrent())) return
+    await publishCheck(result, stillCurrent)
+    if (config.commentsEnabled !== true) return
+    try {
+      let inlineToken
+      await publishInline(result, {
+        enabled: true,
+        stillCurrent,
+        appId: config.appId,
+        readSnapshot: async () => {
+          const pr = (await gh('/pulls/' + result.pr)).data
+          if (identity(pr) !== result.base + ':' + result.head) return {}
+          const compare = (
+            await gh('/compare/' + result.base + '...' + result.head + '?per_page=1&page=1')
+          ).data
+          return { compare, changedFiles: pr.changed_files }
+        },
+        request: async (path, method, body) => {
+          inlineToken ??= (
+            await appRequest(
+              '/app/installations/' + config.installationId + '/access_tokens',
+              jwt,
+              'POST',
+              {
+                repositories: ['agent-pane'],
+                permissions: { pull_requests: 'write' },
+              },
+            )
+          ).data.token
+          if (typeof inlineToken !== 'string' || !inlineToken)
+            throw new Error('Installation token unavailable')
+          return appRequest(path, inlineToken, method, body)
+        },
+      })
+    } catch {
+      // The Checks publication and next queued PR still proceed. Avoid echoing
+      // remote response bodies or credentials into diagnostics.
+      console.error('Mac Review inline comments unavailable; existing advisory check unchanged')
+    }
+  }
+
+  async function publishCheck(result, stillCurrent) {
     token ??= (
       await appRequest(
         '/app/installations/' + config.installationId + '/access_tokens',
