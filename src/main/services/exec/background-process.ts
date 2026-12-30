@@ -50,6 +50,15 @@ const BACKGROUND_OUTPUT_MAX_BYTES = Math.floor(COMMAND_OUTPUT_MAX_BYTES / 2)
 const DEFAULT_URL_WAIT_MS = 4000
 /** A plain task only needs a brief window to catch an immediate crash. */
 const DEFAULT_SETTLE_MS = 1500
+/**
+ * How long an exited task waits for its pipes to close. A descendant that
+ * outlives the shell can hold them open, so this bounds the wait.
+ */
+const STDIO_CLOSE_GRACE_MS = 1000
+
+function stdioClosed(proc: ChildProcess): boolean {
+  return [proc.stdout, proc.stderr].every((stream) => !stream || stream.closed)
+}
 
 interface BackgroundProcess {
   id: string
@@ -309,7 +318,7 @@ export function adoptBackgroundProcess(opts: AdoptBackgroundProcessOptions): Bac
   processes.set(entry.id, entry)
   entry.completionTimer = setTimeout(
     () => {
-      if (entry.exited || entry.cancelled) return
+      if (childHasExited(entry) || entry.cancelled) return
       entry.timedOut = true
       terminateProcessTree(entry.proc)
     },
@@ -344,8 +353,20 @@ export function adoptBackgroundProcess(opts: AdoptBackgroundProcessOptions): Bac
   return toInfo(entry)
 }
 
+/**
+ * Whether the task's own process has exited. Its record can still be open
+ * while a surviving descendant holds the output pipes, for up to
+ * `STDIO_CLOSE_GRACE_MS`; by then the task finished on its own, so neither its
+ * deadline nor a stop may count it as timed out or cancelled.
+ */
+function childHasExited(entry: BackgroundProcess): boolean {
+  return entry.exited || entry.proc.exitCode !== null || entry.proc.signalCode !== null
+}
+
 /** Mark a task stopped on purpose; tells its starter once, unless it had already exited. */
 function cancel(entry: BackgroundProcess): void {
+  // Exited but still draining its pipes: let its own completion report.
+  if (!entry.exited && childHasExited(entry)) return
   const wasRunning = !entry.exited && !entry.cancelled
   entry.cancelled = true
   if (entry.completionTimer) clearTimeout(entry.completionTimer)
@@ -475,7 +496,7 @@ export async function startBackgroundProcess(
 
     if (opts.timeoutMs !== undefined) {
       entry.completionTimer = setTimeout(() => {
-        if (entry.exited || entry.cancelled) return
+        if (childHasExited(entry) || entry.cancelled) return
         entry.timedOut = true
         terminateProcessTree(entry.proc)
       }, opts.timeoutMs)
@@ -506,7 +527,12 @@ export async function startBackgroundProcess(
       onOutput(entry, d)
       if (entry.url !== null) done()
     })
+    let finished = false
+    let closeGrace: ReturnType<typeof setTimeout> | undefined
     const finish = (code: number | null): void => {
+      if (finished) return
+      finished = true
+      clearTimeout(closeGrace)
       if (entry.violationId) {
         entry.violationCount = Math.max(
           entry.violationCount,
@@ -525,11 +551,28 @@ export async function startBackgroundProcess(
         notifyThreadResourceFinished(entry.owner.threadId)
       })
     }
-    proc.once('exit', finish)
+    // 'exit' can arrive before the last output is read from the pipes, and
+    // completion and retry evidence both read that output. Finish on 'close';
+    // fall back after a grace when a surviving descendant holds the pipes open.
+    const exited = (code: number | null): void => {
+      // Cancelled, timed-out or signalled work releases its writer lease on
+      // exit, as before: a stop awaits only the exit, and nothing of its
+      // output is attributed.
+      if (entry.cancelled || entry.timedOut || code === null) releaseWriter()
+      if (stdioClosed(proc)) finish(code)
+      else
+        closeGrace ??= setTimeout(() => {
+          finish(code)
+        }, STDIO_CLOSE_GRACE_MS)
+    }
+    proc.once('close', (code: number | null) => {
+      finish(code)
+    })
+    proc.once('exit', exited)
     proc.once('error', () => {
       finish(null)
     })
-    if (proc.exitCode !== null || proc.signalCode !== null) finish(proc.exitCode)
+    if (proc.exitCode !== null || proc.signalCode !== null) exited(proc.exitCode)
   })
 
   return toInfo(entry)
