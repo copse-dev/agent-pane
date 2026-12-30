@@ -4214,28 +4214,28 @@
       "bytes": 40891
     },
     "remote-folder-add-host-error.png": {
-      "sha256": "116c385eed91af11eeec61ac1ad6de76e0cc3c0f7341dba089c1d07b955fac70",
-      "bytes": 93375
+      "sha256": "160d32a040f07ca0398d834ffc4b5737995031da7a4609a05707ea61ba74ddb3",
+      "bytes": 79736
     },
     "remote-folder-add-host.png": {
-      "sha256": "c13cf8df1b77fef13a92ff4019e98b21cbbc4a4e20b970394e93e07c47480ce8",
-      "bytes": 75490
+      "sha256": "279c561f89ac4060b71347be98615b5b87fefb9977055b623751f8cd97c5dcf9",
+      "bytes": 68376
     },
     "remote-folder-breadcrumbs.png": {
-      "sha256": "7ee38570d991c086473ba27fb0fd8064729fad099cc7879bcfbe08cc2e7e74f5",
-      "bytes": 49727
+      "sha256": "aee93c8f5678736a6f7d98f08a2a794add1647724f292d1e74d68b488b1998d0",
+      "bytes": 45303
     },
     "remote-folder-browse-start-beside.png": {
-      "sha256": "a047dd4092153078b993ccdf0d025282e5f62a43904b95921d7365154745adf3",
-      "bytes": 51985
+      "sha256": "eb74f2a6eda6155b5d831af98d512582d9caff53cc556ac1267ea20a4aeabd9f",
+      "bytes": 51131
     },
     "remote-folder-browse-start-home.png": {
-      "sha256": "0cc7836e9a14c26987ec5061997c02f85309798a28a0deacf76ed45db92ae15d",
-      "bytes": 51938
+      "sha256": "e8ab96b05f2215f2990757ad01d367a003293e66310502d5b2d98d6361bff3e9",
+      "bytes": 51086
     },
     "remote-folder-ssh-config-hosts.png": {
-      "sha256": "76e8d3dcccf0167db376718ee933bbcce276e01b50020fd013a9c6ceb53839af",
-      "bytes": 77392
+      "sha256": "546b9639606a440a6da3add2ba55b5f663060d6b7f43c65ed1a1f7d977a9b276",
+      "bytes": 77193
     },
     "remote-folder-turn-on.png": {
       "sha256": "52635564bd7bda2035e2caa8a114133e78b281c52f924ded5119b82932bee45a",

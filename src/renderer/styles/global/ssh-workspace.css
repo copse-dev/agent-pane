@@ -52,6 +52,7 @@
 }
 
 .remote-folder-dialog {
+  min-width: 0;
   width: min(520px, 92vw);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg, var(--radius, 8px));
@@ -62,14 +63,20 @@
 .remote-folder-dialog::backdrop {
   background: rgb(0 0 0 / 45%);
 }
+/* A fixed host already has its own instructions or an add-host prompt. */
+.remote-folder-picker:has(.remote-folder-host:disabled) > .field-hint:first-child {
+  display: none;
+}
 .remote-folder-host-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: var(--spacing-sm);
   margin-top: var(--spacing-md);
 }
 .remote-folder-host-label-wrap {
-  flex: 1 1 auto;
+  flex: 1 1 12rem;
+  margin-bottom: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -78,8 +85,10 @@
 .remote-folder-host-row .remote-folder-host {
   width: 100%;
 }
-.remote-folder-add-host-btn {
-  flex: none;
+.remote-folder-host-row .remote-folder-host,
+.remote-folder-host-row > .ui-btn {
+  height: var(--action-min-height);
+  padding-block: 0;
 }
 .remote-folder-add-host-form {
   margin-top: var(--spacing-md);
@@ -92,6 +101,14 @@
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--spacing-md);
+}
+/* A path can exist without entries, including after a failed listing. */
+.remote-folder-toolbar:has(.remote-folder-breadcrumbs:empty),
+.remote-folder-list:empty {
+  display: none;
+}
+.remote-folder-status:not(:empty) {
+  margin-top: var(--spacing-sm);
 }
 .remote-folder-toolbar {
   display: flex;

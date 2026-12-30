@@ -47,6 +47,8 @@ describe('Open remote folder — add host inline', () => {
     await expect(dialog.$('.remote-folder-save-host')).toBeDisplayed()
     // The next-step hint leads the form it refers to, and the empty host
     // picker shows a placeholder instead of a blank box (#3065).
+    await expect(dialog.$('.remote-folder-add-host-hint')).toBeDisplayed()
+    await expect(dialog.$('.remote-folder-picker > .field-hint:first-child')).not.toBeDisplayed()
     const emptyState = await browser.execute(() => {
       const root = document.querySelector('#remote-folder-dialog')
       const hint = root?.querySelector<HTMLElement>('.remote-folder-add-host-hint')
