@@ -702,12 +702,12 @@
       "bytes": 17957
     },
     "approval-thread-switch-bottom.png": {
-      "sha256": "4b8a63e32c323ede7b0987da10222893855ff071fb43b973e5e7b8be09ad718c",
-      "bytes": 150104
+      "sha256": "784a035917d365ff7821ecf0d17c119db226f20c1d6867874bea8adfdfdfdb8d",
+      "bytes": 149986
     },
     "approval-thread-switch-prompt.png": {
-      "sha256": "2d05d45196de5b4e0b4d07f555b6b7141cd4e1f8cc0006a3199d1279a269263a",
-      "bytes": 118345
+      "sha256": "97672cf4d21a380c7c68d5dc8ec92b17c17f14018fc637c15032e75f89562143",
+      "bytes": 116766
     },
     "approval-web-url.png": {
       "sha256": "b934a33eab6a69da2e53afa6b4e33e3e75b4c0149273f6b8d0d6d3102748ee39",
@@ -1290,12 +1290,12 @@
       "bytes": 346712
     },
     "canvas-artefact-promoted.png": {
-      "sha256": "925440606b7c751a820e32b8bf5234bc97a47fe4a83dff0735910b3608c78289",
-      "bytes": 322246
+      "sha256": "388b3e76c276d56963f7e65dc63925bf3db5af62735a444b672ec5c9cafa894a",
+      "bytes": 322952
     },
     "canvas-artefact-refresh.png": {
-      "sha256": "c83439fc54209c5e158555eabcbd6742f884e7f481d244aece1cf212baebe59f",
-      "bytes": 288287
+      "sha256": "37864913d1fbdb48dd4bacb20766281a2e4c238f518682add60885d7b1ee13db",
+      "bytes": 287162
     },
     "canvas-background-thread-focus.png": {
       "sha256": "eb07912661a77fe4cda36bf0820644410336184a852b4fca86f3e4c90cc1d29f",
@@ -1350,16 +1350,16 @@
       "bytes": 337854
     },
     "chat-reading-layout-code-touch.png": {
-      "sha256": "43dabea1f9dbb3d2dba45060fe121dc00979439575e3296dc26109c793f0d0b0",
-      "bytes": 7533
+      "sha256": "2900a65f7e2bac51e622650c210ee73f35aa592bd42e3e5ca62affe84cab1417",
+      "bytes": 8240
     },
     "chat-reading-layout-code.png": {
-      "sha256": "34b1c0835a952b672a107cfac33ee13874a5e868af71982e38c42085ce7aeb2f",
-      "bytes": 7478
+      "sha256": "2fd85303477cf2170a2242ff709154e0a7929da3282504696238c31b432f1c2a",
+      "bytes": 7184
     },
     "chat-reading-layout-complete.png": {
-      "sha256": "906aa0324986f0354832945444c4cac77fea1c2b8f91fca0450fa482debc2ebd",
-      "bytes": 163014
+      "sha256": "6a06909c29b41a351d7097fd5d7dcf54cd3720d0ca561c272d645f9f706632e9",
+      "bytes": 163260
     },
     "chat-reading-layout-dark.png": {
       "sha256": "e79ceb575da670f7b166d194935e0252a2543fda8c6428500b113101cb7c179a",
@@ -1494,8 +1494,8 @@
       "bytes": 247807
     },
     "code-block-run-hover-browser.png": {
-      "sha256": "43dabea1f9dbb3d2dba45060fe121dc00979439575e3296dc26109c793f0d0b0",
-      "bytes": 7533
+      "sha256": "2900a65f7e2bac51e622650c210ee73f35aa592bd42e3e5ca62affe84cab1417",
+      "bytes": 8240
     },
     "code-block-run-hover.png": {
       "sha256": "5d73a17908a59b3b2e3c6ac166665314db7aa5f4f9eaf7b1a16f9ea1c4af4025",
@@ -2538,8 +2538,8 @@
       "bytes": 550286
     },
     "host-read-tool-cards.png": {
-      "sha256": "84e6211b6e95ca5de97868b3a487c40b51cbf9da3a2703cad3be50dd7bac959d",
-      "bytes": 352508
+      "sha256": "d17f082c7dae805cc4b6cd82c99c518ad0457811c85dd59f66bc645ea199b853",
+      "bytes": 351742
     },
     "image-description-draft.png": {
       "sha256": "e3867ed6e75c287a2514c1e5369c1bf84041d0226a6bf63cbd7e0916c2365fd1",
@@ -3574,8 +3574,8 @@
       "bytes": 315064
     },
     "plugin-client-actions.png": {
-      "sha256": "21cdc97c07836c8f3b9736fc52255c5577df7bb1c75797118f67a4e1aea8a333",
-      "bytes": 34671
+      "sha256": "f90f8b01de14ac389784571701b06e1a971778c7621063e5ce5e02b202cd9645",
+      "bytes": 38885
     },
     "plugin-client-api-settings.png": {
       "sha256": "16161dfa9be8212c54a5e3c28bcb85d817f1ea5acbc57fbd7a597f6a8b321f54",
@@ -6150,8 +6150,8 @@
       "bytes": 179438
     },
     "streamed-reply-settled.png": {
-      "sha256": "3492eb424a986b743066ef8c4cfe88bc7195ff5918434b85fb3fccb87d6f70a8",
-      "bytes": 163005
+      "sha256": "ae7af5f3923f8ea1a5122070cefc5af9c50833fa168bbbe9050320107f2b312d",
+      "bytes": 163250
     },
     "subagent-badge-cloud.png": {
       "sha256": "51e26ac99fc2d10080a7000f262a3721ca6a6200880e75c3bbc92ff00e10ff46",
@@ -6570,8 +6570,8 @@
       "bytes": 141942
     },
     "thread-switch-running-bottom.png": {
-      "sha256": "84a180723cd6100e930c327e4b73fc8221218f67483114234c4b668283f8b0dc",
-      "bytes": 342743
+      "sha256": "e7eb51be74f5bc5dabc17867ce4381ba8f000c31ee372327e2e6e8525ec59b0c",
+      "bytes": 341621
     },
     "thread-unread-completion-dot.png": {
       "sha256": "48aa79597cdd2b3b934ac76bb6bb92c66d18c11ffad6af3476fd76fd348644de",
@@ -6778,8 +6778,8 @@
       "bytes": 197525
     },
     "transcript-scroll-jump-button.png": {
-      "sha256": "45fbc61e1d33ace469952233500c9c033a9c72e6bfba8c18b602c6b190a6cc8d",
-      "bytes": 140290
+      "sha256": "5ec7367d1859998ef3909d2b17365f2773a218ac3d069e8ff58fe52d8eadaf40",
+      "bytes": 140650
     },
     "transcript-thread-return.png": {
       "sha256": "3faef4cfa3a418b642c3ed6620274782a5c506a59b7484de299481e013402354",
