@@ -711,9 +711,7 @@ export function createBranchCiAutomationService(
     deps.issueHasLabel ? deps.issueHasLabel(definition, issue) : unsupported('Issue polling')
   const readRuns = (definition: BranchCiAutomation, headSha: string): Promise<BranchCiRun[]> =>
     deps.runsForHead ? deps.runsForHead(definition, headSha) : unsupported('Pull request CI')
-  const readComments = (
-    definition: BranchCiAutomation,
-  ): Promise<PullRequestCommentObservation[]> =>
+  const readComments = (definition: BranchCiAutomation): Promise<PullRequestCommentObservation[]> =>
     deps.pullRequestComments
       ? deps.pullRequestComments(definition)
       : unsupported('Review comment polling')

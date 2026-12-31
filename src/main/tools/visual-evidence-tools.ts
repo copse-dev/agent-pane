@@ -46,7 +46,7 @@ const presentVisualEvidenceParameters = z
   .refine(
     ({ captures }) =>
       new Set(captures.map(({ captureHandle }) => captureHandle)).size === captures.length,
-    { message: 'Capture handles must be unique.', path: ['captures'] },
+    { error: 'Capture handles must be unique.', path: ['captures'] },
   )
 
 function displaySafeBrowserUrl(raw: string): string {

@@ -1,11 +1,9 @@
 import type { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 
-/** Bridge SDK accessor properties that explicitly permit undefined to its exact-optional protocol interface. */
-export function mcpHttpProtocolTransport(
-  source: StreamableHTTPServerTransport | StreamableHTTPClientTransport,
-): Transport {
+/** The SDK now admits explicit undefined callbacks. Forward through its common
+ * transport interface so each HTTP endpoint keeps its own send options. */
+export function mcpHttpProtocolTransport(source: Transport): Transport {
   const transport: Transport = {
     start: () => source.start(),
     send: (message, options) => source.send(message, options),

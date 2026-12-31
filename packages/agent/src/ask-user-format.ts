@@ -29,14 +29,14 @@ export const askUserQuestionSchema = z
     (question) =>
       !question.recommendedOption || question.options?.includes(question.recommendedOption),
     {
-      message: 'recommendedOption must be one of options',
+      error: 'recommendedOption must be one of options',
       path: ['recommendedOption'],
     },
   )
   .refine(
     (question) => Boolean(question.recommendedOption) === Boolean(question.recommendationReason),
     {
-      message: 'A recommendation needs both an option and a reason',
+      error: 'A recommendation needs both an option and a reason',
       path: ['recommendationReason'],
     },
   )

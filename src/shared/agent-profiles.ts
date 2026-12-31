@@ -42,7 +42,7 @@ export const agentProfilesSchema = z
   .array(agentProfileSchema)
   .max(AGENT_PROFILES_MAX)
   .refine((profiles) => new Set(profiles.map((profile) => profile.id)).size === profiles.length, {
-    message: 'profile ids must be unique',
+    error: 'profile ids must be unique',
   })
 
 /** The profile a thread names, if it still exists. */

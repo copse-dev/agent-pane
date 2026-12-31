@@ -131,7 +131,7 @@ export const zHttpUrl = z
   .url()
   .max(2048)
   .refine((u) => u.startsWith('http://') || u.startsWith('https://'), {
-    message: 'URL must be http or https',
+    error: 'URL must be http or https',
   })
 
 // Optional provider API key — bounded so a malformed/oversized value is rejected
@@ -342,35 +342,34 @@ const protectedHumanTurnDisplayInputSchema = z
   .optional()
 
 export const protectedHumanTurnDisplaySchema: z.ZodType<ProtectedHumanTurnDisplay | undefined> =
-  protectedHumanTurnDisplayInputSchema.transform(
-    (display): ProtectedHumanTurnDisplay | undefined =>
-      display
-        ? {
-            ...(display.messageId !== undefined ? { messageId: display.messageId } : {}),
-            ...(display.snapshot
-              ? {
-                  snapshot: {
-                    content: display.snapshot.content,
-                    ...(display.snapshot.attachments !== undefined
-                      ? {
-                          attachments: display.snapshot.attachments.map((attachment) => ({
-                            kind: attachment.kind,
-                            label: attachment.label,
-                            ...(attachment.placement !== undefined
-                              ? { placement: attachment.placement }
-                              : {}),
-                            ...(attachment.content !== undefined
-                              ? { content: attachment.content }
-                              : {}),
-                            ...(attachment.path !== undefined ? { path: attachment.path } : {}),
-                          })),
-                        }
-                      : {}),
-                  },
-                }
-              : {}),
-          }
-        : undefined,
+  protectedHumanTurnDisplayInputSchema.transform((display): ProtectedHumanTurnDisplay | undefined =>
+    display
+      ? {
+          ...(display.messageId !== undefined ? { messageId: display.messageId } : {}),
+          ...(display.snapshot
+            ? {
+                snapshot: {
+                  content: display.snapshot.content,
+                  ...(display.snapshot.attachments !== undefined
+                    ? {
+                        attachments: display.snapshot.attachments.map((attachment) => ({
+                          kind: attachment.kind,
+                          label: attachment.label,
+                          ...(attachment.placement !== undefined
+                            ? { placement: attachment.placement }
+                            : {}),
+                          ...(attachment.content !== undefined
+                            ? { content: attachment.content }
+                            : {}),
+                          ...(attachment.path !== undefined ? { path: attachment.path } : {}),
+                        })),
+                      }
+                    : {}),
+                },
+              }
+            : {}),
+        }
+      : undefined,
   )
 
 export const mainWindowNavigationSchema = z.object({

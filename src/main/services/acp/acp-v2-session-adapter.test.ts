@@ -275,6 +275,36 @@ describe('v2 session adapter', () => {
     assert.equal(idle.stopReason, 'end_turn')
   })
 
+  it('merges partial context measurements within a session and forgets cleared fields', () => {
+    const adapter = createV2SessionAdapter()
+    const usage = (patch: { used?: number | null; size?: number | null }): StreamChunk[] =>
+      adapter.apply({ sessionUpdate: 'usage_update', ...patch }).chunks
+    const expected = (used: number, size: number, ratio: number): StreamChunk[] => [
+      {
+        type: 'context_pressure',
+        contextWindow: size,
+        conversationBudget: size,
+        conversationTokens: used,
+        fillRatio: ratio,
+        source: 'agent-reported',
+      },
+    ]
+    assert.deepEqual(usage({ size: 100 }), [])
+    assert.deepEqual(usage({ used: 25 }), expected(25, 100, 0.25))
+    assert.deepEqual(usage({}), [])
+    assert.deepEqual(usage({ size: 50 }), expected(25, 50, 0.5))
+    assert.deepEqual(usage({ used: null }), [])
+    assert.deepEqual(usage({ size: 200 }), [])
+    assert.deepEqual(usage({ used: 0 }), expected(0, 200, 0))
+    assert.deepEqual(usage({ size: null }), [])
+    assert.deepEqual(usage({ used: 12 }), [])
+    assert.deepEqual(usage({ size: 0 }), expected(12, 0, 0))
+    assert.deepEqual(
+      createV2SessionAdapter().apply({ sessionUpdate: 'usage_update', used: 30 }).chunks,
+      [],
+    )
+  })
+
   it('carries the agent-reported context window through unchanged from v1', () => {
     const adapter = createV2SessionAdapter()
     const applied = adapter.apply({ sessionUpdate: 'usage_update', used: 250, size: 1000 })

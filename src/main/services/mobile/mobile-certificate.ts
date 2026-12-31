@@ -120,13 +120,11 @@ export function mobileCertificate(
   const ip = ipBytes(address)
   // The certificate may vouch only for RFC1918 literals. The listener makes
   // the same check independently before it binds.
-  if (
-    !(
-      ip[0] === 10 ||
-      (ip[0] === 172 && (ip[1] ?? 0) >= 16 && (ip[1] ?? 0) <= 31) ||
-      (ip[0] === 192 && ip[1] === 168)
-    )
-  ) {
+  if (!(
+    ip[0] === 10 ||
+    (ip[0] === 172 && (ip[1] ?? 0) >= 16 && (ip[1] ?? 0) <= 31) ||
+    (ip[0] === 192 && ip[1] === 168)
+  )) {
     throw new Error('Mobile Companion requires an RFC1918 address')
   }
   mkdirSync(directory, { recursive: true, mode: 0o700 })

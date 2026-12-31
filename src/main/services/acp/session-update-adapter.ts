@@ -374,6 +374,8 @@ function sessionUpdateToStreamChunk(update: SessionUpdate): StreamChunk | null {
     // rather than through the fall-through so the intent is on the record.
     case 'current_mode_update':
       return null
+    // Suggestions and cursors have no display chunk. Token totals are not
+    // interchangeable with the context-window measurement in usage_update.
     // Copse owns the submitted user message, slash-command registry, and thread
     // title/activity metadata. Re-emitting these agent mirrors would duplicate
     // or override the host-owned state. Config options are refreshed directly
@@ -382,6 +384,9 @@ function sessionUpdateToStreamChunk(update: SessionUpdate): StreamChunk | null {
     case 'available_commands_update':
     case 'config_option_update':
     case 'session_info_update':
+    case 'prompt_suggestions_update':
+    case 'cursor_update':
+    case 'token_usage':
       return null
     // Copse advertises neither plan entities, notices, compaction, child sessions,
     // nor session-message capability, so receiving them is non-conforming. Notice
@@ -480,9 +485,12 @@ function normalizeContentBlock(content: ContentBlock): AcpContentBlock {
   }
 }
 
-/** Preserve replacement order across standard, diff, and terminal tool content. */
-function normalizeToolCallContent(content: ToolCallContent[]): AcpToolCallContent[] {
-  return content.map((item): AcpToolCallContent => {
+function normalizeToolCallContent(content: ToolCallContent[]): AcpToolCallContent[] | undefined {
+  // Child sessions are not negotiated. A reference alone must not erase
+  // previous output, but an explicitly empty replacement still clears it.
+  const visible = content.filter((item) => item.type !== 'session')
+  if (content.length > 0 && visible.length === 0) return undefined
+  return visible.map((item): AcpToolCallContent => {
     switch (item.type) {
       case 'content':
         return { type: 'content', content: normalizeContentBlock(item.content) }

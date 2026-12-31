@@ -230,10 +230,8 @@ describe('run_shell unsandboxed retry of a piped command (pipefail)', () => {
         })
       },
     )
-    mock.method(
-      SandboxManager.getSandboxViolationStore(),
-      'getViolationsForCommand',
-      (c: string) => (attempts.has(c) ? [{ line: violationLine, timestamp: new Date() }] : []),
+    mock.method(SandboxManager.getSandboxViolationStore(), 'getViolationsForCommand', (c: string) =>
+      attempts.has(c) ? [{ line: violationLine, timestamp: new Date() }] : [],
     )
     setProjectSandboxEnabled(true)
     cleanups.push(() => {

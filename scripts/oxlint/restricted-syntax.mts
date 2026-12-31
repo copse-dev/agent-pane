@@ -7,6 +7,8 @@
  * one visitor and the selectors in `.oxlintrc.json` stay byte-identical to `eslint.config.mjs`.
  */
 
+import { typedDestructure } from './typed-destructure.mts'
+
 interface Restriction {
   readonly selector: string
   readonly message: string
@@ -44,5 +46,8 @@ const restrictedSyntax = {
 
 export default {
   meta: { name: 'copse' },
-  rules: { 'restricted-syntax': restrictedSyntax },
+  rules: {
+    'restricted-syntax': restrictedSyntax,
+    'no-unused-destructure-type-properties': typedDestructure,
+  },
 }
