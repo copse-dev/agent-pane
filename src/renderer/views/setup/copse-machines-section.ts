@@ -82,10 +82,13 @@ export function mayStillBillText(
  */
 export function consoleText(
   machine: Pick<CopseMachineView, 'id' | 'provider' | 'scaleway'>,
+  expired = false,
 ): string | null {
   if (machine.provider !== 'scaleway') return null
   const zone = machine.scaleway?.zone
-  return `Copse deletes it only while Copse is open. To stop the charge without Copse, delete the server copse-m-${machine.id}${zone ? ` in ${zone}` : ''}, with its IP and volume, in Scaleway's console.`
+  const server = `copse-m-${machine.id}${zone ? ` in ${zone}` : ''}`
+  if (expired) return `Server in Scaleway's console: ${server}.`
+  return `Copse deletes it only while Copse is open. To stop the charge without Copse, delete the server ${server}, with its IP and volume, in Scaleway's console.`
 }
 
 export function machineTitle(machine: CopseMachineView): string {
@@ -199,7 +202,8 @@ export function limitsText(
     return `Made before machines stopped on their own: it runs until you stop it. Start a new one to get the limits · ${cost}`
   }
   if (ended(machine, now)) {
-    if (cloud) return `Reached its end time. Copse deletes it while Copse is open · ${cost}`
+    if (cloud)
+      return 'Expired. Copse keeps this machine if it can’t recover its thread work. Retained disks and IPs can still incur charges.'
     return `Reached its end time and stopped. Its files stay on it until you tear it down · ${cost}`
   }
   const idleMinutes = machine.idleMinutes ?? 240
@@ -278,7 +282,7 @@ export function createCopseMachinesSection(
 
   const row = (machine: CopseMachineView, view: CopseMachinesView, now: number): HTMLElement => {
     const state = machineStateText(machine, view.docker)
-    const where = consoleText(machine)
+    const where = consoleText(machine, ended(machine, now))
     const actions = el('div', { class: 'provider-actions' })
     if (!view.enabled) {
       // Stop and Start need the switch; Tear down does not.

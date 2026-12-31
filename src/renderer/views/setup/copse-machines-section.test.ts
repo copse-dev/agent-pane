@@ -124,9 +124,19 @@ describe('Copse machine row text on Scaleway', () => {
       limitsText({ ...machine, state: 'running', idleMinutes: 240, endsAt: 25 * hour }, 3 * hour),
       /in 22 h 0 min at the latest · About €0\.040 an hour/,
     )
-    assert.match(
+  })
+
+  it('warns that an expired Scaleway machine can be retained and still cost money', () => {
+    assert.equal(
       limitsText({ ...machine, state: 'stopped', idleMinutes: 240, endsAt: hour }, 3 * hour),
-      /Copse deletes it while Copse is open/,
+      'Expired. Copse keeps this machine if it can’t recover its thread work. Retained disks and IPs can still incur charges.',
+    )
+    assert.equal(
+      consoleText(
+        { id: 'abcdef123456', provider: 'scaleway', scaleway: { zone: 'fr-par-2' } },
+        true,
+      ),
+      "Server in Scaleway's console: copse-m-abcdef123456 in fr-par-2.",
     )
   })
 

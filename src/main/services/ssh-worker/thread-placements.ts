@@ -393,7 +393,7 @@ async function tellOf(
 }
 
 /**
- * A machine is going away (torn down, or swept past its lifetime): bring its
+ * A machine is being explicitly torn down: bring its
  * threads back while it can still be reached, and let go of any that cannot
  * come back, so no thread is left placed on a machine that no longer exists.
  * Each keeps this computer's copy up to its last copy back, and each is told
@@ -446,6 +446,39 @@ export async function releasePlacedThreads(
       )
     })
   }
+}
+
+/**
+ * Automatic deletion has no consent to let a thread go. Require successful
+ * hand-back and check durable placements again, including any copy someone
+ * previously left on the machine. No handler or a refused transfer is not
+ * proof that the latest work is safe to delete.
+ */
+export async function recoverExpiredPlacedThreads(hostId: string): Promise<boolean> {
+  const stillPlaced = (): boolean => threadPlacements().some((entry) => entry.hostId === hostId)
+  if (stillPlaced()) {
+    if (bringBackFrom === null) return false
+    const outcomes = await bringBackFrom(hostId, { letGo: false })
+    for (const outcome of outcomes) {
+      if (outcome.result.ok && !outcome.letGo)
+        await tellOf(
+          outcome,
+          withNotice(
+            `Copse brought this thread back from ${machineName(hostId)} before the machine went away.`,
+            outcome.result.notice,
+          ),
+          (line): void => {
+            console.warn(line)
+          },
+        )
+    }
+    if (outcomes.length === 0 || outcomes.some((outcome) => !outcome.result.ok || outcome.letGo))
+      return false
+  }
+  return (
+    !stillPlaced() &&
+    !parseLeftOn(storageGet(THREAD_LEFT_ON_KEY)).some((entry) => entry.hostId === hostId)
+  )
 }
 
 /** Threads come back from a machine this long before its end time, while it still runs. */
