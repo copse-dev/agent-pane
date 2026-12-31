@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { withNativeConfirmationQueue } from '../services/native-human-confirmation.ts'
 import { nativeConfirmationPages } from '../services/native-confirmation-pages.ts'
 import { ConfirmationPresentation } from '../services/protected-confirmation-gate.ts'
-import { claimProtectedOverlay } from './protected-overlay-lease.ts'
+import { claimProtectedOverlay, type OverlayOwner } from './protected-overlay-lease.ts'
 
 export interface ProtectedChoice {
   id: string
@@ -28,7 +28,7 @@ const PRESENTATION_TIMEOUT_MS = 10_000
 
 interface PendingConfirmation {
   view: WebContentsView
-  owner: BrowserWindow
+  owner: OverlayOwner
   resolve: (selected: string | null) => void
   page: number
   pages: string[]

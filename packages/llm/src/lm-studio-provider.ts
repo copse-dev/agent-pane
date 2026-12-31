@@ -9,6 +9,7 @@ import {
   type LLMPredictionFragment,
   type LLMRespondOpts,
   type LLMTool as LMStudioTool,
+  type LLMToolUseSetting,
   type OngoingPrediction,
   type PredictionResult,
 } from '@lmstudio/sdk'
@@ -31,9 +32,11 @@ import type {
 } from './wire-types.ts'
 import { isRecord } from '@copse/std/unknown-value.ts'
 
-type RespondOptions = Pick<
+// Copse needs a single prediction with tool requests reported to its own
+// approval loop. The SDK recommends act() for tool execution, which would
+// put the loop in LM Studio. Keep the typed, prediction-only wire contract.
+type RespondOptions = { rawTools?: LLMToolUseSetting } & Pick<
   LLMRespondOpts,
-  | 'rawTools'
   | 'toolChoice'
   | 'signal'
   | 'onPredictionFragment'
