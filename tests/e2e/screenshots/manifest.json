@@ -1290,12 +1290,12 @@
       "bytes": 346712
     },
     "canvas-artefact-promoted.png": {
-      "sha256": "925440606b7c751a820e32b8bf5234bc97a47fe4a83dff0735910b3608c78289",
-      "bytes": 322246
+      "sha256": "388b3e76c276d56963f7e65dc63925bf3db5af62735a444b672ec5c9cafa894a",
+      "bytes": 322952
     },
     "canvas-artefact-refresh.png": {
-      "sha256": "c83439fc54209c5e158555eabcbd6742f884e7f481d244aece1cf212baebe59f",
-      "bytes": 288287
+      "sha256": "37864913d1fbdb48dd4bacb20766281a2e4c238f518682add60885d7b1ee13db",
+      "bytes": 287162
     },
     "canvas-background-thread-focus.png": {
       "sha256": "eb07912661a77fe4cda36bf0820644410336184a852b4fca86f3e4c90cc1d29f",
@@ -2538,8 +2538,8 @@
       "bytes": 550286
     },
     "host-read-tool-cards.png": {
-      "sha256": "84e6211b6e95ca5de97868b3a487c40b51cbf9da3a2703cad3be50dd7bac959d",
-      "bytes": 352508
+      "sha256": "d17f082c7dae805cc4b6cd82c99c518ad0457811c85dd59f66bc645ea199b853",
+      "bytes": 351742
     },
     "image-description-draft.png": {
       "sha256": "e3867ed6e75c287a2514c1e5369c1bf84041d0226a6bf63cbd7e0916c2365fd1",
@@ -4949,6 +4949,10 @@
       "sha256": "cd951720954bbacbd00e9a9e2ee8a5f857f32d20fffb032b24d4410328cf4056",
       "bytes": 57666
     },
+    "settings-copse-machines-scaleway-expired.png": {
+      "sha256": "ca2b59906006e29c7eaaa97dff2157ec65c910bd13a5dfbffbb009c4a0275a2a",
+      "bytes": 59062
+    },
     "settings-copse-machines-scaleway-narrow.png": {
       "sha256": "411557f5380d88eb837c3aee183b650e536b28578e92775279f29718361b8398",
       "bytes": 48772
@@ -6570,8 +6574,8 @@
       "bytes": 141942
     },
     "thread-switch-running-bottom.png": {
-      "sha256": "84a180723cd6100e930c327e4b73fc8221218f67483114234c4b668283f8b0dc",
-      "bytes": 342743
+      "sha256": "e7eb51be74f5bc5dabc17867ce4381ba8f000c31ee372327e2e6e8525ec59b0c",
+      "bytes": 341621
     },
     "thread-unread-completion-dot.png": {
       "sha256": "48aa79597cdd2b3b934ac76bb6bb92c66d18c11ffad6af3476fd76fd348644de",
