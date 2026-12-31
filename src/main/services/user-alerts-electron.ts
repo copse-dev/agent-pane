@@ -224,11 +224,13 @@ export function createElectronUserAlertSender(
         notification.on('click', () => {
           forget()
           const target = alertClickOwner(win, threadId, promptTarget, BrowserWindow.getAllWindows())
-          void openUserAlertTarget(target.owner, fallbackWindow, target.threadId).catch(
-            (error: unknown) => {
-              console.warn('[alerts] could not open the notification thread:', error)
-            },
-          )
+          void openUserAlertTarget<AlertClickWindow>(
+            target.owner,
+            fallbackWindow,
+            target.threadId,
+          ).catch((error: unknown) => {
+            console.warn('[alerts] could not open the notification thread:', error)
+          })
         })
         notification.on('close', forget)
         notification.on('failed', forget)

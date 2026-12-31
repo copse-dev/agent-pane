@@ -55,7 +55,7 @@ export interface EgressProxy {
 }
 
 async function resolveAll(host: string): Promise<string[]> {
-  const answers = await lookup(host, { all: true, verbatim: true })
+  const answers = await lookup(host, { all: true, order: 'verbatim' })
   return answers.map((answer) => answer.address)
 }
 
