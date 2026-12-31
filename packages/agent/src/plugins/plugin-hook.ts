@@ -11,7 +11,7 @@ export const zPluginHookRegistrations = z
   .array(zPluginHookRegistration)
   .max(1_000)
   .refine((hooks) => new Set(hooks.map((hook) => hook.id)).size === hooks.length, {
-    message: 'Plugin hook ids must be unique.',
+    error: 'Plugin hook ids must be unique.',
   })
 
 export type PluginHookRegistration = z.infer<typeof zPluginHookRegistration>

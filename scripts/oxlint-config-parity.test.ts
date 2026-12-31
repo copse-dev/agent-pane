@@ -1,7 +1,9 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 import { ESLint } from 'eslint'
@@ -90,9 +92,19 @@ const EXTENSION_RULES_AS_CORE = new Set([
   'no-useless-constructor',
 ])
 
+/**
+ * The type-aware backend oxlint runs (pnpm installs a `.CMD` shim on Windows).
+ * The platform only picks the setup path; every host asserts the same findings.
+ */
+function tsgolintBin(): string {
+  return resolve('node_modules/.bin', process.platform === 'win32' ? 'tsgolint.CMD' : 'tsgolint')
+}
+
 /** An ESLint rule id as oxlint names it. */
 function oxlintName(eslintRule: string): string {
   if (eslintRule === 'no-restricted-syntax') return 'copse/restricted-syntax'
+  if (eslintRule === '@typescript-eslint/no-unused-destructure-type-properties')
+    return 'copse/no-unused-destructure-type-properties'
   const typed = /^@typescript-eslint\/(.+)$/.exec(eslintRule)?.[1]
   if (typed === undefined) return eslintRule
   return EXTENSION_RULES_AS_CORE.has(typed) ? typed : `typescript/${typed}`
@@ -346,6 +358,73 @@ describe('.oxlintrc.json mirrors eslint.config.mjs', () => {
       }
     })
   }
+
+  it('reports both typed findings from Oxlint and accepts their corrected forms', (t) => {
+    const fixture = mkdtempSync(join(tmpdir(), 'copse-typed-rules-'))
+    t.after(() => {
+      rmSync(fixture, { recursive: true, force: true })
+    })
+    writeFileSync(
+      join(fixture, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: { strict: true, noEmit: true, types: [], target: 'ESNext' },
+        include: ['*.ts'],
+      }),
+    )
+    writeFileSync(
+      join(fixture, 'bad.ts'),
+      `
+      export function readPair({ left }: { left: string; right: number }): string {
+        return left
+      }
+      export class Point { x = 0 }
+      export const point: Point = { x: 1 }
+    `,
+    )
+    writeFileSync(
+      join(fixture, 'good.ts'),
+      `
+      export function readPair({ left, right }: { left: string; right: number }): string {
+        return left + String(right)
+      }
+      export class Point { x = 0 }
+      export const point: Point = new Point()
+    `,
+    )
+    const run = spawnSync(
+      process.execPath,
+      [
+        resolve('node_modules/oxlint/bin/oxlint'),
+        '--type-aware',
+        '--format=json',
+        '--config',
+        resolve('.oxlintrc.json'),
+        'bad.ts',
+        'good.ts',
+      ],
+      {
+        cwd: fixture,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          OXLINT_TSGOLINT_PATH: tsgolintBin(),
+        },
+      },
+    )
+    assert.equal(run.status, 1, run.stderr + run.stdout)
+    const schema = z.object({
+      number_of_files: z.literal(2),
+      diagnostics: z.array(
+        z.object({ code: z.string(), severity: z.literal('error'), filename: z.literal('bad.ts') }),
+      ),
+    })
+    const parsed = safeJsonParse(run.stdout, decodeWithSchema(schema))
+    assert.ok(parsed, run.stdout)
+    assert.deepEqual(parsed.diagnostics.map((d) => d.code).sort(), [
+      'copse(no-unused-destructure-type-properties)',
+      'typescript(no-unsafe-class-instance-assignment)',
+    ])
+  })
 
   it('ignores the same paths', async () => {
     const module: unknown = await import(pathToFileURL(resolve('eslint.config.mjs')).href)

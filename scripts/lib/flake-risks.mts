@@ -614,13 +614,11 @@ function helperDelay(
   call: ts.CallExpression,
   bindings: Bindings,
 ): SleepDelay | null {
-  if (
-    !(
-      ts.isFunctionDeclaration(helper) ||
-      ts.isArrowFunction(helper) ||
-      ts.isFunctionExpression(helper)
-    )
-  )
+  if (!(
+    ts.isFunctionDeclaration(helper) ||
+    ts.isArrowFunction(helper) ||
+    ts.isFunctionExpression(helper)
+  ))
     return null
   const inner = returnedSleep(helper, bindings)
   if (!inner) return null

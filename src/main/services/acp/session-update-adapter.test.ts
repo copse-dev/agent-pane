@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import type { SessionUpdate } from '@agentclientprotocol/sdk/unstable'
+import type { SessionUpdate, ToolCallContent } from '@agentclientprotocol/sdk/unstable'
 import type { StreamChunk } from '@shared/types'
 import {
   createAgentUpdateTranslator,
@@ -1024,6 +1024,26 @@ describe('sessionUpdateToStreamChunks (client role)', () => {
       availableCommands: [],
     }
     assert.deepEqual(sessionUpdateToStreamChunks(update), [])
+  })
+
+  it('ignores unsupported session metadata without inventing transcript events', () => {
+    const updates: SessionUpdate[] = [
+      { sessionUpdate: 'prompt_suggestions_update', suggestions: [] },
+      { sessionUpdate: 'cursor_update', cursorId: 'cursor' },
+      { sessionUpdate: 'token_usage', usage: { totalTokens: 8 } },
+    ]
+    for (const update of updates) assert.deepEqual(sessionUpdateToStreamChunks(update), [])
+  })
+
+  it('keeps visible tool content in order without exposing unnegotiated session references', () => {
+    const patch = (content: ToolCallContent[]): StreamChunk[] =>
+      sessionUpdateToStreamChunks({ sessionUpdate: 'tool_call_update', toolCallId: 't', content })
+    const child: ToolCallContent = { type: 'session', sessionId: 'child' }
+    const text: ToolCallContent = { type: 'content', content: { type: 'text', text: 'before' } }
+    const terminal: ToolCallContent = { type: 'terminal', terminalId: 'term' }
+    assert.deepEqual(patch([child]), [])
+    assert.deepEqual(patch([text, child, terminal]), patch([text, terminal]))
+    assert.equal(patch([]).length, 1)
   })
 
   it('does not leak unnegotiated child-session updates into the main transcript', () => {

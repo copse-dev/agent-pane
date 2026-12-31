@@ -35,7 +35,7 @@ export const getCiStatusTool = defineTool({
         ),
     })
     .refine((args) => args.pr_number === undefined || args.branch === undefined, {
-      message: 'Choose either branch or pr_number.',
+      error: 'Choose either branch or pr_number.',
     }),
   execute: async ({ pr_number, branch }, _signal) => {
     const status = await getInteractiveCiStatus(pr_number, getAgentExecutionRoot(), branch)

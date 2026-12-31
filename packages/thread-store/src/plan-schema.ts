@@ -100,7 +100,7 @@ export const planCommentSchema = z.object({
       start: z.number().int().nonnegative(),
       end: z.number().int().nonnegative(),
     })
-    .refine((a) => a.end >= a.start, { message: 'anchor.end must be >= anchor.start' })
+    .refine((a) => a.end >= a.start, { error: 'anchor.end must be >= anchor.start' })
     .optional(),
 })
 export type PlanComment = z.infer<typeof planCommentSchema>

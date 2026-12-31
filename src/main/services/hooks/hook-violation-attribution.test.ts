@@ -43,10 +43,8 @@ describe('hook sandbox violation attribution', () => {
     const denial = [
       { line: 'sh(1) deny(1) file-write-create /Users/x/.claude/log', timestamp: new Date() },
     ]
-    mock.method(
-      SandboxManager.getSandboxViolationStore(),
-      'getViolationsForCommand',
-      (c: string) => (c === command || c === attempts[0] ? denial : []),
+    mock.method(SandboxManager.getSandboxViolationStore(), 'getViolationsForCommand', (c: string) =>
+      c === command || c === attempts[0] ? denial : [],
     )
     setProjectSandboxEnabled(true)
     cleanups.push(() => {

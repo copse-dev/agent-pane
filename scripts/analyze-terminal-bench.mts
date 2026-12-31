@@ -155,6 +155,12 @@ const baseURL = nonEmptyStringOr(
 )
 const maxInputChars = positiveIntEnv('BENCH_ANALYST_MAX_INPUT_CHARS', DEFAULT_MAX_INPUT_CHARS)
 const maxOutputTokens = positiveIntEnv('BENCH_ANALYST_MAX_OUTPUT_TOKENS', 4_096)
+// First-party Chat Completions uses a completion budget. Compatible endpoints
+// (including the fleet default) still expect the original output-token field.
+const tokenLimit =
+  new URL(baseURL).hostname === 'api.openai.com'
+    ? { max_completion_tokens: maxOutputTokens }
+    : { max_tokens: maxOutputTokens }
 const client = new OpenAI({ apiKey, baseURL })
 const plan: AnalysisPlanEntry[] = []
 
@@ -171,7 +177,7 @@ The prompt_patch is injected once before the original task. Nudges are retained 
       },
       { role: 'user', content: input },
     ],
-    max_tokens: maxOutputTokens,
+    ...tokenLimit,
   })
   const raw = response.choices[0]?.message.content
   if (!raw) throw new Error(`Analyst ${model} returned no content for ${trial.taskName}.`)

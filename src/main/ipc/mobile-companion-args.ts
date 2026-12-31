@@ -5,7 +5,7 @@ import { z } from 'zod'
 export const mobileDeviceAccessArgsSchema = z
   .tuple([z.uuid(), z.enum(['read', 'control']), z.boolean().optional()])
   .refine(([, access, rootTrusted]) => access !== 'control' || rootTrusted === true, {
-    message: 'Confirm that the Copse Local Root is installed and trusted on this phone',
+    error: 'Confirm that the Copse Local Root is installed and trusted on this phone',
   })
 
 // A pairing that arrived over this Mac's publicly trusted name needs no

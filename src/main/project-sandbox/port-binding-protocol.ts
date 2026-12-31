@@ -48,7 +48,7 @@ const overlaySchema = z
   .refine(
     (overlay) =>
       overlay.enableWeakerNetworkIsolation !== true || !overlay.network.allowLocalBinding,
-    { message: 'trust evaluation is only for a scoped public-host network' },
+    { error: 'trust evaluation is only for a scoped public-host network' },
   )
 
 /** Only Main's gate and token resolver populate this separate authority field.
@@ -100,7 +100,7 @@ const requestSchema = z
       }
       return true
     },
-    { message: 'scoped Git credentials require their dedicated validated network plan' },
+    { error: 'scoped Git credentials require their dedicated validated network plan' },
   )
 
 export type PortBindingRequest = z.infer<typeof requestSchema>

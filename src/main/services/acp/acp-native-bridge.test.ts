@@ -198,42 +198,10 @@ function worktreeContext(threadId: string, root: string): ThreadExecutionContext
   }
 }
 
-// SDK HTTP transports declare sessionId as string | undefined, which conflicts
-// with Transport's optional string under exactOptionalPropertyTypes. Forward
-// the stateless connection without that property, retaining live callbacks.
 function testHttpTransport(bridge: AcpNativeBridge): Transport {
-  const http = new StreamableHTTPClientTransport(new URL(bridge.url), {
+  return new StreamableHTTPClientTransport(new URL(bridge.url), {
     requestInit: { headers: { authorization: `Bearer ${bridge.token}` } },
   })
-  const transport: Transport = {
-    start: () => http.start(),
-    send: (message, options) => http.send(message, options),
-    close: () => http.close(),
-    setProtocolVersion: (version) => {
-      http.setProtocolVersion(version)
-    },
-  }
-  Object.defineProperties(transport, {
-    onclose: {
-      get: () => http.onclose,
-      set: (callback: () => void) => {
-        http.onclose = callback
-      },
-    },
-    onerror: {
-      get: () => http.onerror,
-      set: (callback: (error: Error) => void) => {
-        http.onerror = callback
-      },
-    },
-    onmessage: {
-      get: () => http.onmessage,
-      set: (callback: NonNullable<Transport['onmessage']>) => {
-        http.onmessage = callback
-      },
-    },
-  })
-  return transport
 }
 
 async function rpc(

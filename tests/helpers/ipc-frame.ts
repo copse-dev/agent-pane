@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events'
 import type { WebFrameMain } from 'electron'
 
 /** Identity-only double; fail if a sender gate starts inspecting frame content. */
-export function ipcFrame(parent: WebFrameMain | null = null): WebFrameMain {
+export function ipcFrame(parent: WebFrameMain | null = null): Readonly<WebFrameMain> {
   const unused = (): never => {
     throw new Error('sender checks must use identity only')
   }

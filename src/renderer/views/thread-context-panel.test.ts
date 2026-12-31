@@ -680,10 +680,7 @@ test('Context discards permissions returned for a thread that is no longer activ
     },
     security: {
       ...base.security,
-      getContextPermissions: (
-        _projectId: string,
-        id: string,
-      ): Promise<ContextPermissionSnapshot> =>
+      getContextPermissions: (_projectId: string, id: string): Promise<ContextPermissionSnapshot> =>
         id === first
           ? firstPermissions
           : Promise.resolve({

@@ -85,6 +85,8 @@ export interface V2SessionAdapter {
 
 export function createV2SessionAdapter(): V2SessionAdapter {
   const seenToolCalls = new Set<string>()
+  let contextSize: number | null = null
+  let contextUsed: number | null = null
 
   return {
     apply(update: SessionUpdate): V2Applied {
@@ -181,16 +183,20 @@ export function createV2SessionAdapter(): V2SessionAdapter {
       }
 
       if (SessionUpdateGuards.isUsageUpdate(update)) {
-        // Unchanged from v1: the agent reports its own context directly, so the
-        // same live context-pressure chunk carries it.
+        // v2 reports independent patches. Omission retains a measurement and
+        // null clears it. Never report a partial pair as a fresh context reading.
+        if (update.size === undefined && update.used === undefined) return NOTHING
+        if (update.size !== undefined) contextSize = update.size
+        if (update.used !== undefined) contextUsed = update.used
+        if (contextSize === null || contextUsed === null) return NOTHING
         return {
           chunks: [
             {
               type: 'context_pressure',
-              contextWindow: update.size,
-              conversationBudget: update.size,
-              conversationTokens: update.used,
-              fillRatio: update.size > 0 ? update.used / update.size : 0,
+              contextWindow: contextSize,
+              conversationBudget: contextSize,
+              conversationTokens: contextUsed,
+              fillRatio: contextSize > 0 ? contextUsed / contextSize : 0,
               source: 'agent-reported',
             },
           ],

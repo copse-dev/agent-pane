@@ -110,7 +110,7 @@ export const acpAgentConfigSchema = z.object({
               .min(1)
               .max(1024)
               .refine((p) => !p.startsWith('/') && !p.split('/').includes('..'), {
-                message: 'homeDirs entries must be home-relative without ..',
+                error: 'homeDirs entries must be home-relative without ..',
               }),
           )
           .max(32)
@@ -122,7 +122,7 @@ export const acpAgentConfigSchema = z.object({
               .min(2)
               .max(1024)
               .refine((p) => p.startsWith('/') && !p.split('/').includes('..'), {
-                message: 'scratchPaths entries must be absolute without ..',
+                error: 'scratchPaths entries must be absolute without ..',
               }),
           )
           .max(16)

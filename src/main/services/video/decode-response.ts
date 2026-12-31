@@ -34,7 +34,7 @@ const success = z
           item.signature.length ===
           signatureLength(signatureGridFor(result.frameWidth, result.frameHeight)),
       ),
-    { message: 'Frame signature does not match the decoded dimensions' },
+    { error: 'Frame signature does not match the decoded dimensions' },
   )
 
 const failure = z.strictObject({
