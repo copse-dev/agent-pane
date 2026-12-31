@@ -33,7 +33,7 @@ import {
 } from './model-options.ts'
 import { mountModelSelectPicker, type ModelSelectPicker } from './model-picker.ts'
 import { createOverlayDialog, type OverlayDialog } from './dialog-shell.ts'
-import { showErrorToast, showToast } from './toast.ts'
+import { showErrorToast, showToast, showWorkspaceRefreshError } from './toast.ts'
 
 /**
  * Run the active thread unattended inside a disposable container
@@ -1284,7 +1284,7 @@ export function mountContainerRunControl(
         renderDialog()
       })
       .catch((error: unknown) => {
-        showErrorToast('Could not read the container run', error)
+        showWorkspaceRefreshError('Could not read the container run', error)
       })
   }
 

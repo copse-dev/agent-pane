@@ -1,7 +1,7 @@
 import type { ApiClient } from '../../preload/api.d.ts'
 import type { GuardedYoloState } from '@shared/types/guarded-yolo.ts'
 import { el } from '../dom/helpers.ts'
-import { showErrorToast } from './toast.ts'
+import { showErrorToast, showWorkspaceRefreshError } from './toast.ts'
 
 const OFF_STATE = (threadId: string): GuardedYoloState => ({
   threadId,
@@ -83,7 +83,7 @@ export function mountGuardedYoloControl(
         if (sequence === refreshSequence) update(state)
       })
       .catch((error: unknown) => {
-        showErrorToast('Could not read Guarded YOLO state', error)
+        showWorkspaceRefreshError('Could not read Guarded YOLO state', error)
       })
   }
 

@@ -1,7 +1,7 @@
 import '../../../tests/setup-dom.ts'
 import { describe, it, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { showToast, showErrorToast } from './toast.ts'
+import { showToast, showErrorToast, showWorkspaceRefreshError } from './toast.ts'
 import { qsRequired } from '../dom/helpers.ts'
 
 afterEach(() => {
@@ -124,5 +124,43 @@ describe('toast (#119 surface IPC errors)', () => {
     showErrorToast('Unexpected error', new ErrorEvent('error', { message: 'Worker boom' }))
     showErrorToast('Unexpected error', new ErrorEvent('error', { message: 'Worker boom' }))
     assert.equal(document.querySelectorAll('.toast-error').length, 1)
+  })
+})
+
+describe('passive refreshes during a project switch', () => {
+  it('shows one recovery action for the failed selection across independently rejected reads', () => {
+    for (const prefix of ['Container', 'Mode', 'Pull requests', 'SSH', 'SSH']) {
+      showWorkspaceRefreshError(
+        prefix,
+        new Error(
+          "Error invoking remote method 'workspace:set': Error: Workspace root does not exist: /moved",
+        ),
+      )
+    }
+    assert.deepEqual(
+      [...document.querySelectorAll('.toast-error')].map((toast) => toast.textContent),
+      ['Could not open project: The folder is missing. Relocate it from the sidebar.'],
+    )
+  })
+
+  it('keeps different selection failures and errors from actual service calls distinct', () => {
+    const wrapped = "Error invoking remote method 'workspace:set': Error: Connection lost"
+    showWorkspaceRefreshError('SSH', new Error(wrapped))
+    showWorkspaceRefreshError(
+      'Container',
+      new Error("Error invoking remote method 'workspace:set': Error: Permission denied"),
+    )
+    const service = "Error invoking remote method 'container:get-run': " + wrapped
+    showWorkspaceRefreshError('Container', new Error(service))
+    showWorkspaceRefreshError('Mode', new Error('Unavailable'))
+    assert.deepEqual(
+      [...document.querySelectorAll('.toast-error')].map((toast) => toast.textContent),
+      [
+        'Could not open project: Connection lost',
+        'Could not open project: Permission denied',
+        'Container: ' + service,
+        'Mode: Unavailable',
+      ],
+    )
   })
 })

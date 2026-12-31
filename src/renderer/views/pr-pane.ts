@@ -10,6 +10,7 @@ import {
 } from '../dom/icons.ts'
 import { paneMaximizeButton } from './pane-maximize-button.ts'
 import { setTooltip } from '../dom/tooltip.ts'
+import { showWorkspaceRefreshError } from './toast.ts'
 import { prHasMergeConflicts } from '../dom/pr-status.ts'
 import { setInlineStatus } from '../dom/inline-status.ts'
 import { paneLoadingRow } from '../dom/pane-loading.ts'
@@ -1583,7 +1584,9 @@ export function mountPrPane(
   function syncWatch(): void {
     // Cadence lives in main (`github-list-watch.ts`) so a pop-out and the main
     // window share one timer, plus the process-wide HTTP/TTL caches.
-    void api.gh.setListWatch(prsModeActive(store), otherLoaded)
+    void api.gh.setListWatch(prsModeActive(store), otherLoaded).catch((error: unknown) => {
+      showWorkspaceRefreshError('Could not update pull request watching', error)
+    })
   }
 
   type RefreshReason = 'manual' | 'poll' | 'event' | 'list'
