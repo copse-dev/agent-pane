@@ -760,7 +760,11 @@ async function runningThreadIdsOrNone(api: ApiClient): Promise<string[] | null> 
   }
 }
 
-export async function resumePendingQueues(store: AppStore, api: ApiClient): Promise<void> {
+export async function resumePendingQueues(
+  store: AppStore,
+  api: ApiClient,
+  isCurrent: () => boolean = () => true,
+): Promise<void> {
   // A crash mid-run can leave status stuck at running with no live main-process
   // run — but the main process is long-lived and may genuinely still be
   // streaming a thread the renderer is only now (re)loading (e.g. a window
@@ -775,12 +779,20 @@ export async function resumePendingQueues(store: AppStore, api: ApiClient): Prom
   // If the query fails, keep the existing idle/queue recovery, but do not
   // offer a retry: we cannot prove the old run stopped.
   const runningThreadIds = await runningThreadIdsOrNone(api)
+  if (!isCurrent()) return
   const reallyRunning = new Set(runningThreadIds ?? [])
   for (const thread of store.getState().threads) {
     // A fresh session has no open inline editors, so a persisted pause is stale.
     if (thread.queuePaused) setQueuePaused(store, thread.id, false)
     let status = thread.status
-    if (status === 'running' && !reallyRunning.has(thread.id)) {
+    // A send or retry can start while the live-run query is in flight, or
+    // still be waiting for transcript writes before reaching main. Let its
+    // dispatch settle it instead of offering another retry on a stale answer.
+    if (
+      status === 'running' &&
+      !reallyRunning.has(thread.id) &&
+      !hasPendingDispatch(store, thread.id)
+    ) {
       if (runningThreadIds !== null) {
         patchThreadAnywhere(store, thread.id, (current) => ({
           ...current,

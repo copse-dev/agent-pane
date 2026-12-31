@@ -3,9 +3,10 @@ import { afterEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createStore } from '@shared/store/store.ts'
 import type { AppStore } from '@shared/store/store.ts'
-import { createThread } from '@shared/store/thread-helpers.ts'
+import { addMessage, createThread } from '@shared/store/thread-helpers.ts'
 import type { Thread } from '@shared/types'
 import type { ApiClient } from '../../preload/api.d.ts'
+import { mountProjectsPane } from './projects-pane.ts'
 import { mountConversation } from './conversation.ts'
 import { attachThreadHydration } from '../controller/thread-hydration.ts'
 import { createFakeApi } from '../fake-api.test-support.ts'
@@ -125,6 +126,63 @@ describe('conversation hydration notice', () => {
     assert.ok(activity, 'activity row is mounted')
     assert.equal(activity.hidden, false, 'failure stops suppressing the live activity row')
     detach()
+  })
+
+  it('retries a failed transcript when the selected sidebar row is clicked again', async (t) => {
+    const store = createStore({
+      projects: [{ id: 'p', name: 'Project', path: '/project' }],
+      activeProjectId: 'p',
+      expandedProjectId: 'p',
+      workspaceRoot: '/project',
+    })
+    const id = createThread(store)
+    patchActiveThread(store, { title: 'Live run', status: 'running', messagesLoaded: false })
+    const retry = Promise.withResolvers<Thread['messages']>()
+    const reads: string[] = []
+    const api = createFakeApi()
+    api.threads.loadMessages = (projectId, threadId): Promise<Thread['messages']> => {
+      reads.push(`${projectId}:${threadId}`)
+      return reads.length === 1
+        ? Promise.reject(new Error('temporary read failure'))
+        : retry.promise
+    }
+    const sidebar = document.createElement('div')
+    const conversation = document.createElement('div')
+    document.body.append(sidebar, conversation)
+    t.after(mountProjectsPane(sidebar, store, api))
+    t.after(mountConversation(conversation, store, api))
+    t.after(attachThreadHydration(store, api))
+    const clickSelected = (): void => {
+      const row = sidebar.querySelector<HTMLElement>('.chat-row.selected')
+      assert.ok(row)
+      row.click()
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.ok(conversation.querySelector('.conversation-hydrating-failed'))
+    store.emit('threads_changed')
+    assert.equal(reads.length, 1, 'ordinary updates must not trigger retries')
+
+    clickSelected()
+    assert.deepEqual(
+      reads,
+      [`p:${id}`, `p:${id}`],
+      'the first click retries the selected transcript',
+    )
+    assert.ok(conversation.querySelector('.conversation-hydrating-running'))
+    clickSelected()
+    assert.equal(reads.length, 2, 'repeat clicks share the pending read')
+    addMessage(store, id, 'assistant', 'Streamed during retry')
+    retry.resolve([
+      { id: 'old', role: 'user', content: 'Saved prompt', toolCalls: [], createdAt: 1 },
+    ])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    assert.equal(conversation.querySelector('.conversation-hydrating'), null)
+    assert.match(conversation.textContent, /Saved prompt[\s\S]*Streamed during retry/)
+    assert.equal(store.getState().threads[0]?.status, 'running')
+    clickSelected()
+    assert.equal(reads.length, 2, 'a loaded row does not read again')
   })
 
   it('renders no notice for a hydrated thread', () => {

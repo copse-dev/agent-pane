@@ -34,10 +34,13 @@ overrides:
   minimatch: 10.2.5
   deepmerge-ts: 8.0.0
   dompurify: ^3.5.1
-  js-yaml@4: 4.3.2
+  # electron-builder (app-builder-lib) and electron-updater still request js-yaml 4.
+  # GHSA-2xrw-5p2q-h55j (>=4.0.0 <4.3.3) is fixed in 4.3.3.
+  js-yaml@4: 4.3.3
   serialize-javascript: ^7.0.7
-  # Only electron-builder and node-gyp still request tar 7.
-  tar@7: 8.0.5
+  # Only electron-builder and node-gyp still request tar 7. Follow the root tar so a
+  # bump there also moves this build-time copy (GHSA-q6pp-gp3x-fc7h, GHSA-qxp6-2fh7-hvwj).
+  tar@7: $tar
   sharp: 0.35.5
   fast-xml-parser: 5.10.1
   fast-uri: 3.1.8
@@ -49,7 +52,10 @@ overrides:
   undici@8: 8.12.3
   source-map-js@<1.2.2: 1.2.2
   body-parser@2: 2.4.0
-  node-forge: 1.4.2
+  # @anthropic-ai/sandbox-runtime requests node-forge for its proxy CA and leaf
+  # certificates. GHSA-q5xr-2c22-5qfr (<=1.4.5) and GHSA-9qhm-wq3j-j774
+  # (>=1.4.3 <1.5.0) are both fixed in 1.5.0.
+  node-forge: 1.5.0
   cross-spawn@7: 7.1.2
   # GHSA-rwwr-mcmf-whxp (plist <5.0.1) concerns plist's binary parser, which
   # 3.1.0 does not have; the audit flags 3.1.0 by version range alone.
