@@ -92,6 +92,14 @@ const EXTENSION_RULES_AS_CORE = new Set([
   'no-useless-constructor',
 ])
 
+/**
+ * The type-aware backend oxlint runs (pnpm installs a `.CMD` shim on Windows).
+ * The platform only picks the setup path; every host asserts the same findings.
+ */
+function tsgolintBin(): string {
+  return resolve('node_modules/.bin', process.platform === 'win32' ? 'tsgolint.CMD' : 'tsgolint')
+}
+
 /** An ESLint rule id as oxlint names it. */
 function oxlintName(eslintRule: string): string {
   if (eslintRule === 'no-restricted-syntax') return 'copse/restricted-syntax'
@@ -399,10 +407,7 @@ describe('.oxlintrc.json mirrors eslint.config.mjs', () => {
         encoding: 'utf8',
         env: {
           ...process.env,
-          OXLINT_TSGOLINT_PATH: resolve(
-            'node_modules/.bin',
-            process.platform === 'win32' ? 'tsgolint.CMD' : 'tsgolint',
-          ),
+          OXLINT_TSGOLINT_PATH: tsgolintBin(),
         },
       },
     )
