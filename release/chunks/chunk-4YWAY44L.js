@@ -21645,6 +21645,7 @@ function createStore(initial) {
     thread_status_changed: /* @__PURE__ */ new Set(),
     agent_activity: /* @__PURE__ */ new Set(),
     threads_changed: /* @__PURE__ */ new Set(),
+    thread_reselected: /* @__PURE__ */ new Set(),
     reviewer_input_open: /* @__PURE__ */ new Set(),
     reviewer_input_jump: /* @__PURE__ */ new Set(),
     thread_draft_changed: /* @__PURE__ */ new Set(),
@@ -23478,6 +23479,7 @@ function openNewThread(store) {
 function switchThread(store, id) {
   if (id === store.getState().activeThreadId) {
     markThreadRead(store, id);
+    store.emit("thread_reselected", id);
     return;
   }
   store.emit("composer_draft_flush");
@@ -30016,6 +30018,9 @@ function attachThreadHydration(store, api) {
     void fetchInto(activeProjectId, activeThreadId);
   };
   const offThreads = store.on("threads_changed", hydrateActive);
+  const offReselect = store.on("thread_reselected", (id) => {
+    if (failedThreadIds.delete(id)) store.emit("threads_changed");
+  });
   const offWorkspace = store.select(
     (s2) => [s2.activeProjectId, s2.activeThreadId],
     hydrateActive,
@@ -30041,6 +30046,7 @@ function attachThreadHydration(store, api) {
   });
   return () => {
     offThreads();
+    offReselect();
     offWorkspace();
     offPrRefs();
     activeHydrator = null;
