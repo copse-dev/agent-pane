@@ -8,6 +8,7 @@ import { decodeWithSchema, safeJsonParse } from '@copse/std/safe-json'
 import type { Thread } from '@shared/types'
 import {
   e2eWorkspaceDir,
+  removeAllProjectStoresOnRelaunch,
   resetUserData,
   seedStableWorkspace,
   seedE2eViewport,
@@ -199,5 +200,49 @@ describe('resident conversation navigation across projects', () => {
     }
     await parkPointer()
     await saveAppScreenshot('project-switch-unsent-draft-restored.png')
+  })
+})
+
+describe('opening a project with a newer side chat', () => {
+  before(async () => {
+    process.env['COPSE_PANEL_MOCK_LLM'] = '1'
+    resetUserData()
+    removeAllProjectStoresOnRelaunch()
+    const root = seedStableWorkspace()
+    writeSeedConfig({
+      projects: [
+        { id: 'alpha', path: root, name: 'Alpha' },
+        { id: 'beta', path: `${root}/src`, name: 'Beta' },
+      ],
+      activeProjectId: 'alpha',
+      activeThreadId: 'plan',
+      'threads:alpha': [savedThread('plan', 'Plan the release')],
+      'threads:beta': [
+        {
+          ...savedThread('side', 'Check one detail on the side'),
+          updatedAt: 3,
+          lastPromptAt: 3,
+          sideChat: { parentThreadId: 'notes', anchorMessageId: 'notes-message' },
+          unreadAt: 4,
+        },
+        savedThread('notes', 'Review the release notes'),
+      ],
+    })
+    seedE2eViewport({ width: 1280, height: 800 }, { theme: 'dark' })
+    await browser.reloadSession()
+  })
+
+  after(() => {
+    resetUserData()
+  })
+
+  it('selects the listed parent and shows its transcript on a project click', async () => {
+    await expect($('.msg-user .message-text')).toHaveText('Plan the release')
+    await $('[data-project-id="beta"] .project-row').click()
+    await expect($('.chat-row.selected')).toHaveAttribute('data-thread-id', 'notes')
+    await expect($('.msg-user .message-text')).toHaveText('Review the release notes')
+    await expect($('.chat-row[data-thread-id="side"]')).not.toExist()
+    await parkPointer()
+    await saveAppScreenshot('project-switch-side-chat.png')
   })
 })

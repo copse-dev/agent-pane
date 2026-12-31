@@ -665,6 +665,14 @@ function expandProject(store: AppStore, id: string): void {
   store.emit('projects_changed')
 }
 
+// A newer side chat can lead the stored list while only its parent has a
+// sidebar row. Keep orphaned side chats selectable just as the sidebar does.
+function defaultProjectThreadId(threads: readonly Thread[]): string | null {
+  const first = threads[0]
+  if (!first?.sideChat) return first?.id ?? null
+  return withoutSideChats(threads)[0]?.id ?? null
+}
+
 function applyProjectSelection(
   store: AppStore,
   api: ApiClient,
@@ -717,7 +725,7 @@ function applyProjectSelection(
   const activeThreadId =
     pendingThreadId && merged.some((t) => t.id === pendingThreadId)
       ? pendingThreadId
-      : (merged[0]?.id ?? null)
+      : defaultProjectThreadId(merged)
 
   const view = resolveProjectViewState(projectViewState, id)
   store.setState({
@@ -1301,7 +1309,7 @@ export async function restoreProject(
   const activeThreadId =
     preferredThreadId && merged.some((thread) => thread.id === preferredThreadId)
       ? preferredThreadId
-      : (merged[0]?.id ?? null)
+      : defaultProjectThreadId(merged)
   // Opening succeeded — lift any prior quarantine on this project (#997).
   const projects = projectsWithMissingCleared(store.getState().projects, id)
   // Send navigation before publishing the selection. Views that select the

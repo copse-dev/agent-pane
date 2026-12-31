@@ -6,7 +6,7 @@ import type { ApiClient } from '../../preload/api.d.ts'
 import { getActiveThread } from '@shared/store/thread-helpers.ts'
 import type { Thread } from '@shared/types'
 import { createFakeApi } from '../fake-api.test-support.ts'
-import { resetProjectSwitchStateForTest } from '../controller/projects.ts'
+import { resetProjectSwitchStateForTest, restoreProject } from '../controller/projects.ts'
 import { __resetPersistenceForTest } from '../controller/persistence.ts'
 import { dismissContextMenu } from '../dom/context-menu.ts'
 import { mountProjectsPane } from './projects-pane.ts'
@@ -99,6 +99,47 @@ function mount(populated = false): { store: AppStore; api: ApiClient } {
   disposers.push(mountTitlebar(titlebar, store, api), mountProjectsPane(sidebar, store, api))
   return { store, api }
 }
+
+describe('opening a project with a newer side chat', () => {
+  function sideChat(): Thread {
+    return {
+      ...thread('side', true),
+      sideChat: { parentThreadId: 'parent', anchorMessageId: 'parent-msg' },
+      lastPromptAt: 2,
+      unreadAt: 3,
+    }
+  }
+
+  it('selects a sidebar row and keeps the side chat unread on a project click', async () => {
+    const { store, api } = mount(true)
+    api.threads.loadProject = async (): Promise<Thread[]> => [sideChat(), thread('parent', true)]
+
+    button('.project-entry[data-project-id="b"] .project-row').click()
+    await until(() => store.getState().activeProjectId === 'b')
+
+    assert.equal(store.getState().activeThreadId, 'parent')
+    assert.equal(
+      document.querySelector('.chat-row.selected')?.getAttribute('data-thread-id'),
+      'parent',
+    )
+    assert.equal(document.querySelector('.chat-row[data-thread-id="side"]'), null)
+    assert.equal(store.getState().threads.find((item) => item.id === 'side')?.unreadAt, 3)
+  })
+
+  it('falls back to the first listed thread when the saved selection is gone', async () => {
+    const { store, api } = mount()
+    api.threads.loadProject = async (): Promise<Thread[]> => [sideChat(), thread('parent', true)]
+    await restoreProject(store, api, 'b', 'gone')
+    assert.equal(store.getState().activeThreadId, 'parent')
+  })
+
+  it('still restores a side chat when its parent is missing', async () => {
+    const { store, api } = mount()
+    api.threads.loadProject = async (): Promise<Thread[]> => [sideChat(), thread('other', true)]
+    await restoreProject(store, api, 'b')
+    assert.equal(store.getState().activeThreadId, 'side')
+  })
+})
 
 describe('sidebar project filter', () => {
   it('repaints when the filter is written to the store, with no event', () => {
