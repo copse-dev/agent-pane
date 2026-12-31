@@ -370,7 +370,7 @@
     "graphql": "^17.1.0",
     "happy-dom": "^21.0.4",
     "highlight.js": "^11.11.1",
-    "js-yaml": "5.5.0",
+    "js-yaml": "5.5.1",
     "monaco-editor": "^0.57.0",
     "openai": "^7.32.0",
     "oxfmt": "^0.72.0",
