@@ -1,15 +1,20 @@
 import type { WebContents } from 'electron'
-import { shell } from 'electron'
+import { shell, WebContentsView } from 'electron'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { join } from 'node:path'
-import { confirmNativeAction } from '../services/native-human-confirmation.ts'
+import {
+  confirmNativeAction,
+  withNativeConfirmationQueue,
+} from '../services/native-human-confirmation.ts'
 import {
   externalLinkConfirmationDetail,
-  openExternalWithConsent,
+  externalLinkReview,
 } from '../services/external-link-consent.ts'
 import { isStaticPreviewUrl } from '../services/browser/static-preview-server.ts'
+import { showProtectedChoices } from './protected-confirmation-overlay.ts'
 
 const lockedDown = new WeakSet<WebContents>()
+const pendingExternalLinks = new WeakMap<WebContents, Map<string, Promise<boolean>>>()
 
 function rendererRootDir(): string {
   return join(__dirname, '../renderer')
@@ -108,17 +113,60 @@ export function attachWebContentsLockdown(contents: WebContents): void {
   contents.on('will-redirect', blockIfDisallowed)
 }
 
-function openExternalFromRenderer(contents: WebContents, url: string): void {
-  void openExternalWithConsent(
-    url,
-    (review) =>
-      confirmNativeAction(contents, {
-        title: 'Open external website?',
+/** Shared by deliberate renderer IPC, popup interception and blocked navigation. */
+export async function openSystemBrowserLink(
+  contents: WebContents,
+  rawUrl: string,
+): Promise<boolean> {
+  if (contents.isDestroyed() || !isSystemBrowserUrl(rawUrl)) return false
+  const review = externalLinkReview(rawUrl)
+  if (!review || !isSystemBrowserUrl(review.href)) return false
+  let pending = pendingExternalLinks.get(contents)
+  if (!pending) {
+    pending = new Map()
+    pendingExternalLinks.set(contents, pending)
+  }
+  const existing = pending.get(review.href)
+  if (existing) return existing
+  const confirm = async (): Promise<boolean> => {
+    const title = 'Open in system browser?'
+    const detail = `Destination: ${review.host}\n${review.href}`
+    const label = 'Open link'
+    // The non-Electron shell does not yet have the isolated child view.
+    if (typeof WebContentsView !== 'function') {
+      return confirmNativeAction(contents, {
+        title,
         detail: externalLinkConfirmationDetail(review),
-        approveLabel: 'Open link',
-      }),
-    (href) => shell.openExternal(href),
-  ).catch((error: unknown) => {
+        approveLabel: label,
+      })
+    }
+    return withNativeConfirmationQueue(contents, undefined, false, async () => {
+      const decision = await showProtectedChoices(contents, {
+        title,
+        detail,
+        choices: [{ id: 'once', label }],
+      })
+      // A dismissed or deferred app confirmation must never surface a second prompt.
+      return decision === 'once'
+    })
+  }
+  const opening = (async (): Promise<boolean> => {
+    if (!(await confirm()) || contents.isDestroyed() || !isSystemBrowserUrl(review.href)) {
+      return false
+    }
+    await shell.openExternal(review.href)
+    return true
+  })()
+  pending.set(review.href, opening)
+  try {
+    return await opening
+  } finally {
+    pending.delete(review.href)
+  }
+}
+
+function openExternalFromRenderer(contents: WebContents, url: string): void {
+  void openSystemBrowserLink(contents, url).catch((error: unknown) => {
     console.warn('[external-link] Could not open confirmed link:', error)
   })
 }

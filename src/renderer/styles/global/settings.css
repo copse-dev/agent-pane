@@ -3271,13 +3271,120 @@ details[open] > .settings-disclosure-summary > .settings-disclosure-chevron {
   min-height: 5rem;
   resize: vertical;
 }
-.machine-row {
-  padding: 14px 0;
-  border-bottom: 1px solid var(--border);
+.machine-row,
+.machines-overview .ssh-host-row {
+  padding: var(--spacing-sm) 0;
+  border-bottom: 1px solid var(--border-subtle);
 }
-.machine-row h4 {
-  margin: 0 0 6px;
+.machines-overview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+  padding-bottom: var(--spacing-sm);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.machines-overview-header .settings-fieldset-desc {
+  margin: 0;
+}
+.machines-overview .ssh-host-list {
+  margin: 0;
+  gap: 0;
+}
+.machines-overview .ssh-host-row {
+  align-items: start;
+  gap: var(--spacing-xs) var(--spacing-md);
+}
+.machines-overview .ssh-host-summary {
+  flex: 1 1 15rem;
+}
+.machines-overview .ssh-host-row-actions {
+  flex-wrap: wrap;
+  flex-shrink: 1;
+  gap: var(--spacing-md);
+}
+.machines-overview .ssh-host-row-actions button {
+  border-color: transparent;
+  background: transparent;
+}
+.machines-overview .ssh-host-row-actions .ssh-host-delete {
+  color: var(--text-secondary);
+}
+.machines-overview .ssh-host-row-actions button:hover {
+  background: var(--bg-hover);
+}
+.machines-overview .ssh-host-keys-summary {
+  color: var(--text-muted);
+}
+.machine-summary {
+  min-width: 0;
+  font-size: var(--font-size-sm);
   overflow-wrap: anywhere;
+}
+.machine-summary-title,
+.machine-summary-meta,
+.machine-uses {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--spacing-sm);
+}
+.machine-summary-title strong,
+.machine-summary-title h4 {
+  margin: 0;
+  font-family: inherit;
+  font-size: var(--font-size-base);
+  font-weight: 600;
+}
+.machine-summary-meta {
+  color: var(--text-secondary);
+}
+.machine-summary-address {
+  min-width: 0;
+}
+.machine-summary-status {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-secondary);
+}
+.machine-summary-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.machine-summary-ok::before {
+  background: var(--success);
+}
+.machine-summary-warn::before {
+  background: var(--warning);
+}
+.machine-uses {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.machine-summary-meta {
+  column-gap: var(--spacing-md);
+}
+.machine-summary-kind {
+  color: var(--text-muted);
+}
+.machine-uses {
+  column-gap: var(--spacing-xs);
+}
+.machine-use:not(:last-child)::after {
+  content: ',';
+}
+.machine-summary-trust {
+  display: block;
+  margin-top: var(--spacing-xs);
+  color: var(--text-secondary);
 }
 .machine-client-row {
   display: flex;

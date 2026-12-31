@@ -14,6 +14,8 @@ import {
   syncModelClassifierTools,
   syncOkfMemoryTools,
   syncOrchestrationStrategyTools,
+  syncCodeModeTools,
+  followCodeModeSettingInHost,
   syncWebSearchTools,
   syncReadTerminalTools,
   syncRoadmapPlanTools,
@@ -594,6 +596,7 @@ describe('experimental setting tool syncs', () => {
   afterEach(async () => {
     await setSetting('modelClassifierEnabled', false)
     await setSetting('orchestrationStrategyEnabled', false)
+    await setSetting('codeModeEnabled', false)
   })
 
   const cases = [
@@ -603,6 +606,7 @@ describe('experimental setting tool syncs', () => {
       tool: 'delegate_step',
       sync: syncOrchestrationStrategyTools,
     },
+    { setting: 'codeModeEnabled', tool: 'run_code', sync: syncCodeModeTools },
   ] as const
 
   for (const { setting, tool, sync } of cases) {
@@ -630,12 +634,28 @@ describe('experimental setting tool syncs', () => {
       assert.equal(createRegistry().has(tool), true)
     })
   }
+
+  it('the turn host follows code mode each time it reads the profile again', async () => {
+    // The host built its registry while code mode was off, and gets no settings:set.
+    await setSetting('codeModeEnabled', false)
+    const registry = createRegistry()
+
+    await setSetting('codeModeEnabled', true)
+    const following = followCodeModeSettingInHost(registry)
+    assert.equal(registry.has('run_code'), true, 'registered before the next turn runs')
+    await following
+
+    await setSetting('codeModeEnabled', false)
+    await followCodeModeSettingInHost(registry)
+    assert.equal(registry.has('run_code'), false)
+  })
 })
 
 describe('ACP bridge exposure decisions', () => {
   afterEach(async () => {
     await setSetting('modelClassifierEnabled', false)
     await setSetting('orchestrationStrategyEnabled', false)
+    await setSetting('codeModeEnabled', false)
     deleteApiKey('openai')
     setGhAvailableForTest(null)
     setDefaultPluginRegistry(null)
@@ -645,6 +665,7 @@ describe('ACP bridge exposure decisions', () => {
     setDefaultPluginRegistry(createFirstPartyPluginRegistry())
     await setSetting('modelClassifierEnabled', true)
     await setSetting('orchestrationStrategyEnabled', true)
+    await setSetting('codeModeEnabled', true)
     setApiKey('openai', 'test-key')
     setGhAvailableForTest(true)
     const registry = createRegistry()
@@ -682,6 +703,9 @@ describe('ACP bridge exposure decisions', () => {
       // The bridge returns text/images and would drop this tool's
       // visualEvidence payload instead of publishing the durable artifact.
       'present_visual_evidence',
+      // A cell's tool calls re-enter this registry inside the native turn's
+      // async context (gate, hooks, thread root); a bridged call carries none.
+      'run_code',
     ])
     const undecided = registry
       .names()
@@ -706,6 +730,7 @@ describe('ACP bridge exposure decisions', () => {
     setDefaultPluginRegistry(plugins)
     await setSetting('modelClassifierEnabled', true)
     await setSetting('orchestrationStrategyEnabled', true)
+    await setSetting('codeModeEnabled', true)
     await setSetting('browserToolsEnabled', true)
     await setSetting('webSearchProvider', 'tavily')
     setApiKey('tavily', 'tavily-fixture')
@@ -759,6 +784,7 @@ describe('ACP bridge exposure decisions', () => {
       assert.deepEqual(rejected, [], 'every tool needs a top-level object input schema')
     } finally {
       await setSetting('browserToolsEnabled', BROWSER_TOOLS_DEFAULT_ENABLED)
+      await setSetting('codeModeEnabled', false)
       await setSetting('webSearchProvider', 'none')
       deleteApiKey('tavily')
       setSkillsForTest([])

@@ -2,8 +2,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import {
-  changedFiles,
-  computeSelection,
+  selectChangesWithBase,
   listCiSpecs,
   read,
   readShardWeights,
@@ -59,7 +58,7 @@ writeFileSync(
   }) + '\n',
 )
 const inventory = parseSmokeInventory(read('tests/e2e/smoke-inventory.json'))
-const selection = computeSelection(changedFiles(base))
+const selection = selectChangesWithBase(base)
 const forced =
   env['STACK_TIP'] === 'true' ||
   env['CI_FULL_LABEL'] === 'true' ||

@@ -196,15 +196,35 @@ describe('resolveInterpreterToolchainAllowRead', () => {
   })
 
   it('is read-only in the workspace overlay while home stays denied', () => {
-    const { filesystem } = workspaceSandboxOverlay('/tmp/project')
-    assert.ok(filesystem)
-    assert.ok(filesystem.denyRead.includes(homedir()))
-    for (const path of resolveInterpreterToolchainAllowRead()) {
-      assert.ok(filesystem.allowRead?.includes(path), path)
-      assert.ok(!filesystem.allowWrite.includes(path), path)
-    }
-    for (const path of credentialFiles) {
-      assert.ok(!filesystem.allowRead?.includes(join(homedir(), path)), path)
+    const { home, cleanup } = fakeHome()
+    const corepack = join(home, '.cache', 'node', 'corepack')
+    const bun = join(home, '.bun', 'bin')
+    const env = { HOME: home, USERPROFILE: home, COREPACK_HOME: corepack }
+    const { HOME, USERPROFILE, COREPACK_HOME } = process.env
+    try {
+      mkdirSync(corepack, { recursive: true })
+      mkdirSync(bun, { recursive: true })
+      // An externally mounted Corepack cache is already outside the home deny
+      // and needs no grant. Exercise the actual exception with fake home data.
+      Object.assign(process.env, env)
+      const { filesystem } = workspaceSandboxOverlay('/tmp/project')
+      assert.ok(filesystem)
+      assert.ok(filesystem.denyRead.includes(home))
+      for (const path of [...tree(corepack), ...tree(bun)]) {
+        assert.ok(filesystem.allowRead?.includes(path), path)
+        assert.ok(!filesystem.allowWrite.includes(path), path)
+      }
+      for (const path of credentialFiles) {
+        assert.ok(!filesystem.allowRead?.includes(join(home, path)), path)
+      }
+    } finally {
+      if (HOME === undefined) delete process.env['HOME']
+      else process.env['HOME'] = HOME
+      if (USERPROFILE === undefined) delete process.env['USERPROFILE']
+      else process.env['USERPROFILE'] = USERPROFILE
+      if (COREPACK_HOME === undefined) delete process.env['COREPACK_HOME']
+      else process.env['COREPACK_HOME'] = COREPACK_HOME
+      cleanup()
     }
   })
 

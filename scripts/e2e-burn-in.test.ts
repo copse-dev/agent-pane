@@ -328,7 +328,7 @@ describe('ci.yml burn-in wiring', () => {
 
   it('runs one job per spec on the shared build, refusing an over-cap plan first', () => {
     const burnIn = job('e2e-burn-in')
-    assert.deepEqual(burnIn.needs, ['precheck', 'build'])
+    assert.deepEqual(burnIn.needs, ['precheck', 'native-dist'])
     assert.match(String(burnIn.strategy?.matrix['spec']), /burn_in_matrix/)
     const [refuse, ...rest] = burnIn.steps
     assert.equal(refuse?.if, `matrix.spec == '${OVER_CAP_MATRIX_ENTRY}'`)
@@ -378,7 +378,7 @@ describe('ci.yml burn-in wiring', () => {
   it('reports one stable `e2e burn-in` result that fails only a required, unpassed burn-in', () => {
     const result = job('e2e-burn-in-result')
     assert.equal(result.if, '${{ always() }}')
-    assert.deepEqual(result.needs, ['precheck', 'build', 'e2e-burn-in'])
+    assert.deepEqual(result.needs, ['precheck', 'native-dist', 'e2e-burn-in'])
     const [reject, check] = result.steps
     assert.equal(reject?.if, '${{ cancelled() }}')
     assert.match(reject.run ?? '', /exit 1/)

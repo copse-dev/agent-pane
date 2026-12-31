@@ -6,12 +6,17 @@ import { join } from 'node:path'
 import { writeMermaidFrameHtml } from './write-mermaid-frame.mts'
 
 /** Reuse the desktop foundations without exposing a general-purpose asset server. */
-export async function buildMobileAssets(outputDir = 'dist/mobile'): Promise<void> {
+export async function buildMobileAssets(
+  outputDir = 'dist/mobile',
+  { release = false }: { release?: boolean } = {},
+): Promise<void> {
+  const optimisation = { minifySyntax: release, minifyWhitespace: release }
   await cp('src/mobile', outputDir, { recursive: true })
   const remoteDir = join(outputDir, 'remote')
   mkdirSync(remoteDir, { recursive: true })
   cpSync('src/renderer/remote/index.html', join(remoteDir, 'index.html'))
   await build({
+    ...optimisation,
     entryPoints: ['src/renderer/remote/entry.ts'],
     outfile: join(remoteDir, 'chat.js'),
     bundle: true,
@@ -22,6 +27,7 @@ export async function buildMobileAssets(outputDir = 'dist/mobile'): Promise<void
     loader: { '.svg': 'dataurl', '.ttf': 'dataurl', '.wasm': 'dataurl' },
   })
   await build({
+    ...optimisation,
     entryPoints: ['src/renderer/remote/chat.css'],
     outfile: join(remoteDir, 'chat.css'),
     bundle: true,
@@ -32,6 +38,7 @@ export async function buildMobileAssets(outputDir = 'dist/mobile'): Promise<void
     JSON.stringify(['index.html', 'chat.js', 'chat.css', 'mermaid-frame.html']),
   )
   await build({
+    ...optimisation,
     entryPoints: ['src/mobile/app.js'],
     outfile: join(outputDir, 'app.js'),
     bundle: true,
@@ -39,6 +46,7 @@ export async function buildMobileAssets(outputDir = 'dist/mobile'): Promise<void
     format: 'iife',
   })
   await build({
+    ...optimisation,
     entryPoints: ['src/mobile/app.css'],
     outfile: join(outputDir, 'app.css'),
     bundle: true,
@@ -51,6 +59,7 @@ export async function buildMobileAssets(outputDir = 'dist/mobile'): Promise<void
   // is inlined into the HTML, so only mermaid-frame.html is served.
   const frameScript = join(outputDir, 'mermaid-frame.js')
   await build({
+    ...optimisation,
     entryPoints: ['src/renderer/markdown/mermaid-frame-entry.ts'],
     outfile: frameScript,
     bundle: true,
@@ -58,6 +67,7 @@ export async function buildMobileAssets(outputDir = 'dist/mobile'): Promise<void
     loader: { '.ttf': 'base64' },
   })
   writeMermaidFrameHtml(outputDir)
-  cpSync(join(outputDir, 'mermaid-frame.html'), join(remoteDir, 'mermaid-frame.html'))
+  // Both mobile routes serve the same document; remove a stale copy from older builds.
+  rmSync(join(remoteDir, 'mermaid-frame.html'), { force: true })
   rmSync(frameScript)
 }

@@ -54,6 +54,7 @@ function linkedPr(number: number): GhPrSummary {
 function mount(
   prDetails: (owner: string, repo: string, number: number) => Promise<GhPrDetails | null>,
   number: number,
+  actions: Partial<ApiClient['gh']> = {},
 ): {
   listRoot: HTMLElement
   unmount: () => void
@@ -78,6 +79,7 @@ function mount(
       listMyOpenPrs: async () => [],
       prChecks: async () => 'no_checks',
       prDetails,
+      ...actions,
     },
   }
   const listRoot = document.createElement('div')
@@ -178,4 +180,52 @@ describe('pr pane titles for unenriched chat-linked rows', () => {
       unmount()
     }
   })
+})
+
+describe('PR lifecycle buttons', () => {
+  for (const [label, method, channel, action] of [
+    ['Approve', 'approvePr', 'approve-pr', 'Pull request approval'],
+    ['Rerun CI', 'rerunFailedRuns', 'rerun-failed-runs', 'GitHub check rerun'],
+    ['Mark ready', 'markPrReady', 'mark-pr-ready', 'Marking pull request ready'],
+    ['Enable auto-merge', 'enableAutoMerge', 'enable-auto-merge', 'Auto-merge'],
+  ] as const) {
+    it('requests one main-process decision for ' + label + ' on the selected PR', async () => {
+      const calls: unknown[][] = []
+      const { unmount } = mount(
+        async () => ({ ...linkedPr(42), isDraft: true, body: '', files: [] }),
+        42,
+        {
+          [method]: async (...args: unknown[]) => {
+            calls.push(args)
+            const reason = calls.length === 1 ? `${action} was not confirmed` : 'GitHub unavailable'
+            throw new Error(`Error invoking remote method 'gh:${channel}': Error: ${reason}`)
+          },
+        },
+      )
+      try {
+        await settle()
+        const button = [...document.querySelectorAll<HTMLButtonElement>('.pr-action-btn')].find(
+          (btn) => btn.textContent === label,
+        )
+        assert.ok(button)
+        button.click()
+        button.click()
+        await settle()
+        assert.deepEqual(calls, [['acme', 'widgets', 42]])
+        assert.equal(document.querySelector<HTMLElement>('.pr-action-status')?.hidden, true)
+        const retry = [...document.querySelectorAll<HTMLButtonElement>('.pr-action-btn')].find(
+          (btn) => btn.textContent === label,
+        )
+        assert.ok(retry)
+        assert.equal(retry.disabled, false)
+        retry.click()
+        await settle()
+        assert.equal(calls.length, 2)
+        assert.equal(document.querySelector('.pr-action-status')?.textContent, 'GitHub unavailable')
+        assert.equal(document.querySelector('.pr-action-status')?.getAttribute('data-ok'), 'false')
+      } finally {
+        unmount()
+      }
+    })
+  }
 })

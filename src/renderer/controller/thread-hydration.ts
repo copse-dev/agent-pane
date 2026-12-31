@@ -252,6 +252,11 @@ export function attachThreadHydration(store: AppStore, api: ApiClient): () => vo
   // is set true, so the re-entrant call returns at the guard rather than
   // fetching again.
   const offThreads = store.on('threads_changed', hydrateActive)
+  // Reselecting the current row leaves the active id unchanged. Only a failed
+  // read needs another notification to restart hydration and repaint the notice.
+  const offReselect = store.on('thread_reselected', (id) => {
+    if (failedThreadIds.delete(id)) store.emit('threads_changed')
+  })
   const offWorkspace = store.select(
     (s) => [s.activeProjectId, s.activeThreadId] as const,
     hydrateActive,
@@ -286,6 +291,7 @@ export function attachThreadHydration(store: AppStore, api: ApiClient): () => vo
 
   return () => {
     offThreads()
+    offReselect()
     offWorkspace()
     offPrRefs()
     activeHydrator = null

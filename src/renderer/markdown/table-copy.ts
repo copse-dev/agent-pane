@@ -43,8 +43,10 @@ export function attachTableCopyButtons(root: ParentNode): void {
     // instead of stretching the whole conversation column. The copy button
     // stays outside it so it stays pinned while the table scrolls.
     const scroll = el('div', { class: 'table-copy-scroll' })
-    scroll.append(table)
     shell.append(scroll)
+    // Both parents must already be connected for a state-preserving move.
+    if (typeof scroll.moveBefore === 'function') scroll.moveBefore(table, null)
+    else scroll.append(table)
 
     const copyBtn = el(
       'button',

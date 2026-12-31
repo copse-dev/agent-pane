@@ -13,6 +13,26 @@
 .streaming-markdown {
   text-wrap: pretty;
 }
+/* Pretty wrapping can move a word down and back on successive tokens.
+   Assistant replies keep the same breaks through commits, completion and
+   history restores. Older browsers can still opt out of pretty with auto. */
+.streaming-markdown.assistant-markdown {
+  text-wrap-style: auto;
+  text-wrap-style: stable;
+}
+/* Mirror the theme's direct first-child rule through the temporary wrapper.
+   Match its specificity so blocks with their own spacing (e.g. tables) keep it. */
+.streaming-markdown > :where(.stream-complete) > :first-child {
+  margin-top: 0;
+}
+/* The input smoother has already revealed this text. The theme's commit
+   animation dims it again, compounding on nested lists and table rows. */
+.streaming-markdown .stream-complete > :not(.stream-pending-block),
+.streaming-markdown .stream-complete li:not(.stream-pending-block),
+.streaming-markdown .stream-complete tbody tr:not(.stream-pending-row) {
+  animation: none;
+}
+
 /* Markdown content styling lives in @copse/streaming-markdown's default.css,
    scoped under `.streaming-markdown` (added to every render sink). Map the
    package's `--sm-*` knobs onto agent-pane's theme tokens so rendered markdown

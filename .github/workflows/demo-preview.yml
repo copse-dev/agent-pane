@@ -20,7 +20,8 @@ name: Demo preview
 # workflows, so untrusted code never reaches the write token or the deploy. Each
 # qualifying push rebuilds the demo and, ONLY IF the built bytes differ from
 # what is already published, releases it into the machine-managed demo-previews
-# branch and redeploys Pages. Feature branches without an open PR build nothing.
+# branch and redeploys Pages. Feature branches build only for an open same-repo
+# PR labelled `demo-preview`; removing the label leaves existing URLs in place.
 #
 # The build reads the renderer, shared, preload and site trees, so the common
 # case on this repo — a docs, test, benchmark or main-process commit — rebuilds
@@ -52,6 +53,9 @@ on:
 # own `permissions:` block rather than inheriting a caller's. `actions: write` is
 # what the dispatch needs and is declared on that job alone, so `publish` — the
 # one job here that runs a shell script against a write token — does not get it.
+env:
+  DEMO_PREVIEW_LABEL: demo-preview
+
 permissions:
   contents: write
   pull-requests: write
@@ -73,14 +77,16 @@ jobs:
       published: ${{ steps.commit.outputs.published }}
       scenarios: ${{ steps.scenarios.outputs.json }}
     steps:
-      - uses: actions/checkout@v7.0.1
-      # main/release always publish to their persistent slots. Other branches
-      # belong to an open PR; no PR means nothing to preview or comment on.
+      # Check eligibility before any checkout or install. Main and release
+      # keep their persistent slots without looking up PRs.
       - id: target
         uses: actions/github-script@v9
         with:
           script: |
-            const branch = context.ref.replace('refs/heads/', '');
+            const skip = () => core.setOutput('found', 'false');
+            if (!context.ref.startsWith('refs/heads/')) return skip();
+            const branch = context.ref.slice('refs/heads/'.length);
+            if (branch === 'demo-previews' || branch === 'promote/main') return skip();
             if (branch === 'release' || branch === 'main') {
               core.setOutput('found', 'true');
               core.setOutput('path', branch);
@@ -88,22 +94,31 @@ jobs:
               core.setOutput('pr', '');
               return;
             }
-            const { data } = await github.rest.pulls.list({
+            const pulls = await github.paginate(github.rest.pulls.list, {
               owner: context.repo.owner,
               repo: context.repo.repo,
               head: `${context.repo.owner}:${branch}`,
               state: 'open',
+              per_page: 100,
             });
-            if (data.length === 0) {
-              console.log(`No open PR for ${branch}; skipping preview.`);
-              core.setOutput('found', 'false');
-              return;
+            const eligible = pulls.filter((pull) =>
+              pull.state === 'open' &&
+              pull.head?.repo?.full_name === `${context.repo.owner}/${context.repo.repo}` &&
+              pull.head.ref === branch &&
+              pull.head.sha === context.sha &&
+              pull.labels?.some(({ name }) => name === process.env.DEMO_PREVIEW_LABEL),
+            );
+            if (eligible.length !== 1) {
+              console.log('Skipping: no unique open PR at this head has the demo-preview label.');
+              return skip();
             }
-            const pr = String(data[0].number);
+            const pr = String(eligible[0].number);
             core.setOutput('found', 'true');
             core.setOutput('path', `pr-${pr}`);
             core.setOutput('label', `PR #${pr}`);
             core.setOutput('pr', pr);
+      - if: steps.target.outputs.found == 'true'
+        uses: actions/checkout@v7.0.1
       - if: steps.target.outputs.found == 'true'
         uses: ./.github/actions/setup
       # Point the demo at the shared Monaco tree rather than bundling its own.
@@ -135,6 +150,10 @@ jobs:
         env:
           MONACO_BASE_URL: ${{ steps.monaco.outputs.base }}
         run: npm run build:demo
+      # Only PR demos are moved; main, release, packaged and local demos
+      # retain their existing self-contained editor and diagram URLs.
+      - if: steps.target.outputs.pr != '' && steps.target.outputs.found == 'true'
+        run: node scripts/share-demo-assets.mts prepare dist/demo dist/demo-shared-assets
       - id: scenarios
         if: steps.target.outputs.found == 'true'
         run: |
@@ -144,14 +163,47 @@ jobs:
             echo
             echo 'SCENARIOS_EOF'
           } >> "$GITHUB_OUTPUT"
-      - id: commit
+      # Recheck after the build: an opt-out, close or new head while CI was
+      # running must not publish this build. No deletion occurs here.
+      - id: confirm
         if: steps.target.outputs.found == 'true'
+        uses: actions/github-script@v9
+        env:
+          PREVIEW_PR: ${{ steps.target.outputs.pr }}
+        with:
+          script: |
+            const pr = process.env.PREVIEW_PR;
+            if (!pr) {
+              const persistent = ['refs/heads/main', 'refs/heads/release'].includes(context.ref);
+              core.setOutput('allowed', persistent ? 'true' : 'false');
+              return;
+            }
+            if (!/^[1-9][0-9]*$/.test(pr)) {
+              core.setOutput('allowed', 'false');
+              return;
+            }
+            const { data: pull } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: Number(pr),
+            });
+            const allowed =
+              pull.state === 'open' &&
+              pull.head?.repo?.full_name === `${context.repo.owner}/${context.repo.repo}` &&
+              `refs/heads/${pull.head.ref}` === context.ref &&
+              pull.head.sha === context.sha &&
+              pull.labels?.some(({ name }) => name === process.env.DEMO_PREVIEW_LABEL);
+            if (!allowed) console.log('PR preview request is no longer current; not publishing.');
+            core.setOutput('allowed', allowed ? 'true' : 'false');
+      - id: commit
+        if: steps.confirm.outputs.allowed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TARGET: ${{ steps.target.outputs.path }}
           LABEL: ${{ steps.target.outputs.label }}
           SHA: ${{ github.sha }}
+          HEAD_REF: ${{ github.ref_name }}
           MONACO_VERSION: ${{ steps.monaco.outputs.version }}
         run: |
           set -euo pipefail
@@ -219,6 +271,12 @@ jobs:
               mkdir -p "$monaco_dir"
               node scripts/copy-monaco-workers.mts "$monaco_dir"
               git -C previews-branch add "vendor/monaco/${MONACO_VERSION}"
+            fi
+            if [[ "$TARGET" =~ ^pr-[0-9]+$ ]]; then
+              # Restack may have reset the vendor entries along with everything
+              # else. Reinstall from saved bytes, refusing mismatched destinations.
+              node scripts/share-demo-assets.mts install dist/demo-shared-assets previews-branch/vendor/demo-assets
+              git -C previews-branch add vendor/demo-assets
             fi
             # Build the publishable tree on the first pass only. The monaco
             # check above still runs every attempt, because a restack can land
@@ -313,6 +371,27 @@ jobs:
             fi
             git -C previews-branch commit -m "demo preview: ${LABEL} (${SHA})"
             restack_from="$(git -C previews-branch rev-parse HEAD)"
+            # A previous push can lose a race, then restack for several
+            # minutes. Re-read eligibility after preparing each attempt, not
+            # just after the build, before writing anything to the remote.
+            if [[ "$TARGET" =~ ^pr-([0-9]+)$ ]]; then
+              request="$(gh api "repos/$REPO/pulls/${BASH_REMATCH[1]}")"
+              allowed="$(jq -r --arg repo "$REPO" --arg ref "$HEAD_REF" \
+                --arg sha "$SHA" --arg label "$DEMO_PREVIEW_LABEL" '
+                  .state == "open" and .head.repo.full_name == $repo
+                  and .head.ref == $ref and .head.sha == $sha
+                  and any(.labels[]?; .name == $label)
+                ' <<< "$request")"
+              if [ "$allowed" = false ]; then
+                echo "PR preview request is no longer current; not pushing."
+                echo "published=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              if [ "$allowed" != true ]; then
+                echo "Could not verify the current PR preview request." >&2
+                exit 1
+              fi
+            fi
             if git -C previews-branch push origin demo-previews; then
               published=true
               break

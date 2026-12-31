@@ -1,74 +1,57 @@
 import '../../../tests/setup-dom.ts'
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { setImmediate } from 'node:timers/promises'
 import { createTerminalWebLinkHandler } from './terminal-web-links.ts'
 
+const target = 'https://github.com/example/project/pull/42?tab=files#discussion'
+const range = { start: { x: 0, y: 0 }, end: { x: 0, y: 0 } }
+
 describe('terminal web links', () => {
-  it('opens the link externally once the user confirms', async () => {
-    const opened: string[] = []
-    const handler = createTerminalWebLinkHandler(
-      { openExternal: async (url) => void opened.push(url) },
-      async () => true,
-    )
-
-    handler.activate(new MouseEvent('click'), 'https://claude.com/cai/oauth/authorize', {
-      start: { x: 0, y: 0 },
-      end: { x: 0, y: 0 },
-    })
-    await Promise.resolve()
-    await Promise.resolve()
-
-    assert.deepEqual(opened, ['https://claude.com/cai/oauth/authorize'])
-  })
-
-  it('does not open the link when the user cancels', async () => {
-    const opened: string[] = []
-    const handler = createTerminalWebLinkHandler(
-      { openExternal: async (url) => void opened.push(url) },
-      async () => false,
-    )
-
-    handler.activate(new MouseEvent('click'), 'https://example.com/', {
-      start: { x: 0, y: 0 },
-      end: { x: 0, y: 0 },
-    })
-    await Promise.resolve()
-    await Promise.resolve()
-
-    assert.deepEqual(opened, [])
-  })
-
-  it('asks for confirmation with the link url in the detail', async () => {
-    const seen: string[] = []
-    const handler = createTerminalWebLinkHandler({ openExternal: async () => {} }, async (uri) => {
-      seen.push(uri)
-      return false
-    })
-
-    handler.activate(new MouseEvent('click'), 'https://example.com/path', {
-      start: { x: 0, y: 0 },
-      end: { x: 0, y: 0 },
-    })
-    await Promise.resolve()
-
-    assert.deepEqual(seen, ['https://example.com/path'])
-  })
-  it('ignores unsupported OSC 8 schemes before asking or dispatching IPC', async () => {
-    const seen: string[] = []
-    const handler = createTerminalWebLinkHandler(
-      { openExternal: async (url) => void seen.push(url) },
-      async (url) => {
-        seen.push(url)
-        return true
+  it('hands the exact link straight to main once while its review is pending', async () => {
+    const requested: string[] = []
+    const review = Promise.withResolvers<undefined>()
+    const handler = createTerminalWebLinkHandler({
+      openExternal: async (url) => {
+        requested.push(url)
+        await review.promise
       },
-    )
+    })
+    handler.activate(new MouseEvent('click'), target, range)
+    handler.activate(new MouseEvent('click'), target, range)
+    assert.deepEqual(requested, [target])
+    review.resolve(undefined)
+    await setImmediate()
+    handler.activate(new MouseEvent('click'), target, range)
+    assert.deepEqual(requested, [target, target])
+  })
+
+  it('does not retry a refused review or reuse it for a later click', async (t) => {
+    const warn = t.mock.method(console, 'warn', () => {})
+    const requested: string[] = []
+    const handler = createTerminalWebLinkHandler({
+      openExternal: async (url) => {
+        requested.push(url)
+        throw new Error('External link was not confirmed')
+      },
+    })
+    handler.activate(new MouseEvent('click'), target, range)
+    await setImmediate()
+    assert.deepEqual(requested, [target])
+    assert.equal(warn.mock.callCount(), 1)
+    handler.activate(new MouseEvent('click'), target, range)
+    await setImmediate()
+    assert.deepEqual(requested, [target, target])
+  })
+
+  it('ignores unsupported OSC 8 schemes before dispatching IPC', () => {
+    const seen: string[] = []
+    const handler = createTerminalWebLinkHandler({
+      openExternal: async (url) => void seen.push(url),
+    })
     for (const uri of ['mailto:user@example.com', 'file:///tmp/readme', 'javascript:alert(1)']) {
-      handler.activate(new MouseEvent('click'), uri, {
-        start: { x: 0, y: 0 },
-        end: { x: 0, y: 0 },
-      })
+      handler.activate(new MouseEvent('click'), uri, range)
     }
-    await Promise.resolve()
     assert.deepEqual(seen, [])
   })
 })

@@ -38,6 +38,7 @@ describe('worktree edit approval setting', () => {
           ?.querySelector('legend')?.textContent ?? '',
     )
     assert.equal(legend.trim(), 'File edits')
+    await expect(permissions.$('strong=Restore saved changes')).toBeExisting()
 
     await browser.execute(() => {
       const input = document.querySelector<HTMLElement>('input[name="worktreeAutoApproveEdits"]')

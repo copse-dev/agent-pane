@@ -640,6 +640,8 @@ export async function spawnAcpAgentProcess(
     detached?: boolean
     allowLocalhost?: boolean
     baseEnv?: NodeJS.ProcessEnv
+    /** The worker revalidated a main-owned linked-checkout identity. */
+    linkedWorktreeGitReadOnly?: boolean
   } = {},
 ): Promise<ChildProcess> {
   const env = buildAcpAgentEnv(config, options.baseEnv)
@@ -666,6 +668,7 @@ export async function spawnAcpAgentProcess(
     const overlay = acpAgentSandboxOverlay(config.cwd, config.sandbox, {
       executables,
       allowLocalhost,
+      ...(options.linkedWorktreeGitReadOnly ? { linkedWorktreeGitReadOnly: true } : {}),
       // The bridge is offered over a stdio relay to an agent without http MCP;
       // which one is only known after `initialize`, so grant the relay with it.
       ...(allowLocalhost ? { nativeToolRelay: { scriptPath: acpBridgeRelayScriptPath() } } : {}),

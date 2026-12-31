@@ -3,8 +3,11 @@ import { existsSync, mkdtempSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { removeE2eTree } from './helpers/remove-tree.ts'
-import { saveAppScreenshot } from './helpers/screenshot.ts'
-import { approveUnsandboxedTerminalIfPrompted } from './helpers/terminal-approval.ts'
+import { E2E_SCREENSHOT_DIR, saveAppScreenshot } from './helpers/screenshot.ts'
+import {
+  approveUnsandboxedTerminalIfPrompted,
+  decideUnsandboxedTerminal,
+} from './helpers/terminal-approval.ts'
 import { resetUserData, seedEmptyProject, seedStableWorkspace } from './helpers/seed-config.ts'
 
 // Provisional shard weight follows the 3.1s focused macOS run.
@@ -25,6 +28,55 @@ describe('Terminal toolbar on a local project', () => {
   after(() => {
     if (outside) removeE2eTree(outside)
     resetUserData()
+  })
+
+  it('requires one isolated decision for a local terminal on a platform without ASRT', async function () {
+    // Windows has no ASRT backend. Do not turn off a functioning sandbox or
+    // invent a product test flag to manufacture this condition on macOS/Linux.
+    if (process.platform !== 'win32') this.skip()
+    const owner = await browser.getWindowHandle()
+    const start = async (): Promise<void> => {
+      await browser.execute(() => {
+        document.body.dataset['terminalConsentOutcome'] = 'pending'
+        void window.api.terminal
+          .create(80, 24, { projectId: 'terminal-toolbar-project', threadId: null })
+          .then(
+            async ({ sessionId }) => {
+              await window.api.terminal.destroy(sessionId)
+              document.body.dataset['terminalConsentOutcome'] = 'opened'
+            },
+            () => {
+              document.body.dataset['terminalConsentOutcome'] = 'denied'
+            },
+          )
+      })
+    }
+    const outcome = async (expected: 'denied' | 'opened'): Promise<void> => {
+      await browser.switchToWindow(owner)
+      await expect($('body')).toHaveAttribute('data-terminal-consent-outcome', expected)
+      await expect($('#approval-dialog')).not.toBeDisplayed()
+      expect(await browser.getWindowHandles()).toEqual([owner])
+    }
+    await start()
+    expect(
+      await decideUnsandboxedTerminal(false, {
+        requireProtected: true,
+        beforeDecision: async () => {
+          await expect($('#confirmation-detail')).toHaveText(
+            expect.stringContaining(JSON.stringify(root)),
+          )
+          await expect($('#confirmation-deny')).toBeDisplayed()
+          await expect($('#confirmation-choices button')).toHaveText('Open terminal')
+          await browser.saveScreenshot(
+            join(E2E_SCREENSHOT_DIR, 'terminal-unconfined-confirmation.png'),
+          )
+        },
+      }),
+    ).toBe('protected')
+    await outcome('denied')
+    await start()
+    expect(await decideUnsandboxedTerminal(true, { requireProtected: true })).toBe('protected')
+    await outcome('opened')
   })
 
   it('opens a working toolbar terminal and confines it on macOS', async () => {

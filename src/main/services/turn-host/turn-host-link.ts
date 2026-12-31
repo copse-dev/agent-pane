@@ -531,6 +531,20 @@ export class TurnHostLink {
   }
 
   /**
+   * A thread was archived or deleted: the host removes the code-cell container
+   * its turns' `run_code` calls kept for it. Never starts a host: one that is
+   * not up holds no containers.
+   */
+  discardCodeCells(owner: { projectId: string; threadId: string }): void {
+    if (this.ready) this.send({ t: 'discard-code-cells', ...owner })
+  }
+
+  /** Code mode was turned off: the host removes every code-cell container it holds. */
+  stopCodeCells(): void {
+    if (this.ready) this.send({ t: 'stop-code-cells' })
+  }
+
+  /**
    * Run a scripted scenario operation in the host (e2e builds). Null when no
    * host of this version is on the line, or the line dropped before it answered.
    */

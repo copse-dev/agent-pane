@@ -1,3 +1,4 @@
+import { deleteThreadAfterNativeReview } from './delete-thread.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { expectRecord } from '@shared/unknown-value.ts'
@@ -55,6 +56,7 @@ import {
   isBlankThread,
   markThreadHasSavedPlan,
   normalizeBlankThreads,
+  setThreadDraftPrompt,
   switchThread,
 } from '@shared/store/thread-helpers.ts'
 import { storedToolImageUrl } from '@shared/threads/stored-tool-image.ts'
@@ -802,6 +804,144 @@ test('a new user message sends thread creation before an agent run can be dispat
   autosave.detach()
 })
 
+test('autosave restores a refused prune without changing selection or escalating to permanent deletion', async () => {
+  __resetPersistenceForTest()
+  const { api } = fakeApi()
+  const retained = thread('occupied', { title: 'New Thread' })
+  const other = thread('other', { messages: [userMsg('saved')] })
+  const store = createStore({
+    activeProjectId: 'p1',
+    activeThreadId: retained.id,
+    threads: [retained, other],
+  })
+  const calls: unknown[][] = []
+  api.threads.delete = async (...args): Promise<void> => {
+    calls.push(args)
+    throw new Error('The conversation is not an unused new thread.')
+  }
+  api.threads.loadProject = async (): Promise<Thread[]> => [other, retained]
+  const autosave = attachAutosave(store, api)
+  try {
+    store.emit('threads_changed')
+    await autosave.flush()
+    switchThread(store, other.id)
+    await autosave.flush()
+    await autosave.flush()
+    assert.deepEqual(calls, [['p1', retained.id, 'blank-only']])
+    assert.equal(store.getState().activeThreadId, other.id)
+    assert.equal(getThreadById(store, retained.id)?.messagesLoaded, false)
+  } finally {
+    autosave.detach()
+  }
+})
+
+test('explicit parent deletion retains separate reviewed side-chat deletion', async () => {
+  __resetPersistenceForTest()
+  const { api } = fakeApi()
+  const parent = thread('parent', { messages: [userMsg('anchor')] })
+  const child = thread('child', {
+    sideChat: { parentThreadId: parent.id, anchorMessageId: 'anchor' },
+  })
+  const keep = thread('keep', { messages: [userMsg('keep')] })
+  const store = createStore({
+    activeProjectId: 'p1',
+    activeThreadId: parent.id,
+    threads: [parent, child, keep],
+  })
+  const calls: unknown[][] = []
+  api.threads.delete = async (...args): Promise<void> => {
+    calls.push(args)
+  }
+  const autosave = attachAutosave(store, api)
+  try {
+    store.emit('threads_changed')
+    await autosave.flush()
+    await deleteThreadAfterNativeReview(store, api, 'p1', parent.id)
+    await autosave.flush()
+    assert.deepEqual(calls, [
+      ['p1', parent.id],
+      ['p1', child.id],
+    ])
+    assert.deepEqual(
+      store.getState().threads.map((row) => row.id),
+      [keep.id],
+    )
+  } finally {
+    autosave.detach()
+  }
+})
+
+test('a missing side chat during autosave can never trigger a confirmed delete', async () => {
+  __resetPersistenceForTest()
+  const { api } = fakeApi()
+  const parent = thread('parent', { messages: [userMsg('anchor')] })
+  const child = thread('child', {
+    draftPrompt: 'keep',
+    sideChat: { parentThreadId: parent.id, anchorMessageId: 'anchor' },
+  })
+  const store = createStore({
+    activeProjectId: 'p1',
+    activeThreadId: parent.id,
+    threads: [parent, child],
+  })
+  const calls: unknown[][] = []
+  api.threads.delete = async (...args): Promise<void> => {
+    calls.push(args)
+    throw new Error('The conversation is not an unused new thread.')
+  }
+  api.threads.loadProject = async (): Promise<Thread[]> => [parent, child]
+  const autosave = attachAutosave(store, api)
+  try {
+    store.emit('threads_changed')
+    await autosave.flush()
+    store.setState({ threads: [parent] })
+    store.emit('threads_changed')
+    await autosave.flush()
+    await autosave.flush()
+    assert.deepEqual(calls, [['p1', child.id, 'blank-only']])
+    assert.equal(getThreadById(store, child.id)?.draftPrompt, 'keep')
+    assert.equal(store.getState().activeThreadId, parent.id)
+  } finally {
+    autosave.detach()
+  }
+})
+
+test('declining the child review retains its draft and never retries through autosave', async () => {
+  __resetPersistenceForTest()
+  const { api } = fakeApi()
+  const parent = thread('parent', { messages: [userMsg('anchor')] })
+  const child = thread('child', {
+    draftPrompt: 'keep',
+    sideChat: { parentThreadId: parent.id, anchorMessageId: 'anchor' },
+  })
+  const keep = thread('keep', { messages: [userMsg('other')] })
+  const store = createStore({
+    activeProjectId: 'p1',
+    activeThreadId: parent.id,
+    threads: [parent, child, keep],
+  })
+  const calls: unknown[][] = []
+  api.threads.delete = async (...args): Promise<void> => {
+    calls.push(args)
+    if (args[1] === child.id) throw new Error('Thread deletion was cancelled')
+  }
+  const autosave = attachAutosave(store, api)
+  try {
+    store.emit('threads_changed')
+    await autosave.flush()
+    await assert.rejects(deleteThreadAfterNativeReview(store, api, 'p1', parent.id), /cancelled/)
+    await autosave.flush()
+    assert.deepEqual(calls, [
+      ['p1', parent.id],
+      ['p1', child.id],
+    ])
+    assert.equal(getThreadById(store, child.id)?.draftPrompt, 'keep')
+    assert.equal(store.getState().activeThreadId, keep.id)
+  } finally {
+    autosave.detach()
+  }
+})
+
 test('a removed thread emits delete', async () => {
   __resetPersistenceForTest()
   const { api, calls } = fakeApi()
@@ -1040,6 +1180,36 @@ test('pagehide flush triggers a final reconcile', async () => {
       ['t1'],
     )
   } finally {
+    autosave.detach()
+  }
+})
+
+test('pagehide persists the composer edit still waiting for draft autosave', async () => {
+  __resetPersistenceForTest()
+  pagehideHandlers.clear()
+  const { api, calls } = fakeApi()
+  const store = createStore({ activeProjectId: 'p1', threads: [thread('t1')], projects: [] })
+  const autosave = attachAutosave(store, api)
+  const stop = store.on('composer_draft_flush', () => {
+    setThreadDraftPrompt(store, 't1', 'Keep the final edit.')
+  })
+
+  try {
+    await autosave.flush()
+    pagehideHandlers.forEach((handler) => {
+      handler()
+    })
+    await autosave.whenIdle()
+    assert.deepEqual(calls.metas.at(-1), {
+      projectId: 'p1',
+      threadId: 't1',
+      patch: {
+        draftPrompt: 'Keep the final edit.',
+        updatedAt: store.getState().threads[0]?.updatedAt,
+      },
+    })
+  } finally {
+    stop()
     autosave.detach()
   }
 })

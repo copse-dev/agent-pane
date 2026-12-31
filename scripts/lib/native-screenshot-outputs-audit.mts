@@ -16,7 +16,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/browser-network-policy.e2e.ts': {
-    sourceSha256: 'a40ad6a906edce36bdd95649d98c2725fe1008a6de8eedac1444eb47c0485fb3',
+    sourceSha256: '3967ac00add56e2e67a5c1dde6230a08d884038b33ee613992420dbe1e21c4dc',
     filenames: ['browser-preview-network-policy.png', 'browser-user-new-tab.png'],
   },
   'tests/e2e/composer-surface.e2e.ts': {
@@ -149,7 +149,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     filenames: ['settings-automation-form-page-2.png', 'settings-automation-form.png'],
   },
   'tests/e2e/settings-classifiers-install.e2e.ts': {
-    sourceSha256: 'b6c290b2aba9a12d367d1a06e67630e35e90dcd32d2eb2bee367b9ac395c9cf2',
+    sourceSha256: '3ebb4b3c1ec865f891b339a78240166dac48b1cdc50a5fadfccbd475314260d9',
     filenames: [
       'settings-classifiers-install-bad-revision.png',
       'settings-classifiers-install-no-space.png',
@@ -181,7 +181,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/settings-provider-hosts.e2e.ts': {
-    sourceSha256: '71e7eb052280f9c1f2596e8a96c0729efaa0e5b5611334061f33c012785584e2',
+    sourceSha256: '7ff5347cb2b05ca314617b24a096189760c7bd1e6784578b49d2ed9a9eecf064',
     filenames: [
       'settings-provider-hosts-page-2.png',
       'settings-provider-hosts.png',
@@ -211,7 +211,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     filenames: ['sidebar-unopened-activity-1600.png', 'sidebar-unopened-activity-800.png'],
   },
   'tests/e2e/terminal-display.e2e.ts': {
-    sourceSha256: 'fc84593f0beb78a50d18b41d739149af0fae651d2a236b5fa821a5a131ebdde4',
+    sourceSha256: '02f331ea4b8043dcb4decee56a40f78a1eed1d38bea6460dc2edb060c5775500',
     filenames: ['terminal-copse-strong-dark.png', 'terminal-copse-strong-light.png'],
   },
   'tests/e2e/thread-explainer-drawing.e2e.ts': {
@@ -237,7 +237,7 @@ export const AUDITED_NATIVE_OUTPUTS: Readonly<
     ],
   },
   'tests/e2e/thread-explainer.e2e.ts': {
-    sourceSha256: 'f682b677eb11d19326b3046ea7a3edfb1dff28442fe8274ea8e17dddd2994dc8',
+    sourceSha256: '83fa60ab9644a7f33c01deba74366add753396685d39a7a3d3c00a26bb475ecc',
     filenames: ['thread-explainer-player.png'],
   },
 }

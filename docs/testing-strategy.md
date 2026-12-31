@@ -208,6 +208,14 @@ chose. That subset then catches, for example, a spec added without a shard
 weight, which used to surface only in the full check. A test that starts
 reading files from disk this way belongs in that table.
 
+The smoke inventory can also name `affectedSmoke` specs for a source prefix.
+The oracle adds these only when that area changes; they are separate from the
+always-on `smoke` set used by the small-gate shadow report. For example, browser
+and drawing changes select the native canvas resize journey even when a changed
+scroll helper has no DOM selectors. This does not promote unmapped source to
+HIGH confidence: LOW and broad changes still require the full tier. Inventory
+edits themselves are broad, and a missing named smoke spec is an error.
+
 ### Choose the local gate by risk
 
 A focused subset is evidence for behavior, not a static/type-safety gate. Every change therefore

@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { buildMobileAssets } from './mobile-build.mts'
+import { loadRemoteAssets } from '../src/main/services/mobile/remote-assets.ts'
 
 it('bundles the mobile entry and renders saved Markdown through activity navigation', async () => {
   const output = await mkdtemp('dist-mobile-test-')
@@ -13,7 +14,9 @@ it('bundles the mobile entry and renders saved Markdown through activity navigat
     await buildMobileAssets(output)
     const frameHtml = await readFile(join(output, 'mermaid-frame.html'), 'utf8')
     assert.match(frameHtml, /http-equiv="Content-Security-Policy"[^>]*script-src 'sha256-/)
-    assert.equal(await readFile(join(output, 'remote/mermaid-frame.html'), 'utf8'), frameHtml)
+    await assert.rejects(readFile(join(output, 'remote/mermaid-frame.html')), { code: 'ENOENT' })
+    const assets = await loadRemoteAssets(join(output, 'remote'))
+    assert.equal(assets.get('/remote/mermaid-frame.html')?.body.toString('utf8'), frameHtml)
     assert.match(await readFile(join(output, 'remote/assets.json'), 'utf8'), /mermaid-frame\.html/)
     await assert.rejects(readFile(join(output, 'mermaid-frame.js')), 'the frame script is inlined')
     const css = await readFile(join(output, 'app.css'), 'utf8')
@@ -275,5 +278,27 @@ it('bundles the mobile entry and renders saved Markdown through activity navigat
     }
     dom?.window.close()
     await rm(output, { recursive: true, force: true })
+  }
+})
+
+it('minifies mobile release assets while retaining the isolated diagram document', async () => {
+  const dev = await mkdtemp('dist-mobile-test-dev-')
+  const release = await mkdtemp('dist-mobile-test-release-')
+  try {
+    await buildMobileAssets(dev)
+    await buildMobileAssets(release, { release: true })
+    for (const asset of ['app.js', 'remote/chat.js', 'mermaid-frame.html']) {
+      const before = await readFile(join(dev, asset))
+      const after = await readFile(join(release, asset))
+      assert.ok(after.length < before.length, asset)
+    }
+    const assets = await loadRemoteAssets(join(release, 'remote'))
+    const frame = await readFile(join(release, 'mermaid-frame.html'), 'utf8')
+    assert.match(frame, /http-equiv="Content-Security-Policy"[^>]*script-src 'sha256-/)
+    assert.equal(assets.get('/remote/mermaid-frame.html')?.body.toString('utf8'), frame)
+    await assert.rejects(readFile(join(release, 'remote/mermaid-frame.html')), { code: 'ENOENT' })
+  } finally {
+    await rm(dev, { recursive: true, force: true })
+    await rm(release, { recursive: true, force: true })
   }
 })

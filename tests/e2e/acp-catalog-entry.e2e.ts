@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { buildSync } from 'esbuild'
-import { $, browser, expect } from '@wdio/globals'
+import { $, $$, browser, expect } from '@wdio/globals'
 import { resetUserData, seedEmptyProject, seedStableWorkspace } from './helpers/seed-config.ts'
 import { E2E_SCREENSHOT_DIR, saveElementScreenshot } from './helpers/screenshot.ts'
 import { setComposerValue, submitComposer } from './helpers/composer.ts'
@@ -25,6 +25,20 @@ agent({ name: 'catalog-entry-fixture' })
   }))
   .onRequest('session/new', () => ({ sessionId: 'catalog-fixture' }))
   .onRequest('session/prompt', async (ctx) => {
+    if (ctx.params.prompt.some((block) =>
+      block.type === 'text' && block.text.includes('Verify streamed ACP continuation.'),
+    )) {
+      for (const update of [
+        { sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text: '[Review](https://' } },
+        { sessionUpdate: 'tool_call', toolCallId: 'read', title: 'Read fixture', kind: 'read', status: 'pending' },
+        { sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed' },
+        { sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text: 'example.com) completed.' } },
+        { sessionUpdate: 'agent_message_chunk', messageId: 'next', content: { type: 'text', text: 'Separate ACP message.' } },
+      ]) {
+        await ctx.client.notify(methods.client.session.update, { sessionId: ctx.params.sessionId, update })
+      }
+      return { stopReason: 'end_turn' }
+    }
     assert.ok(ctx.params.prompt.some((block) =>
       block.type === 'text' && block.text.includes('Verify the catalog entry path.'),
     ))
@@ -140,5 +154,24 @@ describe('manual ACP catalog entry', function () {
     assert.ok(transcript.includes('Catalog fixture turn completed.'))
     // The completed response owns this assertion; workspace diff discovery is asynchronous.
     await saveElementScreenshot('.msg-assistant', 'acp-copilot-fixture-turn.png')
+
+    // Exercise the interrupted response separately without changing the screenshot fixture.
+    await setComposerValue('Verify streamed ACP continuation.')
+    await submitComposer()
+    await browser.waitUntil(
+      async () => (await $('.messages-list').getText()).includes('Separate ACP message.'),
+      {
+        timeout: 30_000,
+        timeoutMsg: 'the separate ACP message did not arrive',
+      },
+    )
+    await waitForAgentIdle(15_000)
+    const answers = await $$('.msg-assistant')
+    assert.equal(answers.length, 3, 'only the explicit new ACP id creates another message')
+    const first = answers[1]
+    const second = answers[2]
+    assert.ok(first && second)
+    await expect(first.$('a[href="https://example.com"]')).toHaveText('Review')
+    await expect(second).toHaveText(expect.stringContaining('Separate ACP message.'))
   })
 })
