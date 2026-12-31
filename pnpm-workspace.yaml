@@ -34,7 +34,9 @@ overrides:
   minimatch: 10.2.5
   deepmerge-ts: 8.0.0
   dompurify: ^3.5.1
-  js-yaml@4: 4.3.2
+  # electron-builder (app-builder-lib) and electron-updater still request js-yaml 4.
+  # GHSA-2xrw-5p2q-h55j (>=4.0.0 <4.3.3) is fixed in 4.3.3.
+  js-yaml@4: 4.3.3
   serialize-javascript: ^7.0.7
   # Only electron-builder and node-gyp still request tar 7. Follow the root tar so a
   # bump there also moves this build-time copy (GHSA-q6pp-gp3x-fc7h, GHSA-qxp6-2fh7-hvwj).
