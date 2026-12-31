@@ -194,6 +194,10 @@ import {
   desktopShellChooserAvailable,
 } from './windows/desktop-shell-approval.ts'
 import {
+  confirmProtectedAction,
+  supportsProtectedActionConfirmation,
+} from './windows/protected-confirmation-overlay.ts'
+import {
   confirmNativeAction,
   usesNativeConfirmationTestStub,
 } from './services/native-human-confirmation.ts'
@@ -1471,16 +1475,25 @@ app
       if (!win.isDestroyed()) win.webContents.send('terminal:run-command', command)
     })
     initSshAskpassServer(app.getPath('userData'))
-    initSshPrompt(win, ipcMain, (sender, request) =>
-      confirmNativeAction(sender, {
+    const protectedSsh = supportsProtectedActionConfirmation()
+    initSshPrompt(win, ipcMain, protectedSsh, async (target, request, signal) => {
+      const owner = BrowserWindow.getAllWindows().find(
+        (candidate) => !candidate.isDestroyed() && candidate.webContents === target,
+      )
+      if (!owner) return false
+      const options = {
         title: request.kind === 'confirm' ? 'Trust SSH host key?' : 'Remember SSH secret?',
         detail:
           request.kind === 'confirm'
             ? request.prompt
             : `${request.prompt}\n\nRemember this secret ${request.canRememberOnDevice && canStoreSshCredentials() ? 'securely on this device' : 'for this session'}?`,
         approveLabel: request.kind === 'confirm' ? 'Trust host key' : 'Remember secret',
-      }),
-    )
+      }
+      // Only the sidecar lacks the isolated view. A deferred, failed or
+      // dismissed Electron review must never turn into a second question.
+      if (!protectedSsh) return confirmNativeAction(owner.webContents, options, signal)
+      return (await confirmProtectedAction(owner.webContents, options, signal)) === true
+    })
     initSshWorkspaceIpc(win)
     // Moving a thread to a Copse machine and back (R10), through the SSH turn hosts.
     const threadHandOff = (): ReturnType<typeof sshThreadHandOffDependencies> | null => {

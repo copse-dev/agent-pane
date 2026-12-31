@@ -1,4 +1,4 @@
-import type { BrowserWindow, IpcMain, WebContents } from 'electron'
+import type { BrowserWindow, IpcMain } from 'electron'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { SshPromptLifecycle } from './ssh-prompt-lifecycle.ts'
 import {
@@ -8,7 +8,10 @@ import {
   sshPromptRespondSchema,
 } from '../../ipc/ipc-guards.ts'
 import { canStoreSshCredentials } from './ssh-credential-store.ts'
-import { resolveRendererPromptTarget } from '../renderer-prompt-target.ts'
+import {
+  resolveRendererPromptTarget,
+  type RendererPromptTarget,
+} from '../renderer-prompt-target.ts'
 
 export type SshPromptKind = 'confirm' | 'secret'
 
@@ -63,10 +66,11 @@ export function classifySshPrompt(prompt: string): SshPromptKind {
 export function initSshPrompt(
   win: BrowserWindow,
   ipcMain: IpcMain,
+  directHostKeys: boolean,
   confirmSshPrompt: (
-    sender: WebContents,
+    sender: RendererPromptTarget,
     request: SshPromptRequest,
-    response: SshPromptResponse,
+    signal: AbortSignal,
   ) => Promise<boolean>,
 ): void {
   const lifecycle = new SshPromptLifecycle()
@@ -75,7 +79,7 @@ export function initSshPrompt(
     try {
       assertMainFrameSender(event, win)
       const [id, value, remember] = parseIpcArgs(sshPromptRespondSchema, rawArgs)
-      const request = lifecycle.requestFor(id)
+      const request = lifecycle.requestFor(id, event.sender)
       if (!request) return
       if (request.kind === 'confirm' && value !== '' && value !== 'yes') {
         throw new IpcValidationError('Invalid SSH confirmation response')
@@ -84,13 +88,11 @@ export function initSshPrompt(
         throw new IpcValidationError('This SSH secret cannot be remembered')
       }
       if (value && (request.kind === 'confirm' || remember)) {
-        const confirmed = await confirmSshPrompt(event.sender, request, { value, remember })
-        if (!confirmed) {
-          lifecycle.settle(id, { value: '' })
-          return
-        }
+        await lifecycle.review(id, { value, remember }, (signal) =>
+          confirmSshPrompt(event.sender, request, signal),
+        )
+        return
       }
-      if (lifecycle.requestFor(id) !== request) return
       lifecycle.settle(id, { value, remember })
     } catch (err) {
       if (err instanceof IpcValidationError) return
@@ -102,14 +104,18 @@ export function initSshPrompt(
     lifecycle.cancelAll()
   })
 
-  setSshPromptHandler((req) =>
-    lifecycle.request(
+  setSshPromptHandler((req) => {
+    const owner = resolveRendererPromptTarget(win.webContents)
+    return lifecycle.request(
       {
         ...req,
         canRememberOnDevice:
           req.kind === 'secret' && req.canRememberOnDevice === true && canStoreSshCredentials(),
       },
-      resolveRendererPromptTarget(win.webContents),
-    ),
-  )
+      owner,
+      directHostKeys
+        ? (signal): Promise<boolean> => confirmSshPrompt(owner, req, signal)
+        : undefined,
+    )
+  })
 }

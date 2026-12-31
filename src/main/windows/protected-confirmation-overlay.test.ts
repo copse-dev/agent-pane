@@ -444,6 +444,31 @@ for (const blockedBy of ['an unfocused window', 'an existing protected view'] as
   })
 }
 
+it('closes an expired SSH review and never displays an expired queued question', async () => {
+  const { confirmProtectedAction } = await runtime
+  const owner = new Owner()
+  const sender = asElectronSender(owner.webContents)
+  const options = {
+    title: 'Trust SSH host key?',
+    detail: 'dev.example',
+    approveLabel: 'Trust host key',
+  }
+  const active = new AbortController()
+  const queued = new AbortController()
+  const first = confirmProtectedAction(sender, options, active.signal)
+  const second = confirmProtectedAction(sender, options, queued.signal)
+  await setImmediate()
+  const { webContents } = viewOf(owner)
+  webContents.emit('did-finish-load')
+  assert.equal(webContents.pages[0]?.detail, options.detail)
+  queued.abort()
+  active.abort()
+  assert.equal(await first, false)
+  assert.equal(await second, false)
+  assert.equal(webContents.isDestroyed(), true)
+  assert.equal(owner.views.size, 0)
+})
+
 it('keeps queued terminal confirmations independent after an actual denial', async (t) => {
   const { confirmProtectedAction } = await runtime
   const owner = new Owner()
