@@ -13,9 +13,9 @@ overrides:
   minimatch: 10.2.5
   deepmerge-ts: 8.0.0
   dompurify: ^3.5.1
-  js-yaml@4: 4.3.2
+  js-yaml@4: 4.3.3
   serialize-javascript: ^7.0.7
-  tar@7: 8.1.7
+  tar@7: ^8.2.3
   sharp: 0.35.5
   fast-xml-parser: 5.10.1
   fast-uri: 3.1.8
@@ -271,14 +271,14 @@ importers:
         specifier: ^11.11.1
         version: 11.12.0
       js-yaml:
-        specifier: 5.4.3
-        version: 5.4.3
+        specifier: 5.5.1
+        version: 5.5.1
       monaco-editor:
         specifier: ^0.57.0
         version: 0.57.0
       openai:
         specifier: ^7.32.0
-        version: 7.32.0(undici@6.29.1)(ws@8.23.1)(zod@4.6.7)
+        version: 7.32.0(undici@6.29.1)(ws@8.23.4)(zod@4.6.7)
       oxfmt:
         specifier: ^0.72.0
         version: 0.72.0
@@ -337,8 +337,8 @@ importers:
         specifier: ^10.0.0
         version: 10.0.2
       ws:
-        specifier: ^8.23.0
-        version: 8.23.1
+        specifier: ^8.23.2
+        version: 8.23.4
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -402,7 +402,7 @@ importers:
         version: 2.0.0
       openai:
         specifier: ^7.32.0
-        version: 7.32.0(undici@6.29.1)(ws@8.23.1)(zod@4.6.7)
+        version: 7.32.0(undici@6.29.1)(ws@8.23.4)(zod@4.6.7)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -455,8 +455,8 @@ importers:
         specifier: workspace:*
         version: link:../std
       js-yaml:
-        specifier: 5.4.3
-        version: 5.4.3
+        specifier: 5.5.1
+        version: 5.5.1
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -2534,6 +2534,9 @@ packages:
   argparse@2.0.1:
     resolution: {integrity: sha512-8+9WqebbFzpX9OR+Wa6O29asIogeRMzcGtAINdpMHHyAg10f05aSFVBbcEqGf/PXw1EjAZ+q2/bEBg3DvurK3Q==}
 
+  argparse@3.0.5:
+    resolution: {integrity: sha512-U1dXhyJkpza1NJXMyVfCTWtELao3TFxb8BW060AdsHFNCOtfRxPCCB9vQTthvAJJv7WdSX1wFBc6r4/y/zeiyw==}
+
   aria-query@5.3.2:
     resolution: {integrity: sha512-COROpnaoap1E2F000S62r6A60uHZnmlvomhfyT2DlTcrY1OrBKn2UhH7qn5wTC9zMvD0AY7csdPSNwKP+7WiQw==}
     engines: {node: '>= 0.4'}
@@ -3991,12 +3994,12 @@ packages:
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
 
-  js-yaml@4.3.2:
-    resolution: {integrity: sha512-SFNOvSJ+Dgf/9An904Yx+CgSlIPCkIpao4qo51lpee25TIRejdH3rhR4EZMGoNx3/TP3O+wzWuiTFl4sqbltzA==}
+  js-yaml@4.3.3:
+    resolution: {integrity: sha512-Ba8qCsNXxvfnGJyExbqwstn5IFwq8XC2HkzWmJasttDy0B+wDPhZ6CfwcSpSUcgjChic8VBPQG0yumFhofT0rQ==}
     hasBin: true
 
-  js-yaml@5.4.3:
-    resolution: {integrity: sha512-yzzNtgczwgoVHNigCyKTXcQJU4Y8t/ikU4UxXW0BvrLfHTGWZhsNcOT2s/a7vn81/4KqVnNmHjaUEPlvWnNwVw==}
+  js-yaml@5.5.1:
+    resolution: {integrity: sha512-yGfcrUmqLe9gF2XWYmoS05HHltnn8w+OW/F7EYBUXXTnqTRjOcliEcSQ/K4joI5ioKhwkAemxHAnxMNuwT5JLg==}
     hasBin: true
 
   jsdom@31.3.0:
@@ -5104,10 +5107,6 @@ packages:
   tar-stream@3.2.1:
     resolution: {integrity: sha512-nqsEO8zLZJvrOMdEwkA0QdCLFbetHMn95Zqu4fKwX+hkaTWJPZZOrxx/PwtxoK0MMGQmBQNRW3CPs8IFYQz4cQ==}
 
-  tar@8.1.7:
-    resolution: {integrity: sha512-3UV/00hTZUoslA2syKZQlFlQwxNwy40Qcy3YCKBV3dOCkhbseSsF3GtTRXoFAoJXFtfm7QrBM0nkfj0CQED+AQ==}
-    engines: {node: '>=22'}
-
   tar@8.2.3:
     resolution: {integrity: sha512-we+Kl9CewW7UKfWyucbG0RaTM19pAroyV7nb1+/nW39rv04rj3Re08IAdsSACxGDbQLWbwTDuToWT0nWVJHBeQ==}
     engines: {node: '>=22'}
@@ -5461,8 +5460,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@8.23.1:
-    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -6220,7 +6219,7 @@ snapshots:
 
   '@lmstudio/lms-isomorphic@0.5.0':
     dependencies:
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -7568,7 +7567,7 @@ snapshots:
       hosted-git-info: 4.1.0
       isbinaryfile: 5.0.7
       jiti: 2.7.0
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       json5: 2.2.3
       lazy-val: 1.0.5
       minimatch: 10.2.5
@@ -7577,7 +7576,7 @@ snapshots:
       proper-lockfile: 4.1.2
       resedit: 1.7.2
       semver: 7.7.4
-      tar: 8.1.7
+      tar: 8.2.3
       temp-file: 3.4.0
       tiny-async-pool: 1.3.0
       unzipper: 0.12.5
@@ -7602,6 +7601,8 @@ snapshots:
       - react-native-b4a
 
   argparse@2.0.1: {}
+
+  argparse@3.0.5: {}
 
   aria-query@5.3.2: {}
 
@@ -7743,7 +7744,7 @@ snapshots:
       fs-extra: 10.1.0
       http-proxy-agent: 7.0.2
       https-proxy-agent: 7.0.6
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       sanitize-filename: 1.6.4
       source-map-support: 0.5.21
       stat-mode: 1.0.0
@@ -8311,7 +8312,7 @@ snapshots:
       app-builder-lib: 26.17.0(dmg-builder@26.17.0)(electron-builder-squirrel-windows@26.17.0)
       builder-util: 26.16.0
       fs-extra: 10.1.0
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
     transitivePeerDependencies:
       - electron-builder-squirrel-windows
       - supports-color
@@ -8469,7 +8470,7 @@ snapshots:
     dependencies:
       builder-util-runtime: 9.7.0
       fs-extra: 10.1.0
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
       lazy-val: 1.0.5
       lodash.escaperegexp: 4.1.2
       lodash.isequal: 4.5.0
@@ -9053,7 +9054,7 @@ snapshots:
       buffer-image-size: 0.6.4
       entities: 7.0.1
       whatwg-mimetype: 3.0.0
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -9329,13 +9330,13 @@ snapshots:
 
   js-tokens@4.0.0: {}
 
-  js-yaml@4.3.2:
+  js-yaml@4.3.3:
     dependencies:
       argparse: 2.0.1
 
-  js-yaml@5.4.3:
+  js-yaml@5.5.1:
     dependencies:
-      argparse: 2.0.1
+      argparse: 3.0.5
 
   jsdom@31.3.0(@noble/hashes@2.3.0):
     dependencies:
@@ -9601,7 +9602,7 @@ snapshots:
       glob: 13.0.6
       is-path-inside: 4.0.0
       is-unicode-supported: 0.1.0
-      js-yaml: 5.4.3
+      js-yaml: 5.5.1
       minimatch: 10.2.5
       ms: 2.1.3
       picocolors: 1.1.1
@@ -9654,7 +9655,7 @@ snapshots:
       nopt: 9.0.0
       proc-log: 6.1.0
       semver: 7.8.6
-      tar: 8.1.7
+      tar: 8.2.3
       tinyglobby: 0.2.17
       undici: 6.29.1
       which: 6.0.1
@@ -9732,10 +9733,10 @@ snapshots:
       protobufjs: 7.6.6
     optional: true
 
-  openai@7.32.0(undici@6.29.1)(ws@8.23.1)(zod@4.6.7):
+  openai@7.32.0(undici@6.29.1)(ws@8.23.4)(zod@4.6.7):
     optionalDependencies:
       undici: 6.29.1
-      ws: 8.23.1
+      ws: 8.23.4
       zod: 4.6.7
 
   optionator@0.9.4:
@@ -10545,8 +10546,6 @@ snapshots:
       - bare-buffer
       - react-native-b4a
 
-  tar@8.1.7: {}
-
   tar@8.2.3: {}
 
   teex@1.0.1:
@@ -10815,7 +10814,7 @@ snapshots:
       deepmerge-ts: 8.0.0
       https-proxy-agent: 7.0.6
       undici: 8.12.3
-      ws: 8.23.1
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - proxy-agent
@@ -10924,7 +10923,7 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@8.23.1: {}
+  ws@8.23.4: {}
 
   xcodebuildmcp@2.7.0(patch_hash=ff48d03ac621c630f0d0540b305f089e63578b78ec28b4a75ccb49793dfe4b31)(@opentelemetry/core@2.11.0(@opentelemetry/api@1.9.1)):
     dependencies:

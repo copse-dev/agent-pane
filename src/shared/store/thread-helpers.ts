@@ -298,6 +298,7 @@ export function openNewThread(store: AppStore): string {
 export function switchThread(store: AppStore, id: string): void {
   if (id === store.getState().activeThreadId) {
     markThreadRead(store, id)
+    store.emit('thread_reselected', id)
     return
   }
   store.emit('composer_draft_flush')
