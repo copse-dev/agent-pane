@@ -1414,9 +1414,11 @@ export function orphanedRuntimes(
   containers: readonly ManagedRuntime[],
   volumes: readonly string[],
   now: number,
+  held: ReadonlySet<string> = new Set(),
 ): { running: string[]; candidates: string[] } {
   const runs = containers.filter((c) => !c.runtimeId.startsWith(CODE_CELL_RUNTIME_PREFIX))
   const running = new Set(runs.filter((c) => c.running).map((c) => c.runtimeId))
+  for (const id of [...runs.map((c) => c.runtimeId), ...volumes]) if (held.has(id)) running.add(id)
   const candidates = new Set([
     ...[...runs.map((c) => c.runtimeId), ...volumes].filter(
       (id) => id.length > 0 && !running.has(id) && !id.startsWith(CODE_CELL_RUNTIME_PREFIX),
@@ -1448,6 +1450,7 @@ export interface OrphanSweep {
  */
 export async function sweepOrphanedRuntimes(
   engines?: readonly ThreadContainerEngine[],
+  held?: ReadonlySet<string>,
 ): Promise<OrphanSweep> {
   const sweep: OrphanSweep = { removed: [], skipped: [], failed: [] }
   for (const engine of engines ?? (await reachableThreadContainerEngines())) {
@@ -1455,6 +1458,7 @@ export async function sweepOrphanedRuntimes(
       await listManagedRuntimes(engine),
       await listManagedVolumes(engine),
       Date.now(),
+      held,
     )
     sweep.skipped.push(...running)
     for (const runtimeId of candidates) {

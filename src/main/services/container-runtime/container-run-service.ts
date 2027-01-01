@@ -23,6 +23,7 @@ import {
   withProvider,
   type ContainerRunBase,
   forgetRunHost,
+  readRunHost,
   listRunHosts,
   type ContainerRunHostDisplay,
   type ContainerRunHostRequest,
@@ -31,6 +32,7 @@ import {
 } from './run-host.ts'
 import {
   followHost,
+  followRecoverably,
   RunHostLostError,
   runHostClientDependencies,
   runHostEntryPath,
@@ -105,6 +107,7 @@ interface RunDependencies {
   followHost: (host: RunHostFile, options: FollowHostOptions) => Promise<ThreadContainerRecord>
   /** The host files in this profile, live or not; see {@link listRunHosts}. */
   listHosts: () => Promise<ListedRunHost[]>
+  recheckHost: (runtimeId: string) => Promise<ListedRunHost | null>
   /** Remove a host file once its run is settled. */
   forgetHost: (host: RunHostFile) => Promise<void>
   /** Whether quitting leaves host runs going (the turn hand-off setting). */
@@ -159,6 +162,7 @@ const productionDependencies: RunDependencies = {
   followHost: (host, options) =>
     followHost(host.socket, options, { version: getElectronAppVersion() }),
   listHosts: () => Promise.resolve([]),
+  recheckHost: () => Promise.resolve(null),
   forgetHost: () => Promise.resolve(),
   continueAfterQuit: () => continuesTurnsAfterQuit(getSetting),
   keysOpenOutsideApp: storedKeysOpenOutsideApp,
@@ -374,7 +378,23 @@ export class ContainerRunService {
   private endOf(host: ListedRunHost, options: FollowHostOptions): Promise<ThreadContainerRecord> {
     switch (host.state) {
       case 'live':
-        return this.deps.followHost(host, options)
+        return followRecoverably(
+          options,
+          () => this.deps.followHost(host, options),
+          async () => {
+            const next = await this.deps.recheckHost(host.runtimeId)
+            if (
+              !next ||
+              next.runtimeId !== host.runtimeId ||
+              next.pid !== host.pid ||
+              next.socket !== host.socket ||
+              next.projectId !== host.projectId ||
+              next.display.threadId !== host.display.threadId
+            )
+              return null
+            return next.state === 'ended' ? (next.ended ?? null) : next.state
+          },
+        )
       case 'ended':
         if (host.ended?.t === 'done') return Promise.resolve(host.ended.record)
         return Promise.reject(new Error(host.ended?.error ?? 'Container run failed'))
@@ -522,7 +542,12 @@ export class ContainerRunService {
   private async sweepOnce(): Promise<OrphanSweep | null> {
     if (!this.deps.sweepWanted()) return null
     try {
-      const sweep = await this.deps.sweep()
+      // Between carry-in and start, or during collection, a live host may
+      // own a volume without a running container in the engine inventory.
+      const held = new Set(
+        (await this.hosts()).filter((host) => host.state === 'live').map((host) => host.runtimeId),
+      )
+      const sweep = await this.deps.sweep(undefined, held)
       if (sweep.removed.length > 0 || sweep.failed.length > 0) {
         console.log(
           `[container-run] swept ${String(sweep.removed.length)} orphaned run(s)` +
@@ -1157,6 +1182,7 @@ export function getContainerRunService(): ContainerRunService {
         }),
       ),
     listHosts: (): Promise<ListedRunHost[]> => listRunHosts(getElectronUserDataPath()),
+    recheckHost: (id): Promise<ListedRunHost | null> => readRunHost(getElectronUserDataPath(), id),
     forgetHost: (host): Promise<void> => forgetRunHost(getElectronUserDataPath(), host.runtimeId),
   })
   return service
