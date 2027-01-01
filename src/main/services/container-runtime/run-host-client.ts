@@ -13,6 +13,7 @@ import {
   type AppToRunHost,
   type ContainerRunHostRequest,
   type RunHostToApp,
+  type RunHostEnd,
 } from './run-host.ts'
 import type { RunThreadOptions } from './thread-container.ts'
 import type { ApprovalResponse } from '../approval.ts'
@@ -31,11 +32,10 @@ export interface RunHostChild {
   exited: Promise<void>
 }
 
-/**
- * The app lost the host without the host reporting how the run ended. A host
- * this session started has been told to end; what its runner would have
- * cleaned up is the caller's to remove.
- */
+/** No result arrived. This alone says nothing about the worker's lifetime. */
+class RunHostDisconnected extends Error {}
+
+/** Only a confirmed exit of this run's own worker permits lost-host cleanup. */
 export class RunHostLostError extends Error {
   override readonly name = 'RunHostLostError'
 }
@@ -65,6 +65,47 @@ export interface FollowHostOptions extends RunThreadOptions {
   detach?: AbortSignal
 }
 
+/**
+ * Keep the task and its workspace while a connection is unavailable. Check
+ * the original worker independently before retrying. Never launch another
+ * run or relax the socket checks. A host can finish while we are detached.
+ */
+export async function followRecoverably(
+  options: FollowHostOptions,
+  attach: () => Promise<ThreadContainerRecord>,
+  recheck: () => Promise<'live' | 'lost' | RunHostEnd | null>,
+): Promise<ThreadContainerRecord> {
+  let backoff = 500
+  for (;;) {
+    try {
+      return await attach()
+    } catch (error) {
+      if (!(error instanceof RunHostDisconnected)) throw error
+    }
+    if (backoff === 500)
+      options.onLog?.(
+        '[thread-container] Lost contact with the run. Keeping the workspace and reconnecting.',
+      )
+    for (;;) {
+      try {
+        await delay(backoff, undefined, { signal: options.detach })
+      } catch (error) {
+        if (options.detach?.aborted) throw new RunHostDetached()
+        throw error
+      }
+      backoff = Math.min(15_000, backoff * 2)
+      const state = await recheck().catch(() => null)
+      if (options.detach?.aborted) throw new RunHostDetached()
+      if (state === null) continue
+      if (state === 'live') break
+      if (state === 'lost')
+        throw new RunHostLostError('The run host stopped before the run finished')
+      if (state.t === 'failed') throw new Error(state.error)
+      return state.record
+    }
+  }
+}
+
 export async function runThroughHost(
   request: ContainerRunHostRequest,
   options: FollowHostOptions,
@@ -76,13 +117,18 @@ export async function runThroughHost(
     host.exited = true
   })
   try {
-    return await followHost(deps.socketPath(request.runtimeId), options, {
-      ...(deps.connect ? { connect: deps.connect } : {}),
-      // A host that has just started may not be listening yet.
-      waitMs: deps.connectTimeoutMs ?? 30_000,
-      ...(deps.version === undefined ? {} : { version: deps.version }),
-      gone: () => host.exited,
-    })
+    return await followRecoverably(
+      options,
+      () =>
+        followHost(deps.socketPath(request.runtimeId), options, {
+          ...(deps.connect ? { connect: deps.connect } : {}),
+          // A host that has just started may not be listening yet.
+          waitMs: deps.connectTimeoutMs ?? 30_000,
+          ...(deps.version === undefined ? {} : { version: deps.version }),
+          gone: () => host.exited,
+        }),
+      () => Promise.resolve(host.exited ? 'lost' : 'live'),
+    )
   } catch (error) {
     if (error instanceof RunHostLostError) child.kill()
     throw error
@@ -92,8 +138,8 @@ export async function runThroughHost(
 /**
  * Attach to a host that is serving a run, and settle as the in-process runner
  * would: with the record, or with the run's failure. A relaunched app follows
- * a run the last session left running the same way (`waitMs` 0: it is up, or
- * it is gone).
+ * a run the last session left running with a single connect attempt per
+ * pass. A missed connection is recoverable, distinct from an observed exit.
  */
 export async function followHost(
   path: string,
@@ -218,7 +264,7 @@ export async function followHost(
     }
   }
   const onClose = (): void => {
-    finish(new RunHostLostError('The run host stopped before the run finished'))
+    finish(new RunHostDisconnected('The connection to the run host closed'))
   }
 
   const deadline = Date.now() + (deps.waitMs ?? 0)
@@ -227,13 +273,12 @@ export async function followHost(
     live = await connect(path, runHostToAppSchema, onMessage, onClose)
     if (live !== null) break
     if (deps.gone?.() === true) throw new RunHostLostError('The run host exited before it started')
+    if (options.detach?.aborted) throw new RunHostDetached()
     if (Date.now() >= deadline) {
-      throw new RunHostLostError(
-        deps.waitMs ? 'The run host did not start in time' : 'The run host is not running',
-      )
+      throw new RunHostDisconnected('Could not connect to the run host')
     }
     if (options.signal?.aborted === true) {
-      throw new RunHostLostError('Stopped by you before the run host started')
+      throw new RunHostDisconnected('Stopped by you before the run host started')
     }
     await delay(100)
   }

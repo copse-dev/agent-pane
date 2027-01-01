@@ -324,13 +324,35 @@ const runHostFileSchema = z.object({
 })
 
 function processAlive(pid: number): boolean {
+  process.kill(pid, 0)
+  return true
+}
+
+function classifyRunHost(
+  { ended, ...file }: z.infer<typeof runHostFileSchema>,
+  alive: (pid: number) => boolean,
+): ListedRunHost {
+  if (ended) return { ...file, ended, state: 'ended' }
   try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    // ESRCH: gone. EPERM: another user's process reusing the pid, never ours.
-    return false
+    return { ...file, state: alive(file.pid) ? 'live' : 'lost' }
+  } catch (error) {
+    // Only ESRCH confirms exit. An inconclusive check must preserve the run.
+    return { ...file, state: isRecord(error) && error['code'] === 'ESRCH' ? 'lost' : 'live' }
   }
+}
+
+// Re-read just the original host. A missing or partially rewritten record
+// during shutdown is not proof of exit. Never discard it on a retry.
+export async function readRunHost(
+  userDataPath: string,
+  runtimeId: string,
+  alive: (pid: number) => boolean = processAlive,
+): Promise<ListedRunHost | null> {
+  const text = await readFile(runHostFilePath(userDataPath, runtimeId), 'utf8').catch(() => null)
+  if (text === null) return null
+  const file = safeJsonParse(text, decodeWithSchema(runHostFileSchema))
+  if (!file || file.runtimeId !== runtimeId) return null
+  return classifyRunHost(file, alive)
 }
 
 /**
@@ -361,11 +383,7 @@ export async function listRunHosts(
     }
     const parsed = safeJsonParse(text, decodeWithSchema(runHostFileSchema))
     if (parsed === null) await rm(path, { force: true })
-    else {
-      const { ended, ...file } = parsed
-      if (ended) hosts.push({ ...file, ended, state: 'ended' })
-      else hosts.push({ ...file, state: alive(file.pid) ? 'live' : 'lost' })
-    }
+    else if (name === `${parsed.runtimeId}.json`) hosts.push(classifyRunHost(parsed, alive))
   }
   return hosts
 }
