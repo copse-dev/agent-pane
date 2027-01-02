@@ -1,3 +1,5 @@
+import { expectSeededMainBranch } from './helpers/branch-readiness.ts'
+import { writeE2eEnv } from './helpers/e2e-env.ts'
 import { $, browser, expect } from '@wdio/globals'
 import { resetUserData, seedEmptyProject, seedStableWorkspace } from './helpers/seed-config.ts'
 import { setComposerValue, submitComposer } from './helpers/composer.ts'
@@ -8,6 +10,7 @@ import { waitForAgentIdle } from './helpers.ts'
 describe('npx package command approval', () => {
   before(async () => {
     resetUserData()
+    writeE2eEnv({ COPSE_PANEL_MOCK_BRANCH: '' })
     seedEmptyProject(seedStableWorkspace(), 'e2e-npx-approval-project', {
       subagentsEnabled: false,
       model: 'claude-sonnet-4-6',
@@ -63,6 +66,7 @@ describe('npx package command approval', () => {
     expect(footer).toContain('Allow this command?')
     expect(body).not.toContain('installs packages')
 
+    await expectSeededMainBranch('e2e-npx-approval-project')
     await saveAppScreenshot('npx-approval-dialog.png')
     await dialog.$('.approval-reject').click()
     await waitForAgentIdle(30_000)

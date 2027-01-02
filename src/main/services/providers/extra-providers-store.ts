@@ -12,6 +12,7 @@ import {
   type StoredExtraProvider,
 } from '@copse/llm/extra-providers.ts'
 import { CLASSIFIER_CREDENTIAL_PREFIX } from '@copse/llm/classifiers/presets.ts'
+import { COPSE_MACHINES_KEY_PREFIX } from '@shared/copse-machines.ts'
 import { providerSlugFromBaseUrl, uniqueProviderSlug } from '@copse/llm/provider-slug.ts'
 import { validateCredentialBaseUrl } from '@copse/llm/credential-url.ts'
 import { getSetting, updateSetting, deleteApiKey, resolveApiKey } from '../storage/settings.ts'
@@ -58,6 +59,11 @@ export async function saveExtraProvider(
       `The ${CLASSIFIER_CREDENTIAL_PREFIX} provider prefix is reserved for classifier credentials.`,
     )
   }
+  if (givenSlug.startsWith(COPSE_MACHINES_KEY_PREFIX)) {
+    throw new Error(
+      `The ${COPSE_MACHINES_KEY_PREFIX} provider prefix is reserved for Copse machines.`,
+    )
+  }
 
   // Custom (non-builtin) providers: approve the host before it is ever persisted
   // so a disallowed baseUrl cannot land in settings (issue #438). Built-in
@@ -77,7 +83,10 @@ export async function saveExtraProvider(
     const slug = givenSlug
       ? givenSlug
       : uniqueProviderSlug(
-          suggested.startsWith(CLASSIFIER_CREDENTIAL_PREFIX) ? `provider-${suggested}` : suggested,
+          suggested.startsWith(CLASSIFIER_CREDENTIAL_PREFIX) ||
+            suggested.startsWith(COPSE_MACHINES_KEY_PREFIX)
+            ? `provider-${suggested}`
+            : suggested,
           current.map((provider) => provider.slug),
         )
     const next: StoredExtraProvider = { ...record, slug }
@@ -119,6 +128,9 @@ export async function deleteExtraProvider(slug: string): Promise<ExtraProvider[]
     !storedProviders().some((provider) => provider.slug === slug)
   ) {
     throw new Error('Classifier credentials must be removed through their classifier profile.')
+  }
+  if (slug.startsWith(COPSE_MACHINES_KEY_PREFIX)) {
+    throw new Error('Copse machine credentials are removed in Settings → Machines.')
   }
   const list = await updateSetting<StoredExtraProvider[]>('extraProviders', [], (raw) =>
     (Array.isArray(raw) ? raw : []).filter((provider) => provider.slug !== slug),

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { it } from 'node:test'
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime'
 import { baseSandboxConfig, workspaceSandboxOverlay } from './config.ts'
+import { skipUnlessToolInstalled } from './tool-fixture-gate.test-support.ts'
 
 const cargo = join(homedir(), '.cargo', 'bin', 'cargo')
 
@@ -14,7 +15,7 @@ it(
   { skip: process.platform === 'win32', timeout: 60_000 },
   async (t) => {
     if (!existsSync(cargo) || spawnSync(cargo, ['--version']).status !== 0) {
-      t.skip('requires a rustup install under ~/.cargo')
+      skipUnlessToolInstalled(t, 'requires a rustup install under ~/.cargo')
       return
     }
     const workspace = realpathSync(mkdtempSync(join(tmpdir(), 'rust-toolchain-sandbox-')))

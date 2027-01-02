@@ -27,7 +27,6 @@ import type {
 } from '@shared/types/git.ts'
 import { getActiveThread, switchThread } from '@shared/store/thread-helpers.ts'
 import { at } from '@shared/array-utils.ts'
-import { showConfirmDialog } from './confirm-dialog.ts'
 import { extractGithubPrUrls, githubPrKey } from '@shared/git/github-pr-url.ts'
 import { remoteAgentPrIndexKey, type RemoteAgentPrIndexEntry } from '@shared/remote-agent-link.ts'
 import {
@@ -38,7 +37,13 @@ import {
   prMatchesFilter,
   type PrRef,
 } from './pr-pane-list.ts'
-import { prCheckFixDraft, startPrCheckFixThread, startPrDiscussThread } from './pr-pane-thread.ts'
+import {
+  prCheckFixDraft,
+  prReviewThreadsFixDraft,
+  startPrCheckFixThread,
+  startPrDiscussThread,
+  startPrReviewThreadsFixThread,
+} from './pr-pane-thread.ts'
 import { getPromptAttachmentHandlers } from '../attachments/prompt-attachments.ts'
 import { renderMarkdown } from '@copse/streaming-markdown'
 import { attachCodeBlockCopyButtons } from '../markdown/code-block-copy.ts'
@@ -65,6 +70,7 @@ import {
 import type { GithubPrRef } from '@shared/git/github-pr-url.ts'
 import { renderPrThreadRelationships } from './pr-thread-relationships.ts'
 import { githubSamlAuthorizationUrl, isGithubSamlError } from './pr-auth-error.ts'
+import { isConfirmationDeclined } from '../confirmation-declined.ts'
 import { ipcErrorMessage } from '../ipc-error-message.ts'
 import { selectRightPanel } from '../controller/panels.ts'
 import { selectActiveWorkspace } from '../controller/active-workspace.ts'
@@ -382,6 +388,8 @@ export function mountPrPane(
   // selected. Kept across the re-select an action triggers so its outcome stays
   // visible while the refreshed details load.
   let lastActionMessage: { text: string; ok: boolean } | null = null
+  /** Unsent review-thread replies by thread id, kept while the pane is open. */
+  const reviewReplyDrafts = new Map<string, string>()
 
   // Cross-repo "your PRs" are lazy: not queried until the section is expanded,
   // so the default view costs only the workspace + chat-linked lookups.
@@ -906,10 +914,9 @@ export function mountPrPane(
     renderSections()
   }
 
-  /** A PR lifecycle action button: confirm → invoke → show outcome → refresh. */
+  /** Main confirms the exact GitHub action and PR. Do not add a second renderer prompt. */
   function actionButton(
     label: string,
-    confirmMessage: string,
     run: (ref: PrRef) => Promise<PrActionResult>,
   ): HTMLButtonElement {
     const btn = el(
@@ -923,7 +930,6 @@ export function mountPrPane(
       const menu = btn.closest('details')
       if (menu) menu.open = false
       void (async (): Promise<void> => {
-        if (!(await showConfirmDialog({ message: confirmMessage, confirmLabel: label }))) return
         for (const other of metaHost.querySelectorAll<HTMLButtonElement>('.pr-action-btn')) {
           other.disabled = true
         }
@@ -932,7 +938,14 @@ export function mountPrPane(
           const result = await run(ref)
           outcome = { text: result.message, ok: result.ok }
         } catch (err) {
-          outcome = { text: err instanceof Error ? err.message : 'Action failed', ok: false }
+          if (isConfirmationDeclined(err)) {
+            if (isStillSelected(ref)) {
+              lastActionMessage = null
+              renderMeta()
+            }
+            return
+          }
+          outcome = { text: ipcErrorMessage(err, 'Action failed'), ok: false }
         }
         // Only surface the outcome if this PR is still the one on screen — a
         // mid-flight switch to another PR must not show this result there.
@@ -1100,13 +1113,10 @@ export function mountPrPane(
     overflow.append(summary, menu)
     const actions = el('div', { class: 'pr-viewer-actions' }, newThreadBtn)
     if (prDetails.state === 'OPEN') {
-      const ref = { owner: prDetails.owner, repo: prDetails.repo, number: prDetails.number }
-      const approve = actionButton('Approve', `Approve pull request #${String(ref.number)}?`, (r) =>
-        api.gh.approvePr(r.owner, r.repo, r.number),
-      )
+      const approve = actionButton('Approve', (r) => api.gh.approvePr(r.owner, r.repo, r.number))
       actions.append(approve)
       menu.append(
-        actionButton('Rerun CI', `Re-run the failed CI runs for #${String(ref.number)}?`, (r) =>
+        actionButton('Rerun CI', (r) =>
           api.gh.rerunFailedRuns(r.owner, r.repo, r.number).then((result) => {
             if (result.ok) return result
             return { ...result, message: '', ok: true }
@@ -1115,16 +1125,12 @@ export function mountPrPane(
       )
       if (prDetails.isDraft)
         menu.append(
-          actionButton('Mark ready', `Mark #${String(ref.number)} ready for review?`, (r) =>
-            api.gh.markPrReady(r.owner, r.repo, r.number),
-          ),
+          actionButton('Mark ready', (r) => api.gh.markPrReady(r.owner, r.repo, r.number)),
         )
       if (!prDetails.autoMergeEnabled)
         menu.append(
-          actionButton(
-            'Enable auto-merge',
-            `Enable merge-when-ready for #${String(ref.number)}?`,
-            (r) => api.gh.enableAutoMerge(r.owner, r.repo, r.number),
+          actionButton('Enable auto-merge', (r) =>
+            api.gh.enableAutoMerge(r.owner, r.repo, r.number),
           ),
         )
     }
@@ -1213,7 +1219,7 @@ export function mountPrPane(
           ? prDetails.files.length
           : activity && !activity.error
             ? section.key === 'comments'
-              ? activity.comments.length
+              ? activity.comments.length + activity.reviewThreads.length
               : section.key === 'checks'
                 ? activity.checks.length
                 : undefined
@@ -1221,7 +1227,7 @@ export function mountPrPane(
       if (count !== undefined) {
         const truncated =
           section.key === 'comments'
-            ? activity?.commentsTruncated
+            ? (activity?.commentsTruncated ?? false) || (activity?.reviewThreadsTruncated ?? false)
             : section.key === 'checks'
               ? activity?.checksTruncated
               : false
@@ -1256,22 +1262,73 @@ export function mountPrPane(
         },
         (check, headSha) => {
           if (!prDetails) return
-          const key = prRelationKey(prDetails)
-          const producingThreadId = (prRelationships ?? threadLinks.get(key) ?? []).find((row) =>
-            row.kinds.includes('produced'),
-          )?.threadId
-          if (producingThreadId) {
-            switchThread(store, producingThreadId)
-            void getPromptAttachmentHandlers()?.sendMessage?.(
-              prCheckFixDraft(prDetails, check, headSha),
+          const pr = prDetails
+          handToAgent(
+            () => prCheckFixDraft(pr, check, headSha),
+            () => startPrCheckFixThread(store, pr, check, headSha),
+          )
+        },
+        {
+          address: (threads) => {
+            if (!prDetails || !threads.length) return
+            const pr = prDetails
+            handToAgent(
+              () => prReviewThreadsFixDraft(pr, threads),
+              () => startPrReviewThreadsFixThread(store, pr, threads),
             )
-            return
-          }
-          startPrCheckFixThread(store, prDetails, check, headSha)
-          getPromptAttachmentHandlers()?.focusComposer?.()
+          },
+          reply: (thread, body) =>
+            writeReviewThread((ref) =>
+              api.gh.replyToReviewThread(ref.owner, ref.repo, ref.number, thread.id, body),
+            ),
+          setResolved: (thread, resolved) =>
+            writeReviewThread((ref) =>
+              api.gh.setReviewThreadResolved(ref.owner, ref.repo, ref.number, thread.id, resolved),
+            ),
+          refresh: () => {
+            if (selectedPr) void refreshDetailsAfterAction(selectedPr)
+          },
+          drafts: reviewReplyDrafts,
         },
       )
     }
+  }
+
+  /**
+   * Run a review-thread write for the PR on screen. The thread view shows the
+   * outcome and asks for a refresh on success; nothing is retried.
+   */
+  function writeReviewThread(
+    write: (ref: PrRef) => Promise<PrActionResult>,
+  ): Promise<PrActionResult> {
+    const ref = selectedPr
+    if (!ref)
+      return Promise.resolve({
+        ok: false,
+        backend: 'cli',
+        message: 'No pull request is selected.',
+      })
+    return write(ref)
+  }
+
+  /**
+   * Send follow-up work to the thread that produced this PR, which already has
+   * its checkout and context; with no such thread, open a new one with the
+   * draft in the composer for the user to edit and send.
+   */
+  function handToAgent(draft: () => string, startThread: () => void): void {
+    if (!prDetails) return
+    const key = prRelationKey(prDetails)
+    const producingThreadId = (prRelationships ?? threadLinks.get(key) ?? []).find((row) =>
+      row.kinds.includes('produced'),
+    )?.threadId
+    if (producingThreadId) {
+      switchThread(store, producingThreadId)
+      void getPromptAttachmentHandlers()?.sendMessage?.(draft())
+      return
+    }
+    startThread()
+    getPromptAttachmentHandlers()?.focusComposer?.()
   }
 
   function renderFiles(): void {

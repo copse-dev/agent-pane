@@ -1,6 +1,6 @@
 import type { AppStore } from '@shared/store/store.ts'
 import type { ApiClient } from '../../preload/api.d.ts'
-import type { Project, ProjectGroup, Thread } from '@shared/types'
+import type { Message, Project, ProjectGroup, Thread } from '@shared/types'
 import type { MainWindowNavigation } from '@shared/types/main-window.ts'
 import { getThreadById, sortThreadsNewestFirst } from '@shared/store/thread-helpers.ts'
 import { TRANSCRIPT_META_KEYS, type TranscriptMeta } from '@shared/store/transcript-state.ts'
@@ -8,6 +8,7 @@ import { backgroundProjectOf } from './background-threads.ts'
 import { isApplyingRuntimeOwnedChunk, isRuntimeOwnedMessage } from './runtime-transcript.ts'
 import { recordArrayOrEmpty } from '@shared/unknown-value.ts'
 import type { RendererStorageKey } from '@shared/storage-keys.ts'
+import { withStoredImagesOwnedBy } from '@shared/threads/stored-tool-image.ts'
 
 // On-disk persistence for projects and their chat threads. Projects stay in the
 // shared electron-store (config.json). Threads live in the filesystem-native
@@ -255,6 +256,9 @@ function sendNavigation(api: ApiClient, navigation: MainWindowNavigation): Promi
 const threadWriteKey = (projectId: string, threadId: string): string =>
   `thread:${projectId}:${threadId}`
 
+/** The active autosave's update of the window's copy of a thread main has just created. */
+let threadCreated: ((projectId: string, threadId: string) => void) | null = null
+
 /**
  * Run `start` once this window's queued writes for a thread have landed —
  * synchronously when none are queued. Starting a turn goes through here: main
@@ -271,6 +275,18 @@ export function afterThreadWrites<T>(
   return pending ? pending.catch(() => undefined).then(start) : start()
 }
 
+/** Persist one known thread message through the same ordered write chain as autosave. */
+export function persistThreadMessageNow(
+  api: Pick<ApiClient, 'threads'>,
+  projectId: string,
+  threadId: string,
+  message: Message,
+): Promise<void> {
+  return serializedWrite(threadWriteKey(projectId, threadId), () =>
+    api.threads.appendMessage(projectId, threadId, message),
+  )
+}
+
 type ThreadMeta = Omit<Thread, 'messages' | 'messagesLoaded' | 'hasSavedPlan'>
 
 function metaOf(thread: Thread): ThreadMeta {
@@ -281,6 +297,7 @@ function metaOf(thread: Thread): ThreadMeta {
     messages: _messages,
     messagesLoaded: _messagesLoaded,
     hasSavedPlan: _hasSavedPlan,
+    nativeSteeringRunId: _nativeSteeringRunId,
     ...meta
   } = thread
   return meta
@@ -329,7 +346,9 @@ function metaPatch(prev: ThreadMeta, next: ThreadMeta): Partial<ThreadMeta> {
 // never mistakes the other project's threads for deletions.
 const persistedMeta = new Map<string, Map<string, ThreadMeta>>()
 
-type PendingThreadWrite = { kind: 'save'; thread: Thread; meta: ThreadMeta } | { kind: 'delete' }
+type PendingThreadWrite =
+  | { kind: 'save'; thread: Thread; meta: ThreadMeta }
+  | { kind: 'delete'; store?: AppStore }
 
 // These are targets, not acknowledgements. Comparing against the latest queued
 // target coalesces repeated autosave events, while executing against persistedMeta
@@ -446,9 +465,16 @@ export function acceptRuntimeThreadMeta(
   }
 }
 
+export function isBlankDiscardRefusal(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.message.endsWith('The conversation is not an unused new thread.')
+  )
+}
+
 /** Queue one target, updating the acknowledged baseline only after success. */
 function queueThreadWrite(
-  api: ApiClient,
+  api: Pick<ApiClient, 'threads'>,
   projectId: string,
   threadId: string,
   target: PendingThreadWrite,
@@ -472,7 +498,31 @@ function queueThreadWrite(
       if (target.kind === 'delete') {
         if (previous || unconfirmedCreates.get(projectId)?.has(threadId) || uncertain?.deleted) {
           attemptedDelete = true
-          await api.threads.delete(projectId, threadId)
+          try {
+            await api.threads.delete(projectId, threadId, 'blank-only')
+          } catch (error) {
+            if (!isBlankDiscardRefusal(error)) throw error
+            // A switch optimistically pruned a row that main still owns.
+            // Restore its durable metadata without switching focus or retrying
+            // a destructive operation. Never write an empty transcript over it.
+            const store = target.store
+            if (store && store.getState().activeProjectId === projectId) {
+              const saved = (await api.threads.loadProject(projectId)).find(
+                (row) => row.id === threadId,
+              )
+              const state = store.getState()
+              if (
+                saved &&
+                state.activeProjectId === projectId &&
+                !state.threads.some((row) => row.id === threadId)
+              ) {
+                acknowledgeMetadata(projectId, threadId, metaOf(saved))
+                store.setState({ threads: [...state.threads, { ...saved, messagesLoaded: false }] })
+                store.emit('threads_changed')
+                return
+              }
+            }
+          }
         }
         acknowledgeMetadata(projectId, threadId, null)
       } else {
@@ -484,7 +534,9 @@ function queueThreadWrite(
           }
           const creation = creations.get(threadId) ?? { meta: previous ?? target.meta }
           creations.set(threadId, creation)
-          await api.threads.create(projectId, { ...target.thread, ...target.meta })
+          const { nativeSteeringRunId: _nativeSteeringRunId, ...durableThread } = target.thread
+          await api.threads.create(projectId, { ...durableThread, ...target.meta })
+          threadCreated?.(projectId, threadId)
           submittedPatch = retryMetaPatch(creation.meta, target.meta, uncertain)
         } else {
           submittedPatch = retryMetaPatch(previous, target.meta, uncertain)
@@ -530,13 +582,31 @@ function queueThreadWrite(
   })
 }
 
+/** Persist one captured thread's metadata even when another project is active. */
+export function persistThreadMetadataNow(
+  api: Pick<ApiClient, 'threads'>,
+  projectId: string,
+  thread: Thread,
+): Promise<void> {
+  return queueThreadWrite(api, projectId, thread.id, {
+    kind: 'save',
+    thread,
+    meta: metaOf(thread),
+  })
+}
+
 /**
  * Diff against the latest submitted target to avoid duplicate queued writes.
  * Each callback resolves create/update/delete against the acknowledged baseline
  * when it runs: a failed create must not turn the next save into an update of a
  * thread that does not exist. Rejected targets stay dirty for an unchanged flush.
  */
-function reconcileThreads(api: ApiClient, projectId: string, threads: Thread[]): Promise<void> {
+function reconcileThreads(
+  api: ApiClient,
+  projectId: string,
+  threads: Thread[],
+  store?: AppStore,
+): Promise<void> {
   const previous = new Map(persistedMeta.get(projectId))
   for (const [id, queue] of pendingThreadWrites.get(projectId) ?? []) {
     const target = queue.at(-1)
@@ -561,7 +631,9 @@ function reconcileThreads(api: ApiClient, projectId: string, threads: Thread[]):
   for (const id of potentiallyCreated) {
     const pending = pendingThreadWrites.get(projectId)?.get(id)?.at(-1)
     if (!next.has(id) && pending?.kind !== 'delete') {
-      writes.push(queueThreadWrite(api, projectId, id, { kind: 'delete' }))
+      writes.push(
+        queueThreadWrite(api, projectId, id, { kind: 'delete', ...(store ? { store } : {}) }),
+      )
     }
   }
   // A flush is a durability barrier even when its target was already queued.
@@ -713,7 +785,7 @@ function threadWithMeta(thread: Thread, meta: ThreadMeta, projection?: ReadProje
 }
 
 async function readThreadMetadata(
-  api: ApiClient,
+  api: Pick<ApiClient, 'threads'>,
   projectId: string,
   onlyThreadId?: string,
 ): Promise<Thread[]> {
@@ -885,7 +957,7 @@ export function loadThreads(api: ApiClient, projectId: string): Promise<Thread[]
 
 /** Read/register one restored thread without letting a stale read erase newer writes. */
 export async function loadPersistedThread(
-  api: ApiClient,
+  api: Pick<ApiClient, 'threads'>,
   projectId: string,
   threadId: string,
 ): Promise<Thread | undefined> {
@@ -916,6 +988,26 @@ let activeAutosave: Autosave | null = null
  */
 export function awaitPendingThreadPersistence(): Promise<void> {
   return activeAutosave?.whenIdle() ?? Promise.resolve()
+}
+
+/** Flush debounced metadata before an action whose admission reads it from disk. */
+export function flushPendingThreadPersistence(): Promise<void> {
+  return activeAutosave?.flush() ?? Promise.resolve()
+}
+
+/**
+ * Record a deletion that main already confirmed and completed directly.
+ * The following `threads_changed` reconcile must not issue a second delete or
+ * reopen the native confirmation for the same absent thread.
+ */
+export function acknowledgeThreadDeletion(projectId: string, threadId: string): void {
+  persistedMeta.get(projectId)?.delete(threadId)
+  const creations = unconfirmedCreates.get(projectId)
+  creations?.delete(threadId)
+  if (creations?.size === 0) unconfirmedCreates.delete(projectId)
+  const uncertainties = uncertainThreadWrites.get(projectId)
+  uncertainties?.delete(threadId)
+  if (uncertainties?.size === 0) uncertainThreadWrites.delete(projectId)
 }
 
 /**
@@ -960,7 +1052,28 @@ export function attachAutosave(store: AppStore, api: ApiClient): Autosave {
   let inflightFlush: Promise<void> = Promise.resolve()
 
   const reconcile = (projectId: string): Promise<void> =>
-    reconcileThreads(api, projectId, store.getState().threads)
+    reconcileThreads(api, projectId, store.getState().threads, store)
+
+  // A thread copied from another (a fork, a promoted side chat) starts with that
+  // thread's stored-image references. Creating it copies those images into its
+  // own store, so from then on the window reads its copies, which outlive a
+  // source that is deleted or drops the message.
+  const adoptStoredImages = (projectId: string, threadId: string): void => {
+    const state = store.getState()
+    if (state.activeProjectId !== projectId) return
+    const thread = state.threads.find((candidate) => candidate.id === threadId)
+    if (!thread) return
+    const owner = { projectId, threadId }
+    const messages = thread.messages.map((message) => withStoredImagesOwnedBy(message, owner))
+    if (messages.every((message, index) => message === thread.messages[index])) return
+    store.setState({
+      threads: state.threads.map((candidate) =>
+        candidate.id === threadId ? { ...candidate, messages } : candidate,
+      ),
+    })
+    store.emit('threads_changed')
+  }
+  threadCreated = adoptStoredImages
 
   // Persist one message immediately. Reconcile first (same per-thread queue) so a
   // not-yet-created thread is created before its message is appended.
@@ -1199,7 +1312,12 @@ export function attachAutosave(store: AppStore, api: ApiClient): Autosave {
     }),
   ]
 
-  const onPagehide = (): void => void flush()
+  const onPagehide = (): void => {
+    // The composer debounce may still hold the user's last edit. Collect it
+    // before reconciling the store, otherwise reload restores an older draft.
+    store.emit('composer_draft_flush')
+    void flush()
+  }
   window.addEventListener('pagehide', onPagehide)
 
   const whenIdle = (): Promise<void> => inflightFlush.catch(() => undefined)
@@ -1216,6 +1334,7 @@ export function attachAutosave(store: AppStore, api: ApiClient): Autosave {
         u()
       })
       window.removeEventListener('pagehide', onPagehide)
+      if (threadCreated === adoptStoredImages) threadCreated = null
       if (activeAutosave === autosave) activeAutosave = null
     },
   }

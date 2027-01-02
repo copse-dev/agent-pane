@@ -8,6 +8,8 @@ const ADDRESSED_CONTROLS: ReadonlySet<string> = new Set([
   'close-confirm:respond',
   'agent:abort',
   'container:stop-run',
+  'container:attend-run',
+  'container:follow-up-run',
   'terminal:write',
   'terminal:resize',
   'terminal:destroy',
@@ -71,6 +73,7 @@ export function createWorkspaceNavigation(invoke: Invoke): Invoke {
       // Replies name a pending request, never the ambient workspace.
       channel === 'ssh-prompt:respond' ||
       channel === 'approval:respond' ||
+      channel === 'approval:open-protected' ||
       channel === 'ask:respond' ||
       ADDRESSED_CONTROLS.has(channel)
     ) {

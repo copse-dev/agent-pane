@@ -1,19 +1,27 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { ipcFrame } from '../../../tests/helpers/ipc-frame.ts'
+import { registerTrustedAppFrame, unregisterTrustedAppFrame } from '../windows/app-frames.ts'
 import {
   INDEX_QUERY_PATTERN,
   IpcValidationError,
+  approvalOpenProtectedSchema,
   assertMainFrameSender,
   estimateContextPayloadSchema,
   followUpContextSchema,
   isIndexQueryPattern,
+  isMainFrameSender,
+  isWindowMainFrameSender,
+  keyProviderSchema,
   lmStudioDetectSchema,
   lmStudioDownloadSchema,
   lmStudioTestSchema,
   machineAgentRunSchema,
   parsePortKillArgs,
+  parseIpcArgs,
   parseAcpAuthStatusArgs,
   projectIsActiveForSender,
+  protectedHumanTurnDisplaySchema,
   vncDiscoveryHostSchema,
   vncTargetSchema,
   zHttpUrl,
@@ -24,6 +32,45 @@ import {
 } from './ipc-guards.ts'
 
 describe('ipc-guards assertMainFrameSender', () => {
+  it('accepts registered main and pop-out frames even after the boot window closes', () => {
+    const frames = [ipcFrame(), ipcFrame()]
+    const closedBootWindow = {
+      isDestroyed: (): boolean => true,
+      get webContents(): never {
+        throw new Error('must not read a destroyed window')
+      },
+    }
+    try {
+      for (const frame of frames) {
+        registerTrustedAppFrame(frame)
+        assert.doesNotThrow(() => {
+          assertMainFrameSender({ senderFrame: frame }, closedBootWindow)
+        })
+        assert.equal(isMainFrameSender({ senderFrame: frame }, closedBootWindow), true)
+      }
+    } finally {
+      for (const frame of frames) unregisterTrustedAppFrame(frame)
+    }
+    for (const frame of frames) {
+      assert.equal(isMainFrameSender({ senderFrame: frame }, closedBootWindow), false)
+    }
+  })
+
+  it('rejects null, child, guest and unregistered frames while retaining the boot-window fallback', () => {
+    const mainFrame = ipcFrame()
+    const win = { isDestroyed: (): boolean => false, webContents: { mainFrame } }
+    assert.doesNotThrow(() => {
+      assertMainFrameSender({ senderFrame: mainFrame }, win)
+    })
+    for (const senderFrame of [null, ipcFrame(mainFrame), ipcFrame(), ipcFrame()]) {
+      const event = { senderFrame }
+      assert.throws(() => {
+        assertMainFrameSender(event, win)
+      }, IpcValidationError)
+      assert.equal(isMainFrameSender(event, win), false, 'event-style rejection does not throw')
+    }
+  })
+
   it('never reads webContents of a closed boot window', () => {
     // Electron throws on `win.webContents` after destroy. With a second main
     // window still open, every request it sends must reach the trusted-frame
@@ -43,11 +90,98 @@ describe('ipc-guards assertMainFrameSender', () => {
   })
 })
 
+describe('protected shell chooser IPC arguments', () => {
+  it('accepts one pending request ID and no permission options', () => {
+    const id = '8b10b148-57c3-4823-86f2-3960bf108887'
+    assert.equal(parseIpcArgs(approvalOpenProtectedSchema, [id]), id)
+    for (const args of [[], ['not-an-id'], [[id]], [id, 'turn-tree']]) {
+      assert.throws(() => parseIpcArgs(approvalOpenProtectedSchema, args), IpcValidationError)
+    }
+  })
+})
+
 describe('project-scoped artifact IPC', () => {
   it("accepts only the asking window's active project", () => {
     assert.equal(projectIsActiveForSender('project-1', 'project-1'), true)
     assert.equal(projectIsActiveForSender('project-1', 'project-2'), false)
     assert.equal(projectIsActiveForSender(null, 'project-1'), false)
+  })
+})
+
+describe('protected human display hints', () => {
+  it('does not impose composer attachment-count limits on display-only metadata', () => {
+    const attachments = Array.from({ length: 12 }, (_, index) => ({
+      kind: 'file' as const,
+      label: `file-${String(index)}.txt`,
+      content: 'display snapshot',
+    }))
+    const parsed = protectedHumanTurnDisplaySchema.safeParse({
+      messageId: 'optimistic',
+      snapshot: { content: 'visible prompt', attachments },
+    })
+
+    assert.equal(parsed.success, true)
+    assert.deepEqual(parsed.data?.snapshot?.attachments, attachments)
+  })
+
+  it('accepts inline placement but rejects a renderer-forged canonical projection', () => {
+    const attachment = {
+      kind: 'paste' as const,
+      label: 'Notes',
+      content: 'snapshot',
+      placement: 'inline' as const,
+    }
+    const display = {
+      messageId: 'optimistic',
+      snapshot: { content: `Prompt ${String.fromCodePoint(0xfffc)}`, attachments: [attachment] },
+    }
+
+    assert.deepEqual(protectedHumanTurnDisplaySchema.parse(display)?.snapshot?.attachments, [
+      attachment,
+    ])
+    assert.equal(
+      protectedHumanTurnDisplaySchema.safeParse({
+        ...display,
+        snapshot: {
+          ...display.snapshot,
+          attachments: [{ ...attachment, projection: 'canonical-block' }],
+        },
+      }).success,
+      false,
+    )
+  })
+})
+
+describe('ipc-guards designated utility owner', () => {
+  it('requires both the designated WebContents and its exact main frame', () => {
+    const frame = ipcFrame()
+    const contents = { mainFrame: frame }
+    const win: Parameters<typeof assertMainFrameSender>[1] = {
+      isDestroyed: () => false,
+      webContents: contents,
+    }
+    assert.equal(isWindowMainFrameSender({ sender: contents, senderFrame: frame }, win), true)
+    for (const event of [
+      { sender: contents, senderFrame: null },
+      { sender: contents, senderFrame: ipcFrame(frame) },
+      { sender: { mainFrame: ipcFrame() }, senderFrame: frame },
+      { sender: { mainFrame: ipcFrame() }, senderFrame: ipcFrame() },
+    ]) {
+      assert.equal(isWindowMainFrameSender(event, win), false)
+    }
+    assert.equal(isWindowMainFrameSender({ sender: contents, senderFrame: frame }, null), false)
+    assert.equal(
+      isWindowMainFrameSender(
+        { sender: contents, senderFrame: frame },
+        {
+          isDestroyed: () => true,
+          get webContents(): never {
+            throw new Error('destroyed')
+          },
+        },
+      ),
+      false,
+    )
   })
 })
 
@@ -317,5 +451,13 @@ describe('ACP auth-status IPC payload', () => {
     ]) {
       assert.throws(() => parseAcpAuthStatusArgs(args), IpcValidationError)
     }
+  })
+})
+
+describe('ipc-guards key provider slugs', () => {
+  it('refuses the Copse machines namespace, which only its own confirmed channel writes', () => {
+    assert.equal(keyProviderSchema.safeParse('openai').success, true)
+    assert.equal(keyProviderSchema.safeParse('my-copse-machines-proxy').success, true)
+    assert.equal(keyProviderSchema.safeParse('copse-machines-scaleway').success, false)
   })
 })

@@ -17,7 +17,10 @@ type SchemaUpdate = {
   -readonly [
     K in Exclude<
       keyof typeof RENDERER_WRITABLE_SETTING_SCHEMAS,
-      'trustedSshHosts' | 'trustedPackageRegistries' | 'productionTargets'
+      | 'trustedSshHosts'
+      | 'trustedPackageRegistries'
+      | 'productionTargets'
+      | 'protectedConfirmationsEnabled'
     >
   ]?: z.output<(typeof RENDERER_WRITABLE_SETTING_SCHEMAS)[K]> | undefined
 } & { roleAssignments?: Record<string, string> | undefined }
@@ -66,6 +69,7 @@ describe('ordinary Settings transaction boundary', () => {
       'trustedSshHosts',
       'trustedPackageRegistries',
       'productionTargets',
+      'protectedConfirmationsEnabled',
       'autoRunSandboxCommands',
       'apiKey.openai',
       'unknown',

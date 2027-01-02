@@ -391,9 +391,10 @@ the cost and accessibility considerations at the time of review.
 - **Coverage gap:** the Docker path had never run in CI: the integration tests
   (`thread-container.integration.test.ts`, `acp-container.integration.test.ts`) need
   `COPSE_THREAD_CONTAINER_E2E=1`, which nothing set. `.github/workflows/thread-container.yml`
-  now runs them on `ubuntu-latest` for PRs touching the runtime, nightly, and on dispatch. It is
-  **advisory and has never been run**: it is deliberately outside the `CI Passed` aggregate (pinned
-  by `ci-workflow-invariants.test.ts`) until it has been observed green. Unverified on hosted
+  now runs them on `ubuntu-24.04` for PRs touching the runtime, nightly, and on dispatch. It is
+  **advisory**: it is deliberately outside the `CI Passed` aggregate (pinned by
+  `ci-workflow-invariants.test.ts`). It has been green on hosted runners for PRs and nightlies since
+  18 November 2026, so promoting it can now be decided on that record. Unverified on hosted
   runners: the `--pids-limit` / `--memory` / non-root checks, seccomp/AppArmor attestation, bind-mount
   ownership under the guest's unprivileged uid, and pulling the base image by digest. The test needs
   no model or credentials (a scripted model server and scripted ACP agent). A real-model run is

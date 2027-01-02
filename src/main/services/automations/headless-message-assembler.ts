@@ -37,7 +37,7 @@ import { appendMessage } from '../thread-store.ts'
 export interface HeadlessAutomationRun {
   host: AgentHost<StreamChunk>
   /** Add and persist the prompt that starts this turn. */
-  appendUserMessage(prompt: string): Promise<void>
+  appendUserMessage(prompt: string, images?: string[]): Promise<void>
   /** Resolve once every `appendMessage` call queued by the run has settled. */
   flush(): Promise<void>
   /** Why the turn failed, from its `turn_outcome`; null when it did not fail. */
@@ -161,6 +161,15 @@ export function createHeadlessAutomationRun(
           } else if (chunk.channel === 'thought') {
             appendReasoning(store, bubbleAfterTools(), chunk.content.text)
           } else {
+            // Match the shared reducer: only a repeated ACP message id continues
+            // text across a tool event.
+            if (
+              chunk.messageId !== undefined &&
+              chunk.messageId === previousId &&
+              acpOwner('message', chunk.messageId) === msgId
+            ) {
+              toolSinceText = false
+            }
             appendText(chunk.content.text)
           }
           rememberAcpOwner(chunk.channel, chunk.messageId)
@@ -278,8 +287,8 @@ export function createHeadlessAutomationRun(
 
   return {
     host,
-    async appendUserMessage(prompt: string): Promise<void> {
-      const id = addMessage(store, threadId, 'user', prompt)
+    async appendUserMessage(prompt: string, images?: string[]): Promise<void> {
+      const id = addMessage(store, threadId, 'user', prompt, images)
       persist(id)
       await pending
     },

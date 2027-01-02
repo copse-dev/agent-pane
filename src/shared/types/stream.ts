@@ -58,6 +58,15 @@ export interface TranscriptAnnotation {
 
 export type StreamChunk =
   | AgentStreamChunk
+  | { type: 'steering_ready'; runId: string | null }
+  /** A human note was committed to the existing native parent turn. */
+  | {
+      type: 'steering_applied'
+      messageId: string
+      text: string
+      /** Main reviewed and durably accepted `text` as canonical prompt bytes. */
+      promptRepresentation: 'canonical-provider'
+    }
   /** One v1 ACP assistant/reasoning content item, retaining message boundaries. */
   | {
       type: 'acp_content'
@@ -84,9 +93,24 @@ export type StreamChunk =
       hidden?: true
       content: UserContent
       origin: MachineMessageOrigin
+      /** Main accepted `content` as the exact reviewed provider prompt. */
+      promptRepresentation?: 'canonical-provider'
       attachments?: TranscriptAttachment[]
       startingCommit?: string
       dirty?: boolean
+    }
+  /** Main-validated human prompt accepted at a trusted dispatch boundary. */
+  | {
+      type: 'protected_human_turn_start'
+      content: UserContent
+      /** Main-owned accepted identity; may reconcile an optimistic renderer bubble. */
+      messageId: string
+      /** Marks `content` as the exact validated bytes accepted by Main before dispatch policy. */
+      promptRepresentation: 'canonical-provider'
+      /** Main verified that the optimistic display matches its accepted text. */
+      preserveOptimisticDisplay?: true
+      /** Exact display snapshots Main verified before an unchanged protected review. */
+      attachments?: TranscriptAttachment[]
     }
   /**
    * Patch an existing external ACP tool call. ACP agents may send the title and

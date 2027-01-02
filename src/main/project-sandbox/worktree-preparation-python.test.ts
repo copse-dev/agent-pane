@@ -20,6 +20,7 @@ import { baseSandboxConfig } from './config.ts'
 import { setProjectSandboxEnabled } from './enabled.ts'
 import { runWorktreePreparationProcess } from './worktree-preparation.ts'
 import { inspectWorktreePreparation, prepareWorktree } from '../services/worktree-preparation.ts'
+import { skipUnlessToolInstalled } from './tool-fixture-gate.test-support.ts'
 
 const WHEEL_FIXTURE_SCRIPT = `
 import sys, zipfile
@@ -157,7 +158,10 @@ it(
       spawnSync('uv', ['--version']).status !== 0 ||
       spawnSync('python3', ['--version']).status !== 0
     ) {
-      t.skip('real uv fixture requires installed uv and Python; no global tool installation')
+      skipUnlessToolInstalled(
+        t,
+        'real uv fixture requires installed uv and Python; no global tool installation',
+      )
       return
     }
     const parent = realpathSync(mkdtempSync(join(tmpdir(), 'uv-preparation-test-')))
@@ -192,15 +196,13 @@ with zipfile.ZipFile(sys.argv[1], 'w') as wheel:
     )
     assert.equal(lock.status, 0, lock.stderr)
     const originalLock = readFileSync(join(root, 'uv.lock'), 'utf8')
-    // The fixture never leaves the machine, so the host's TLS trust overrides
-    // are not under test. uv loads them at startup and fails when one names a
-    // bundle the sandbox cannot read.
+    // uv loads TLS trust at startup even offline. Name a CA bundle the sandbox
+    // cannot read, as a corporate CA under the denied home directory would be:
+    // offline preparation must not pass it through (#4417).
     const env = {
-      ...Object.fromEntries(
-        Object.entries(process.env).filter(
-          ([key]) => !['SSL_CERT_FILE', 'SSL_CERT_DIR', 'UV_NATIVE_TLS'].includes(key),
-        ),
-      ),
+      ...process.env,
+      SSL_CERT_FILE: join(parent, 'unreadable-ca.pem'),
+      UV_NATIVE_TLS: 'true',
       COPSE_DIR: join(parent, 'profile'),
     }
     await SandboxManager.initialize(baseSandboxConfig(), undefined, false)
@@ -270,7 +272,10 @@ it(
   { skip: process.platform === 'win32' },
   async (t) => {
     if (spawnSync('python3', ['-m', 'pip', '--version']).status !== 0) {
-      t.skip('real pip fixture requires installed Python and pip; no global tool installation')
+      skipUnlessToolInstalled(
+        t,
+        'real pip fixture requires installed Python and pip; no global tool installation',
+      )
       return
     }
     const parent = realpathSync(mkdtempSync(join(tmpdir(), 'pip-preparation-test-')))

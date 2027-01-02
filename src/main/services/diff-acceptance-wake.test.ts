@@ -10,6 +10,7 @@ import {
   approveStagedDiff,
   awaitStagedDiffDecision,
   clearDiffQueueForTest,
+  runWithStagedDiffReviewer,
   stageDiff,
 } from './diff-queue.ts'
 import {
@@ -103,6 +104,25 @@ describe('change acceptance notification', () => {
     await flush()
     assert.deepEqual(at(received, 1).paths, ['conflict.txt'])
     assert.equal(at(received, 1).turnTreeId, 'tree-1')
+  })
+
+  it("wakes a turn host's turn whose edit the window accepted, and not one it rejected", async () => {
+    const decisions: ((approved: boolean) => Promise<string>)[] = []
+    const reviewed = (path: string): Promise<string> =>
+      runWithStagedDiffReviewer(
+        (_entry, decide) => decisions.push(decide),
+        () => stage(path),
+      )
+    await reviewed('kept.txt')
+    await reviewed('dropped.txt')
+    assert.match(await at(decisions, 1)(false), /rejected/)
+    await flush()
+    assert.equal(received.length, 0)
+    assert.match(await at(decisions, 0)(true), /Approved and applied/)
+    await flush()
+    assert.equal(received.length, 1)
+    assert.equal(at(received, 0).turnTreeId, 'tree-1')
+    assert.deepEqual(at(received, 0).paths, ['kept.txt'])
   })
 
   it('does not wake for an empty queue or a conflicting single approval', async () => {

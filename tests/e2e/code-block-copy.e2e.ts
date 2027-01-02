@@ -5,6 +5,7 @@ import { resetUserData, seedCodeBlockCopyFixture } from './helpers/seed-config.t
 import { approveUnsandboxedTerminalIfPrompted } from './helpers/terminal-approval.ts'
 import { expectAssistantReply, installMockScenario } from './helpers/mock-scenario.ts'
 import { E2E_SCREENSHOT_DIR, saveAppScreenshot } from './helpers/screenshot.ts'
+import { acceptProtectedPrompt } from './helpers/composer.ts'
 
 describe('code block actions', () => {
   before(async () => {
@@ -90,6 +91,7 @@ describe('code block actions', () => {
         timeoutMsg: 'the run never reported its exit',
       },
     )
+    await acceptProtectedPrompt()
     await expect(runButton).toHaveAttribute('data-run-state', 'succeeded')
     await expect(output.$('summary')).toHaveText('Output · exit 0')
     await expect(output.$('.code-block-output-text')).toHaveText(expect.stringContaining('424242'))
@@ -103,9 +105,19 @@ describe('code block actions', () => {
     )
     await expect($('.attachment-chip.shell-chip')).not.toExist()
 
-    await sent.click()
-    const preview = await $('dialog.attachment-preview-dialog[open]').getElement()
-    await preview.waitForDisplayed({ timeout: 10_000 })
+    // The reviewed bubble can be replaced by its persisted copy just after it
+    // renders, so a first click may land on the row being swapped out.
+    const preview = $('dialog.attachment-preview-dialog[open]')
+    await browser.waitUntil(
+      async () => {
+        if (await preview.isDisplayed()) return true
+        await $('.msg-user .transcript-attachment-shell')
+          .click()
+          .catch(() => undefined)
+        return preview.isDisplayed()
+      },
+      { timeout: 15_000, interval: 500, timeoutMsg: 'the sent output never opened its preview' },
+    )
     await expect(preview.$('.attachment-preview-text')).toHaveText(
       expect.stringContaining('424242'),
     )

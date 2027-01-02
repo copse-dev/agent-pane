@@ -35,6 +35,7 @@ import {
   type ProjectViewStateRegistry,
 } from './project-view-state.ts'
 import { showErrorToast } from '../views/toast.ts'
+import { isConfirmationDeclined } from '../confirmation-declined.ts'
 import { compactSidebarThread, type SidebarThread } from './sidebar-thread.ts'
 import {
   adoptBackgroundThreads,
@@ -140,6 +141,13 @@ const residentThreads = new ProjectThreadCache()
  * this list, so a snapshot taken on leaving keeps the revision it reflects.
  */
 let activeListRevision: { projectId: string; revision: number } | null = null
+
+// Each selection publishes a new list revision object, even on A → B → A
+// with unchanged metadata. A project id or revision number alone can repeat.
+function captureSelection(store: AppStore, id: string): () => boolean {
+  const selection = activeListRevision
+  return () => activeListRevision === selection && store.getState().activeProjectId === id
+}
 
 function reflectedRevision(api: ApiClient, projectId: string): number {
   return activeListRevision?.projectId === projectId
@@ -404,6 +412,32 @@ export function attachProjectThreadCache(store: AppStore): () => void {
       cacheThreads(activeProjectId, threads)
     }
   })
+}
+
+/**
+ * Main rewrote a thread's history on disk (a bring-back from a Copse machine
+ * copied its turns back): drop the transcript held here, so the open thread
+ * reads it again and any other project reloads its list when next shown.
+ */
+export function reloadThreadFromDisk(
+  store: AppStore,
+  api: ApiClient,
+  projectId: string,
+  threadId: string,
+): void {
+  invalidateProjectThreadLoads(api, projectId)
+  residentThreads.delete(projectId)
+  const { activeProjectId, threads } = store.getState()
+  if (activeProjectId !== projectId) return
+  const thread = threads.find((item) => item.id === threadId)
+  // A turn streaming into it holds what disk has and more.
+  if (!thread || thread.messagesLoaded === false || thread.status === 'running') return
+  store.setState({
+    threads: threads.map((item) =>
+      item.id === threadId ? { ...item, messages: [], messagesLoaded: false } : item,
+    ),
+  })
+  store.emit('threads_changed')
 }
 
 /** Refresh main-owned checkout state after cleanup without replacing local edits. */
@@ -696,6 +730,7 @@ function applyProjectSelection(
     panelTab: view.panelTab,
     filesPaneOpen: view.filesPaneOpen,
     rightPanelMode: view.rightPanelMode,
+    rightPanelSplitMode: view.rightPanelSplitMode,
     // Opening succeeded — lift any prior "folder missing" quarantine (#997).
     projects: projectsWithMissingCleared(store.getState().projects, id),
   })
@@ -722,7 +757,7 @@ async function finishActivate(
   outgoingId: string | null,
   outgoingThreads: Thread[],
   pendingThreadId: string | null,
-  rollbackSelection: () => void,
+  rollbackSelection: () => Promise<void> | undefined,
 ): Promise<void> {
   // DEBUG BRANCH: one span per project activation, split into the three things
   // it actually waits on — pointing main at the new root, reading that project's
@@ -826,7 +861,7 @@ async function finishActivate(
 
   if (!opened) {
     if (store.getState().activeProjectId === id) {
-      rollbackSelection()
+      void rollbackSelection()
     } else {
       // Never displayed, so there is no transcript to roll back. The preload
       // still holds the rejected selection as its barrier until one succeeds,
@@ -858,6 +893,7 @@ async function finishActivate(
     return
   }
 
+  const isCurrent = captureSelection(store, id)
   const { projects, activeThreadId: appliedThreadId } = store.getState()
   // Rewrite the projects list only if the apply changed it (a cleared `missing`
   // flag, or an edit that landed mid-switch); otherwise record just the thread.
@@ -866,7 +902,7 @@ async function finishActivate(
     : saveProjects(api, projects, id, appliedThreadId))
   endSwitch(gen, id)
   endActivate({ outcome: 'ok', threads: store.getState().threads.length })
-  void resumePendingQueues(store, api)
+  void resumePendingQueues(store, api, isCurrent)
 }
 
 /** Function names (no paths) of the frames that led to `activate`, for the perf trace. */
@@ -923,7 +959,7 @@ function activate(
     recordProjectViewState(projectViewState, outgoingId, captureProjectViewState(store.getState()))
   }
 
-  const rollbackSelection = (): void => {
+  const rollbackSelection = (): Promise<void> | undefined => {
     if (gen !== switchGeneration || store.getState().activeProjectId !== id || !outgoingId) return
     const outgoing = store.getState().projects.find((project) => project.id === outgoingId)
     if (!outgoing) return
@@ -939,7 +975,7 @@ function activate(
     void flushProjectThreads(api, id, abandoned.threads).catch((error: unknown) => {
       console.warn('[projects] could not persist the interrupted selection:', error)
     })
-    void setWorkspaceForSelection(api, outgoing.path, outgoing.sshHost)
+    const restored = setWorkspaceForSelection(api, outgoing.path, outgoing.sshHost)
     applyProjectSelection(
       store,
       api,
@@ -951,6 +987,17 @@ function activate(
       activeThreadId,
       id,
       store.getState().threads,
+    )
+    // Applying the outgoing list invalidates its original live-run query.
+    // Recheck only once its workspace opens, and only for this selection.
+    const isCurrent = captureSelection(store, outgoingId)
+    return restored.then(
+      (opened) => {
+        if (opened && isCurrent()) void resumePendingQueues(store, api, isCurrent)
+      },
+      (error: unknown) => {
+        console.warn('[projects] could not restore the outgoing workspace:', error)
+      },
     )
   }
 
@@ -970,7 +1017,7 @@ function activate(
       endSwitch(gen, id)
       return
     }
-    rollbackSelection()
+    const restoring = rollbackSelection()
     // A failed load leaves the outgoing project in the store, even though main
     // and navigation already name the target. Queue restoration before another
     // switch can dispatch, then notify waiters only once those writes settle.
@@ -979,7 +1026,8 @@ function activate(
     const active = state.projects.find((project) => project.id === state.activeProjectId)
     const root = active?.path ?? state.workspaceRoot
     await Promise.all([
-      root ? setWorkspaceForSelection(api, root, active?.sshHost) : Promise.resolve(),
+      restoring ??
+        (root ? setWorkspaceForSelection(api, root, active?.sshHost) : Promise.resolve()),
       saveNavigation(api, state.activeProjectId, state.activeThreadId),
     ]).catch((restoreError: unknown) => {
       console.warn('[projects] could not restore navigation after a failed switch:', restoreError)
@@ -1117,9 +1165,7 @@ export async function addProjectFromPath(
     id = existing.id
   } else {
     id = uuid()
-    store.setState({
-      projects: [...store.getState().projects, { id, path, name: basename(path) }],
-    })
+    store.setState({ projects: [...store.getState().projects, { id, path, name: basename(path) }] })
   }
   return activateAndWait(store, api, id, path)
 }
@@ -1251,6 +1297,7 @@ export async function restoreProject(
   cacheThreads(id, merged)
   residentThreads.remember(id, merged, revision)
   activeListRevision = { projectId: id, revision }
+  const isCurrent = captureSelection(store, id)
   const activeThreadId =
     preferredThreadId && merged.some((thread) => thread.id === preferredThreadId)
       ? preferredThreadId
@@ -1283,7 +1330,7 @@ export async function restoreProject(
   else normalizeBlankThreads(store)
   store.emit('projects_changed')
   store.emit('threads_changed')
-  void resumePendingQueues(store, api)
+  void resumePendingQueues(store, api, isCurrent)
 }
 
 // Starter prompt seeded into the composer when a new project is created, so
@@ -1321,7 +1368,27 @@ export async function createNewProject(store: AppStore, api: ApiClient): Promise
   const state = store.getState()
   const threadId = state.activeThreadId ?? createThread(store)
   setThreadDraftPrompt(store, threadId, NEW_PROJECT_STARTER_PROMPT)
+  void offerProjectTrust(api, root)
   return true
+}
+
+/**
+ * Offer, once, to trust a local project the user just added themselves (Open
+ * folder or New project). Trust stays off by default and is never granted without
+ * this explicit yes: it is the gate for repo-shipped MCP servers, hooks and
+ * instructions and for the shell auto-approval tiers, so an untrusted project
+ * asks before every command. Declining leaves the project untrusted, and it is
+ * not asked again on later opens. Settings → Sources can still trust it.
+ */
+async function offerProjectTrust(api: ApiClient, root: string): Promise<void> {
+  try {
+    if ((await api.workspace.get()) !== root || (await api.workspace.isTrusted())) return
+    // Main owns the single confirmation and checks the expected root before
+    // asking and again before granting trust.
+    await api.workspace.setTrusted(true, root)
+  } catch (err: unknown) {
+    if (!isConfirmationDeclined(err)) showErrorToast('Could not trust project', err)
+  }
 }
 
 /** Parent directory of the most recently created/opened local project, else home. */
@@ -1338,13 +1405,15 @@ function lastProjectDirectory(store: AppStore): string {
 export async function addProject(store: AppStore, api: ApiClient): Promise<boolean> {
   const path = await api.workspace.open()
   if (!path) return false
+  const isNew = !findProjectByKey(store.getState().projects, undefined, path)
   await addProjectFromPath(store, api, path)
+  if (isNew) void offerProjectTrust(api, path)
   return true
 }
 
 export async function addRemoteProject(store: AppStore, api: ApiClient): Promise<boolean> {
   const { openRemoteFolderDialog } = await import('../views/remote-folder-dialog.ts')
-  const picked = await openRemoteFolderDialog(api)
+  const picked = await openRemoteFolderDialog(api, { projects: store.getState().projects })
   if (!picked) return false
   await addProjectFromRemotePath(store, api, picked.hostId, picked.path)
   return true

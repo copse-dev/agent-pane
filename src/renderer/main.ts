@@ -109,6 +109,8 @@ import {
   markNavigationRestored,
   suspendNavigationWrites,
 } from './controller/persistence.ts'
+import { closeThreadFromShortcut } from './controller/delete-thread.ts'
+import { ipcErrorMessage } from './ipc-error-message.ts'
 import { begin as perfBegin, mark as perfMark } from './perf.ts'
 import { startPerfAutopilot } from './perf-autopilot.ts'
 import { attachThreadHydration } from './controller/thread-hydration.ts'
@@ -455,7 +457,7 @@ async function boot(): Promise<void> {
   })
   api.menu.onShowTerminal(() => {
     ensureLayout()
-    openRightPanelWithWorkspace(store, api, 'terminal')
+    store.emit('request_full_access_terminal')
   })
   api.menu.onShowChanges(() => {
     ensureLayout()
@@ -852,29 +854,19 @@ function registerKeyboardShortcuts(): void {
 }
 
 async function confirmDeleteThread(): Promise<void> {
-  const { activeThreadId, activeProjectId, threads } = store.getState()
-  if (!activeThreadId || !activeProjectId || threads.length <= 1) return
-  if (
-    !(await showConfirmDialog({
-      message: 'Delete this thread?',
-      confirmLabel: 'Delete',
-      danger: true,
-    }))
-  ) {
-    return
+  try {
+    await closeThreadFromShortcut(store, api, requireElement('input-bar'), () =>
+      showConfirmDialog({
+        message: 'Delete this thread?',
+        confirmLabel: 'Delete',
+        danger: true,
+      }),
+    )
+  } catch (error) {
+    if (!ipcErrorMessage(error, 'Deletion failed').toLowerCase().includes('cancelled')) {
+      showErrorToast('Could not delete conversation', error)
+    }
   }
-  void api.agent.clearHistory(activeProjectId, activeThreadId)
-  const index = threads.findIndex((t) => t.id === activeThreadId)
-  const remaining = threads.filter((t) => t.id !== activeThreadId)
-  const newActive = remaining[Math.min(index, remaining.length - 1)]?.id ?? null
-  store.setState({
-    threads: remaining,
-    activeThreadId: newActive,
-    openFile: null,
-    activeDiff: null,
-    stagedDiffs: [],
-  })
-  store.emit('threads_changed')
 }
 
 function switchToPrevThread(): void {

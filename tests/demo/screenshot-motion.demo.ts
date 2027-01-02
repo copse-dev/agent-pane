@@ -11,7 +11,7 @@ describe('reference screenshot motion', () => {
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
       svg.id = 'capture-motion-fixture'
       svg.setAttribute('viewBox', '0 0 1000 1000')
-      svg.style.cssText = 'position:fixed;top:100px;left:400px;width:80px;height:80px'
+      svg.style.cssText = 'position:fixed;top:300px;left:80px;width:80px;height:80px'
       const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
       path.setAttribute('class', 'reasoning-activity-path')
       path.setAttribute('d', 'M200 500 A300 300 0 1 1 500 800')
@@ -36,6 +36,18 @@ describe('reference screenshot motion', () => {
     await browser.waitUntil(async () => (await motion()).state === 'running')
     await withCaptureFrame(async () => {
       assert.deepEqual(await motion(), { state: 'paused', time: 1250, opacity: '1' })
+      const visibleArc = await browser.execute(() => {
+        const path = document.querySelector('#capture-motion-fixture path')
+        if (!(path instanceof SVGPathElement)) throw new Error('Missing motion path')
+        const matrix = path.getScreenCTM()
+        if (!matrix) throw new Error('Missing motion path transform')
+        return [0.05, 0.25, 0.5, 0.75, 0.95].every((fraction) => {
+          const point = path.getPointAtLength(path.getTotalLength() * fraction)
+          const screen = new DOMPoint(point.x, point.y).matrixTransform(matrix)
+          return document.elementFromPoint(screen.x, screen.y) === path
+        })
+      })
+      assert.equal(visibleArc, true, 'The complete frozen arc must be unobstructed')
       await $('#capture-motion-fixture').saveScreenshot(
         join(E2E_SCREENSHOT_DIR, 'screenshot-motion-frame.png'),
       )

@@ -6,13 +6,12 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import type { SandboxRuntimeConfig } from '@anthropic-ai/sandbox-runtime'
 import { hasParentTraversalSegment } from '@copse/shell-guard/read-outside-project.ts'
 import { isPathWithin, relativeWithin } from '@copse/std/path-containment.ts'
-import { getApplySeccompBinaryPath } from '@anthropic-ai/sandbox-runtime/dist/sandbox/generate-seccomp-filter.js'
 import { expandScratchPath } from '@shared/acp-scratch-paths.ts'
 import type { AcpAgentSandboxConfig } from '@shared/types/acp.ts'
 import { getSetting } from '../services/storage/settings.ts'
 import { copseManagedPreparationCacheDirs } from '../services/storage/copse-paths.ts'
 import { sanctionedAgentScratchEntries } from './agent-scratch-roots.ts'
-import { linuxSandboxBinaryPaths } from './sandbox-binaries.ts'
+import { applySeccompBinaryPath, linuxSandboxBinaryPaths } from './sandbox-binaries.ts'
 import { canonicalizePathCached } from './canonical-path-cache.ts'
 import { createToolchainReadGuard, toolchainReadExceptions } from './toolchain-read-guard.ts'
 import { ensureWorkspaceTmpDir } from './workspace-tmp.ts'
@@ -24,6 +23,15 @@ import {
   type InternalWorkspaceRootRegistration,
 } from '../services/workspace.ts'
 import { activeThreadReadRoots } from '../services/security/thread-read-roots.ts'
+import {
+  currentReadGrantProjectRoot,
+  projectReadFolders,
+} from '../services/security/project-read-grants.ts'
+import {
+  approvedFolderReadPlan,
+  currentStandingReadRoots,
+  sandboxReadAccessPolicy,
+} from './sandbox-read-access.ts'
 import { threadChatReadRoots } from '../services/security/thread-access.ts'
 import {
   WEB_ALLOWED_ORIGINS_SETTING,
@@ -764,8 +772,37 @@ function corepackCacheCandidates(env: NodeJS.ProcessEnv, home: string): string[]
 }
 
 /**
+ * fnm's Node installs and version aliases, resolved the way fnm does: `$FNM_DIR`, else
+ * `${XDG_DATA_HOME:-~/.local/share}/fnm`, plus macOS's `~/Library/Application Support/fnm`.
+ * `fnm exec --using=<version> <cmd>` lists `node-versions` and reads `aliases` before it
+ * runs anything, so without them it cannot start contained. Only those two subtrees: the
+ * data root is never granted, and `fnm env`'s multishell links under `~/.local/state` stay
+ * unwritable (a writable PATH directory would outlive the sandbox).
+ */
+function fnmDataCandidates(env: NodeJS.ProcessEnv, home: string): string[] {
+  const explicit = env['FNM_DIR']
+  const roots =
+    explicit !== undefined && explicit !== ''
+      ? isAbsolute(explicit)
+        ? [explicit]
+        : []
+      : [
+          join(
+            env['XDG_DATA_HOME'] !== undefined && isAbsolute(env['XDG_DATA_HOME'])
+              ? env['XDG_DATA_HOME']
+              : join(home, '.local', 'share'),
+            'fnm',
+          ),
+          ...(process.platform === 'darwin'
+            ? [join(home, 'Library', 'Application Support', 'fnm')]
+            : []),
+        ]
+  return roots.flatMap((root) => [join(root, 'node-versions'), join(root, 'aliases')])
+}
+
+/**
  * Resolve the user's installed package-manager and interpreter caches so contained
- * commands can start them: Corepack's cache (pinned pnpm/yarn), `~/.bun/bin`, and
+ * commands can start them: Corepack's cache (pinned pnpm/yarn), fnm's Node installs, `~/.bun/bin`, and
  * the pyenv and uv Python installs a `.venv` links into.
  *
  * Read-only: a writable shim directory on PATH would let a contained command
@@ -782,6 +819,7 @@ export function resolveInterpreterToolchainAllowRead(
   const allow: string[] = []
   for (const path of [
     ...corepackCacheCandidates(env, home),
+    ...fnmDataCandidates(env, home),
     ...HOME_INTERPRETER_TOOLCHAIN_DIRS.map((dir) => join(home, dir)),
   ]) {
     const canonical = readTarget(path, true)
@@ -793,7 +831,7 @@ export function resolveInterpreterToolchainAllowRead(
 
 /** ASRT native helpers that must remain executable inside a denied home tree. */
 export function sandboxRuntimeHelperAllowReadPaths(
-  seccompPath: string | null = process.platform === 'linux' ? getApplySeccompBinaryPath() : null,
+  seccompPath: string | null = applySeccompBinaryPath(),
 ): string[] {
   if (!seccompPath) return []
   const helper = resolve(seccompPath)
@@ -806,7 +844,7 @@ export function sandboxRuntimeHelperAllowReadPaths(
 /** Paths bundled workers and ASRT itself must read from inside a denied home tree. */
 export function electronRuntimeAllowReadPaths(
   execPath: string = process.execPath,
-  seccompPath: string | null = process.platform === 'linux' ? getApplySeccompBinaryPath() : null,
+  seccompPath: string | null = applySeccompBinaryPath(),
 ): string[] {
   const invokedExec = resolve(execPath)
   let canonicalExec = invokedExec
@@ -1124,6 +1162,14 @@ export function acpAgentSandboxOverlay(
      * nothing in it becomes writable.
      */
     executables?: readonly string[]
+    /**
+     * The stdio relay an agent without http MCP spawns to reach the native-tool
+     * bridge (`acp-bridge-stdio-relay.ts`). The agent runs it under Copse's own
+     * executable, so the Electron runtime and the relay script become readable,
+     * nothing writable. Only meaningful together with `allowLocalhost`.
+     */
+    nativeToolRelay?: { scriptPath: string }
+    linkedWorktreeGitReadOnly?: boolean
   },
 ): Partial<SandboxRuntimeConfig> {
   const overlay = acpAgentSandboxOverlayWithCheckoutWrites(workspaceRoot, sandbox, opts)
@@ -1139,6 +1185,8 @@ function acpAgentSandboxOverlayWithCheckoutWrites(
         chatReadRoots?: readonly string[]
         stateDirs?: readonly string[]
         executables?: readonly string[]
+        nativeToolRelay?: { scriptPath: string }
+        linkedWorktreeGitReadOnly?: boolean
       }
     | undefined,
 ): Partial<SandboxRuntimeConfig> {
@@ -1146,6 +1194,7 @@ function acpAgentSandboxOverlayWithCheckoutWrites(
   const base = workspaceSandboxOverlay(workspaceRoot, {
     chatReadRoots: opts?.chatReadRoots ?? [],
     chatStoreCarveOuts: stateDirs,
+    ...(opts?.linkedWorktreeGitReadOnly ? { linkedWorktreeGitReadOnly: true } : {}),
   })
   const fs = base.filesystem
   if (!fs) throw new Error('workspaceSandboxOverlay must define a filesystem config')
@@ -1193,7 +1242,22 @@ function acpAgentSandboxOverlayWithCheckoutWrites(
         return []
       }
     })
-  const homeReadPaths = [...keychainReadPaths, ...configuredHomePaths, ...executables]
+  // The relay's script and the `package.json` beside it, which stops Node's
+  // ancestor walk inside the grant (see `StandaloneMainBundle.manifest`).
+  const relayReadPaths =
+    opts?.allowLocalhost === true && opts.nativeToolRelay
+      ? [
+          ...electronRuntimeAllowReadPaths(),
+          opts.nativeToolRelay.scriptPath,
+          join(dirname(opts.nativeToolRelay.scriptPath), 'package.json'),
+        ]
+      : []
+  const homeReadPaths = [
+    ...keychainReadPaths,
+    ...configuredHomePaths,
+    ...executables,
+    ...relayReadPaths,
+  ]
   const localDomains = opts?.allowLocalhost ? ['localhost', '127.0.0.1', '::1'] : []
   return {
     ...base,
@@ -1457,16 +1521,39 @@ export function workspaceSandboxOverlay(
     chatReadRoots?: readonly string[]
     /** Paths inside the chat store that keep their own grants, not its read-only mount. */
     chatStoreCarveOuts?: readonly string[]
+    /** Inspect the registered worktree without granting Git administration writes. */
+    linkedWorktreeGitReadOnly?: boolean
   },
 ): Partial<SandboxRuntimeConfig> {
   const root = canonicalizeWorkspaceRoot(workspaceRoot)
   const internalRoot = getInternalWorkspaceRootRegistration(root)
+  const gitReadOnly = opts?.linkedWorktreeGitReadOnly === true
   const toolchainRead = [
     ...resolveNodeToolchainAllowRead(),
     ...resolveRustToolchainAllowRead(),
     ...resolveInterpreterToolchainAllowRead(),
   ]
   const sandboxRuntimeRead = sandboxRuntimeHelperAllowReadPaths()
+  // Settings → Permissions → Sandbox read access. Default groups (toolchains,
+  // caches) and the folders this project approved are readable, never
+  // writable; credentials inside an approved folder stay denied. The
+  // classifier lists the same roots as contained reads (shell-guard-environment.ts).
+  const readPolicy = sandboxReadAccessPolicy()
+  const standingRead = currentStandingReadRoots().flatMap((entry) => [
+    entry.canonical,
+    `${entry.canonical}/**`,
+  ])
+  const approvedFolders = readPolicy.approvedFolders
+    ? projectReadFolders(currentReadGrantProjectRoot())
+    : []
+  // On Linux a folder whose credential walk failed is left out, never allowed
+  // without its denies (see approvedFolderReadPlan).
+  const approvedFolderPlan = approvedFolderReadPlan(approvedFolders)
+  const approvedFolderRead = approvedFolderPlan.readable.flatMap((folder) => [
+    folder,
+    `${folder}/**`,
+  ])
+  const approvedFolderSecretDeny = approvedFolderPlan.deny
   // Prepared worktrees link dependencies and native runtimes into these fixed,
   // Copse-owned caches. Routine tests/builds need only read them; preparation is
   // the sole path that receives write access after one explicit approval.
@@ -1542,40 +1629,48 @@ export function workspaceSandboxOverlay(
         join(internalRoot.commonGitDir, 'packed-refs.lock'),
         join(internalRoot.commonGitDir, 'packed-refs.new'),
         join(internalRoot.commonGitDir, 'shallow'),
-        // The primary checkout's own state, read-only: its HEAD (without it
-        // `git worktree list` reported the primary at 0000000), its index (so
-        // `git -C <primary> status/diff` work — the refresh write fails
-        // silently), and the admin dir of every registered sibling so the
-        // worktree list is complete. Their working trees stay denied.
-        join(internalRoot.commonGitDir, 'HEAD'),
-        join(internalRoot.commonGitDir, 'ORIG_HEAD'),
-        join(internalRoot.commonGitDir, 'FETCH_HEAD'),
-        join(internalRoot.commonGitDir, 'index'),
-        join(internalRoot.commonGitDir, 'description'),
-        ...internalRoot.siblingGitDirs.flatMap((dir) => [dir, `${dir}/**`]),
-        // Listing `worktrees/` is what lets git enumerate them; a bare entry
-        // for the ancestor of the writable per-worktree dir is only safe where
-        // it cannot shadow that write bind.
-        ...(listingOnlyDirEntriesSupported() ? [join(internalRoot.commonGitDir, 'worktrees')] : []),
-      ]
-    : []
-  const linuxAtomicGitAdminWrite = internalRoot !== null && process.platform === 'linux'
-  const gitAdminWrite = internalRoot
-    ? [
-        internalRoot.gitDir,
-        `${internalRoot.gitDir}/**`,
-        join(internalRoot.commonGitDir, 'objects/**'),
-        join(internalRoot.commonGitDir, 'refs/**'),
-        join(internalRoot.commonGitDir, 'logs/**'),
-        ...(linuxAtomicGitAdminWrite
-          ? [internalRoot.commonGitDir]
+        ...(gitReadOnly
+          ? []
           : [
-              join(internalRoot.commonGitDir, 'packed-refs'),
-              join(internalRoot.commonGitDir, 'packed-refs.lock'),
-              join(internalRoot.commonGitDir, 'packed-refs.new'),
+              // The primary checkout's own state, read-only: its HEAD (without it
+              // `git worktree list` reported the primary at 0000000), its index (so
+              // `git -C <primary> status/diff` work — the refresh write fails
+              // silently), and the admin dir of every registered sibling so the
+              // worktree list is complete. Their working trees stay denied.
+              join(internalRoot.commonGitDir, 'HEAD'),
+              join(internalRoot.commonGitDir, 'ORIG_HEAD'),
+              join(internalRoot.commonGitDir, 'FETCH_HEAD'),
+              join(internalRoot.commonGitDir, 'index'),
+              join(internalRoot.commonGitDir, 'description'),
+              ...internalRoot.siblingGitDirs.flatMap((dir) => [dir, `${dir}/**`]),
+              // Listing `worktrees/` is what lets git enumerate them; a bare entry
+              // for the ancestor of the writable per-worktree dir is only safe where
+              // it cannot shadow that write bind.
+              ...(listingOnlyDirEntriesSupported()
+                ? [join(internalRoot.commonGitDir, 'worktrees')]
+                : []),
             ]),
       ]
     : []
+  const linuxAtomicGitAdminWrite =
+    !gitReadOnly && internalRoot !== null && process.platform === 'linux'
+  const gitAdminWrite =
+    internalRoot && !gitReadOnly
+      ? [
+          internalRoot.gitDir,
+          `${internalRoot.gitDir}/**`,
+          join(internalRoot.commonGitDir, 'objects/**'),
+          join(internalRoot.commonGitDir, 'refs/**'),
+          join(internalRoot.commonGitDir, 'logs/**'),
+          ...(linuxAtomicGitAdminWrite
+            ? [internalRoot.commonGitDir]
+            : [
+                join(internalRoot.commonGitDir, 'packed-refs'),
+                join(internalRoot.commonGitDir, 'packed-refs.lock'),
+                join(internalRoot.commonGitDir, 'packed-refs.new'),
+              ]),
+        ]
+      : []
   const siblingDeny = internalRoot ? uncoveredSiblingDenyPaths(internalRoot.siblingRoots) : []
   // The shared primary checkout is readable (never writable) from a linked
   // worktree — see primaryCheckoutReadPaths for the trade-off. The entries are
@@ -1583,7 +1678,8 @@ export function workspaceSandboxOverlay(
   // and nested sibling worktrees carved out, so under $HOME the home deny
   // still covers those, and outside $HOME `siblingDeny` above does. Sibling
   // packages inside a nested worktree checkout are handled separately below.
-  const primaryCheckoutRead = internalRoot ? primaryCheckoutReadPaths(internalRoot) : []
+  const primaryCheckoutRead =
+    internalRoot && !gitReadOnly ? primaryCheckoutReadPaths(internalRoot) : []
   // Nested execution root (e.g. `worktree/packages/app` under `worktree`):
   // deny siblings at every level of the ancestor chain. Do not broadly deny
   // `${checkoutRoot}/**`: Linux ASRT realizes that as a tmpfs and can no longer
@@ -1594,8 +1690,14 @@ export function workspaceSandboxOverlay(
       : []
   const gitAdminDenyWrite = internalRoot
     ? [
+        ...(gitReadOnly ? [join(internalRoot.checkoutRoot, '.git')] : []),
         join(internalRoot.commonGitDir, 'config'),
         join(internalRoot.commonGitDir, 'config.worktree'),
+        // With `extensions.worktreeConfig` git also reads the linked worktree's
+        // own layer, from its otherwise writable git dir.
+        ...(internalRoot.gitDir !== internalRoot.commonGitDir
+          ? [join(internalRoot.gitDir, 'config.worktree')]
+          : []),
         join(internalRoot.commonGitDir, 'hooks'),
         join(internalRoot.commonGitDir, 'hooks/**'),
         ...(linuxAtomicGitAdminWrite
@@ -1634,6 +1736,18 @@ export function workspaceSandboxOverlay(
     ...siblingDeny,
     ...nestedCheckoutDeny,
   ]
+  const allowRead = [
+    ...existingRead,
+    ...toolchainReadExceptions(
+      [...toolchainRead, ...standingRead, ...approvedFolderRead],
+      deniedRead,
+      existingRead,
+    ),
+  ]
+  // Folders outside home are readable already (only home is denied), so the
+  // approved-folder entries above may have been dropped as unnecessary; their
+  // credential denies apply either way.
+  const finalDeniedRead = [...deniedRead, ...approvedFolderSecretDeny]
   return {
     // Auto-run, sandbox-contained commands get NO network (see
     // containedSandboxNetworkConfig); only user-approved commands run with
@@ -1642,11 +1756,8 @@ export function workspaceSandboxOverlay(
     filesystem: {
       // Deny home reads, re-allow only this project plus the user's git config
       // files (ASRT deny-then-allow; a more-specific allow overrides the deny).
-      denyRead: deniedRead,
-      allowRead: [
-        ...existingRead,
-        ...toolchainReadExceptions(toolchainRead, deniedRead, existingRead),
-      ],
+      denyRead: finalDeniedRead,
+      allowRead,
       allowWrite: [
         root,
         `${root}/**`,

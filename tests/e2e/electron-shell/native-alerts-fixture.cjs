@@ -26,7 +26,8 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
-const { app, BrowserWindow, Notification } = require('electron')
+const { setImmediate } = require('node:timers')
+const { app, BrowserWindow, dialog, Notification } = require('electron')
 
 function install(dir) {
   fs.mkdirSync(dir, { recursive: true })
@@ -40,6 +41,21 @@ function install(dir) {
   }
 
   const shown = []
+  // A spec can answer one real main-process message box at Electron's
+  // boundary, without adding an approval bypass to the product.
+  const showMessageBox = dialog.showMessageBox.bind(dialog)
+  force(dialog, 'showMessageBox', (...args) => {
+    const responsePath = path.join(dir, 'message-box-response.json')
+    if (!fs.existsSync(responsePath)) return showMessageBox(...args)
+    const { response } = JSON.parse(fs.readFileSync(responsePath, 'utf8'))
+    fs.rmSync(responsePath)
+    const options = args.at(-1)
+    if (!Number.isInteger(response) || response < 0 || response >= options.buttons.length) {
+      throw new Error('invalid native message-box response')
+    }
+    record({ type: 'message-box', message: options.message, response })
+    return Promise.resolve({ response, checkboxChecked: false })
+  })
   // Observe actual request delivery, including an unloaded renderer. This is
   // an Electron transport fixture, not an app-only test command.
   app.on('browser-window-created', (_event, win) => {
@@ -65,6 +81,11 @@ function install(dir) {
   })
 
   const actions = {
+    quit: () => {
+      // Record the request before the app's real before-quit path exits.
+      setImmediate(() => app.quit())
+      return {}
+    },
     hide: () => {
       const windows = BrowserWindow.getAllWindows().filter((win) => !win.isDestroyed())
       if (windows.length === 0) throw new Error('no window to hide')

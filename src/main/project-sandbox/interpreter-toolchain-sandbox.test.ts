@@ -88,6 +88,28 @@ describe('resolveInterpreterToolchainAllowRead', () => {
     }
   })
 
+  it("allows fnm's Node installs and aliases, never its data root", () => {
+    const { home, cleanup } = fakeHome()
+    try {
+      const fnm = join(home, '.local', 'share', 'fnm')
+      mkdirSync(join(fnm, 'node-versions', 'v24.20.0', 'installation', 'bin'), { recursive: true })
+      mkdirSync(join(fnm, 'aliases'), { recursive: true })
+      const allow = resolveInterpreterToolchainAllowRead({}, home)
+      assert.deepEqual(allow, [...tree(join(fnm, 'node-versions')), ...tree(join(fnm, 'aliases'))])
+      assert.ok(!allow.includes(fnm))
+
+      const moved = join(home, 'fnm-dir')
+      mkdirSync(join(moved, 'node-versions'), { recursive: true })
+      assert.deepEqual(
+        resolveInterpreterToolchainAllowRead({ FNM_DIR: moved }, home),
+        tree(join(moved, 'node-versions')),
+      )
+      assert.deepEqual(resolveInterpreterToolchainAllowRead({ FNM_DIR: 'relative' }, home), [])
+    } finally {
+      cleanup()
+    }
+  })
+
   it('adds nothing when no toolchain is installed', () => {
     const { home, cleanup } = fakeHome()
     try {
@@ -174,15 +196,35 @@ describe('resolveInterpreterToolchainAllowRead', () => {
   })
 
   it('is read-only in the workspace overlay while home stays denied', () => {
-    const { filesystem } = workspaceSandboxOverlay('/tmp/project')
-    assert.ok(filesystem)
-    assert.ok(filesystem.denyRead.includes(homedir()))
-    for (const path of resolveInterpreterToolchainAllowRead()) {
-      assert.ok(filesystem.allowRead?.includes(path), path)
-      assert.ok(!filesystem.allowWrite.includes(path), path)
-    }
-    for (const path of credentialFiles) {
-      assert.ok(!filesystem.allowRead?.includes(join(homedir(), path)), path)
+    const { home, cleanup } = fakeHome()
+    const corepack = join(home, '.cache', 'node', 'corepack')
+    const bun = join(home, '.bun', 'bin')
+    const env = { HOME: home, USERPROFILE: home, COREPACK_HOME: corepack }
+    const { HOME, USERPROFILE, COREPACK_HOME } = process.env
+    try {
+      mkdirSync(corepack, { recursive: true })
+      mkdirSync(bun, { recursive: true })
+      // An externally mounted Corepack cache is already outside the home deny
+      // and needs no grant. Exercise the actual exception with fake home data.
+      Object.assign(process.env, env)
+      const { filesystem } = workspaceSandboxOverlay('/tmp/project')
+      assert.ok(filesystem)
+      assert.ok(filesystem.denyRead.includes(home))
+      for (const path of [...tree(corepack), ...tree(bun)]) {
+        assert.ok(filesystem.allowRead?.includes(path), path)
+        assert.ok(!filesystem.allowWrite.includes(path), path)
+      }
+      for (const path of credentialFiles) {
+        assert.ok(!filesystem.allowRead?.includes(join(home, path)), path)
+      }
+    } finally {
+      if (HOME === undefined) delete process.env['HOME']
+      else process.env['HOME'] = HOME
+      if (USERPROFILE === undefined) delete process.env['USERPROFILE']
+      else process.env['USERPROFILE'] = USERPROFILE
+      if (COREPACK_HOME === undefined) delete process.env['COREPACK_HOME']
+      else process.env['COREPACK_HOME'] = COREPACK_HOME
+      cleanup()
     }
   })
 

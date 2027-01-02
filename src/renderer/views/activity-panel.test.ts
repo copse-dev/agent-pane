@@ -29,6 +29,7 @@ interface ApprovalEvent {
   body: string
   bodyAdvice?: string
   bodyFooter?: string
+  protectedGrantReview?: boolean
   type: string
 }
 
@@ -164,6 +165,7 @@ describe('activity panel', () => {
   let cancelApproval: (id: string) => void
   let emitAsk: (req: AskEvent) => void
   let responses: Responded[]
+  let protectedOpens: string[]
   let askResponses: Array<{ id: string; answers: string[] }>
   let renders: number
 
@@ -203,6 +205,10 @@ describe('activity panel', () => {
       ): Promise<void> => {
         responses.push({ id, approved, remember, grantScope })
         return Promise.resolve()
+      },
+      'approval.openProtected': (id: string): Promise<undefined> => {
+        protectedOpens.push(id)
+        return Promise.resolve(undefined)
       },
       'ask.respond': (id: string, answers: string[]): Promise<void> => {
         askResponses.push({ id, answers })
@@ -260,6 +266,7 @@ describe('activity panel', () => {
     resetAttention()
     time = manualTime()
     responses = []
+    protectedOpens = []
     askResponses = []
     renders = 0
   })
@@ -373,6 +380,21 @@ describe('activity panel', () => {
     qsRequired<HTMLButtonElement>(detail(), '.activity-open-thread').click()
     assert.equal(panel.isOpen(), false)
     assert.equal(store.getState().activeThreadId, 'deps')
+  })
+
+  it('opens protected review from Activity without reporting an approval', () => {
+    mount([thread('focused'), thread('auth')])
+    emitApproval({ ...shell('req-protected', 'auth'), protectedGrantReview: true })
+    panel.open()
+    const button = review('approval:req-protected')
+    assert.equal(button.textContent, 'Review permission')
+    button.click()
+    assert.deepEqual(protectedOpens, ['req-protected'])
+    assert.deepEqual(responses, [])
+    assert.match(
+      qsRequired(document, '.activity-panel-status').textContent,
+      /Permission review requested/,
+    )
   })
 
   it('approves a background thread once, routed to its own request id, without switching', () => {

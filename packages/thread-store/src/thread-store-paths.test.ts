@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
+import { acquireWriterLease } from './writer-lease.ts'
 import {
   existsSync,
   mkdirSync,
@@ -15,7 +16,8 @@ import { tmpdir } from 'node:os'
 import { join, relative, resolve, sep } from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 import type { Message, Thread } from './thread-types.ts'
-import { explodeThread, foldThread, idPathSegment, type FileToWrite } from './fold.ts'
+import { explodeThread, foldThread, type FileToWrite } from './fold.ts'
+import { idPathSegment } from './blob-names.ts'
 import {
   SPINE_SCHEMA_VERSION,
   serializeSpineLine,
@@ -25,13 +27,18 @@ import {
 import { serializeOkfMessage } from './okf-message.ts'
 import {
   appendHookRun,
+  backfillThreadPrRefs,
   appendMessage,
   createThread,
+  createThreadWithResult,
+  discardPristineProjectThread,
+  getProjectThread,
   loadProjectCatalog,
   loadProjectThreads,
   readHookRun,
   readThreadDirectory,
   saveProjectThread,
+  updateMeta,
 } from './thread-store.ts'
 
 const sha256 = (s: string): string => createHash('sha256').update(s, 'utf8').digest('hex')
@@ -204,6 +211,76 @@ describe('thread-store paths', () => {
     rmSync(root, { recursive: true, force: true })
   })
 
+  it('only discards an unused on-disk composer with no resources or files', async () => {
+    const empty = { ...thread('blank', []), title: 'New Thread' }
+    await createThread('proj', empty, { source: 'renderer' })
+    // The visible sidebar may scan a new row before the user closes it. Its
+    // derived empty PR cache is not evidence that the conversation was used.
+    await backfillThreadPrRefs('proj', ['blank'], () => {})
+    await updateMeta('proj', 'blank', { draftPrompt: '' })
+    assert.deepEqual((await getProjectThread('proj', 'blank'))?.prRefs, [])
+    assert.equal((await getProjectThread('proj', 'blank'))?.lastSettledAt, empty.createdAt)
+    assert.equal(await discardPristineProjectThread('proj', 'blank', () => false), false)
+    assert.ok(await getProjectThread('proj', 'blank'))
+    assert.equal(await discardPristineProjectThread('proj', 'blank', () => true), true)
+    assert.equal(await getProjectThread('proj', 'blank'), null)
+    assert.equal(
+      (await loadProjectCatalog('proj')).some((entry) => entry.id === 'blank'),
+      false,
+    )
+  })
+
+  it('checks side-chat ownership inside the serialized discard, even with an empty parent', async () => {
+    const parent = { ...thread('parent', []), title: 'New Thread' }
+    await createThread('proj', parent, { source: 'renderer' })
+    const queued = createThread('proj', {
+      ...thread('child', []),
+      sideChat: { parentThreadId: 'parent', anchorMessageId: 'old' },
+    })
+    const discard = discardPristineProjectThread('proj', 'parent', () => true)
+    await queued
+    assert.equal(await discard, false)
+    assert.ok(await getProjectThread('proj', 'parent'))
+    assert.ok(await getProjectThread('proj', 'child'))
+  })
+
+  it('refuses a blank discard when a sibling relationship cannot be checked', async () => {
+    await createThread('proj', { ...thread('parent', []), title: 'New Thread' })
+    await createThread('proj', thread('sibling', []))
+    writeFileSync(join(workspace, 'proj', 'sibling', 'meta.json'), '{')
+    assert.equal(await discardPristineProjectThread('proj', 'parent', () => true), false)
+    assert.ok(await getProjectThread('proj', 'parent'))
+  })
+
+  it('preserves drafts, any history or sidecar, runs, and worktree hints', async () => {
+    const empty = { ...thread('protected', []), title: 'New Thread' }
+    for (const change of [
+      { draftPrompt: 'Keep this unsent' },
+      { title: 'Renamed' },
+      { status: 'running' as const },
+      { lastPromptAt: 1 },
+      { lastSettledAt: 3, updatedAt: 3 },
+      { gitBranch: 'test-branch' },
+      {
+        messages: [
+          { id: 'u', role: 'user' as const, content: 'Keep history', toolCalls: [], createdAt: 1 },
+        ],
+      },
+    ]) {
+      await saveProjectThread('proj', { ...empty, ...change })
+      assert.equal(await discardPristineProjectThread('proj', 'protected', () => true), false)
+      assert.ok(await getProjectThread('proj', 'protected'))
+    }
+    const protectedDir = join(workspace, 'proj', 'protected')
+    // Use a separate, genuinely empty record, then add only a sidecar.
+    await createThread('proj', { ...empty, id: 'sidecar' })
+    const sidecarDir = join(workspace, 'proj', 'sidecar')
+    writeFileSync(join(sidecarDir, 'agent-history.json'), '{"messages":[]}')
+    assert.equal(await discardPristineProjectThread('proj', 'sidecar', () => true), false)
+    assert.ok(existsSync(join(sidecarDir, 'agent-history.json')))
+    assert.ok(existsSync(protectedDir))
+  })
+
   /** Every file the store wrote, relative to the workspace, outside thread `t1`. */
   function strayFiles(): string[] {
     return filesUnder(workspace).filter(
@@ -230,6 +307,11 @@ describe('thread-store paths', () => {
     assert.deepEqual(strayFiles(), [])
     const [loaded] = await loadProjectThreads('proj')
     assert.deepEqual(loaded?.messages, messages)
+  })
+
+  it('reports atomically whether an idempotent create actually created the thread', async () => {
+    assert.equal(await createThreadWithResult('proj', thread('create-once', [])), true)
+    assert.equal(await createThreadWithResult('proj', thread('create-once', [])), false)
   })
 
   it('keeps plain message and subagent paths stable while tool blobs use their message slot', async () => {
@@ -395,6 +477,20 @@ describe('thread-store paths', () => {
       assert.ok(exported.every((file) => !file.path.startsWith(contentDir + '/')))
     })
   }
+
+  it('leaves the writer lease out of a thread folder export', async () => {
+    await saveProjectThread('proj', thread('t1', [messageWithIds('a1', 'tc', 'sub')]))
+    const dir = join(workspace, 'proj', 't1')
+    assert.equal((await acquireWriterLease(dir, 't1')).status, 'acquired')
+    mkdirSync(join(dir, 'writer.lease.lock'))
+    writeFileSync(join(dir, 'writer.lease.lock', 'stray'), '')
+    const exported = (await readThreadDirectory('proj', 't1')).map((file) => file.path)
+    assert.ok(exported.includes('meta.json'))
+    assert.deepEqual(
+      exported.filter((path) => path.startsWith('writer.lease')),
+      [],
+    )
+  })
 
   it('rejects symlink file leaves and project/thread directories', async () => {
     await saveProjectThread('proj', thread('t1', [messageWithIds('a1', 'tc', 'sub')]))

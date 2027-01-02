@@ -11,6 +11,7 @@ import {
 import { zGuardedYoloThreadId } from './security-handler-args.ts'
 import { getLatestThreadPlan } from '../services/thread-store.ts'
 import { getContainerRunService } from '../services/container-runtime/container-run-service.ts'
+import { FOLLOW_UP_LIMIT } from '../services/container-runtime/run-control.ts'
 import { explainContainerModel } from '../services/providers/container-provider.ts'
 
 export function registerContainerHandlers(
@@ -74,6 +75,21 @@ export function registerContainerHandlers(
     assertMainFrameSender(event, win)
     const id = parseIpcArgs(zGuardedYoloThreadId, [threadId])
     return getContainerRunService().stop(id)
+  })
+  // Answer the run's questions from this window, or stop answering them (R5).
+  ipcMain.handle('container:attend-run', (event, threadId: unknown, on: unknown) => {
+    assertMainFrameSender(event, win)
+    const [id, attend] = parseIpcArgs(z.tuple([zGuardedYoloThreadId, z.boolean()]), [threadId, on])
+    return getContainerRunService().attend(id, attend)
+  })
+  // A follow-up for the running guest's next turn (R5 step 3).
+  ipcMain.handle('container:follow-up-run', (event, threadId: unknown, text: unknown) => {
+    assertMainFrameSender(event, win)
+    const [id, followUp] = parseIpcArgs(
+      z.tuple([zGuardedYoloThreadId, z.string().trim().min(1).max(FOLLOW_UP_LIMIT)]),
+      [threadId, text],
+    )
+    return getContainerRunService().followUp(id, followUp)
   })
   // Follow up on a finished run: its commits, cherry-picked onto the thread's
   // checkout. The runtime id names the record on disk, so it works for a run

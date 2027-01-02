@@ -1,9 +1,9 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { runAgentLoop } from '@copse/agent/run-agent-loop.ts'
 import { createLMStudioProvider } from '@copse/llm/create-provider.ts'
+import { copseUserDataDir } from '@copse/store-kit/copse-paths.ts'
 import type { LLMTool, StreamChunk } from '../src/shared/types'
 import { expectRecord, nonEmptyStringOr } from '../src/shared/unknown-value.mts'
 
@@ -38,8 +38,21 @@ function fail(msg: string): never {
   process.exit(1)
 }
 
+/**
+ * The app's own settings file, under the `~/.copse` profile (or `COPSE_DIR` /
+ * `COPSE_PANEL_USER_DATA`). It used to read the legacy
+ * `~/Library/Application Support/copse-panel/settings.json`, which app-init
+ * migrates away on first launch, so the script failed on every current
+ * profile and on every non-macOS host (#4387). A profile with no settings file
+ * is fine: the URL and model then come from LM_STUDIO_URL / LM_STUDIO_MODEL.
+ */
+export function localAgentSettingsPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(copseUserDataDir(env), 'settings.json')
+}
+
 function loadSettings(): Record<string, unknown> {
-  const settingsPath = join(homedir(), 'Library/Application Support/copse-panel/settings.json')
+  const settingsPath = localAgentSettingsPath()
+  if (!existsSync(settingsPath)) return {}
   return expectRecord(JSON.parse(readFileSync(settingsPath, 'utf8')) as unknown)
 }
 

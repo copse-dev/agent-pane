@@ -52,6 +52,8 @@ export interface StoreEvents {
   thread_status_changed: [threadId: string, status: ThreadStatus]
   agent_activity: [threadId: string, label: string | null]
   threads_changed: []
+  // Selecting the current thread again leaves the active id unchanged.
+  thread_reselected: [threadId: string]
   reviewer_input_open: [requestId: string]
   reviewer_input_jump: [messageId: string, requestId: string]
   // Draft composer text changed for a thread. Kept separate from
@@ -112,6 +114,7 @@ export interface StoreEvents {
   // Open a Shells tab (switching the right panel to terminal mode) and run a
   // command in it. Used by the Usage panel's "Sign in to Claude" button to
   // launch `claude /login` in a real interactive terminal.
+  request_full_access_terminal: []
   request_terminal_command: [command: string, options?: { executionTarget: 'local' }]
   // A runnable assistant code block was explicitly started by the user. The
   // Shells pane owns execution; completion returns a scrollback snapshot that

@@ -118,6 +118,9 @@ describe('new project flow', () => {
 
     const projectName = 'hello-copse'
     const parent = makeParent(projectName)
+    // The supported flow accepts a prospective parent: native confirmation must
+    // happen before main creates either this directory or the project beneath it.
+    expect(existsSync(parent)).toBe(false)
     await $('.new-project-name').setValue(projectName)
     await $('.new-project-parent').setValue(parent)
 
@@ -142,6 +145,14 @@ describe('new project flow', () => {
     // composer-editor.ts), not an <input>/<textarea> — it has no `value`
     // property, so `toHaveValue` reads undefined and can never match.
     await expect($('.prompt-input')).toHaveText(expect.stringContaining('Introduce this project'))
+
+    // Electron's test harness approves the Main-owned confirmation. A duplicate
+    // renderer dialog would block that request and leave this project untrusted.
+    await browser.waitUntil(() => browser.execute(() => window.api.workspace.isTrusted()), {
+      timeout: 10_000,
+      timeoutMsg: 'Project setup did not reach the single Main trust prompt',
+    })
+    await expect($('#confirm-dialog')).not.toBeDisplayed()
     await saveAppScreenshot('new-project-active.png')
 
     // The folder was scaffolded under `<parent>/<name>` with AGENT.md + README.md

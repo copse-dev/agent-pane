@@ -144,6 +144,22 @@ describe('egress link streams', () => {
     alone.close(undefined)
   })
 
+  it('carries control messages both ways, keeping those that came before a listener', async () => {
+    const { guest, host } = pair()
+    host.control('{"t":"attend","on":true}')
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve)
+    })
+    const heard: string[] = []
+    guest.listenControl((payload) => heard.push(payload))
+    assert.deepEqual(heard, ['{"t":"attend","on":true}'])
+    const back = new Promise<string>((resolve) => {
+      host.listenControl(resolve)
+    })
+    guest.control('{"t":"approval"}')
+    assert.equal(await back, '{"t":"approval"}')
+  })
+
   it('fails every open stream and pending request when the byte stream ends', async () => {
     const guestToHost = new PassThrough()
     const hostToGuest = new PassThrough()

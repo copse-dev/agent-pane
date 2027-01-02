@@ -33,10 +33,14 @@ overrides:
   brace-expansion: 5.0.12
   minimatch: 10.2.5
   deepmerge-ts: 8.0.0
-  dompurify: ^3.4.13
-  js-yaml@4: 4.3.2
+  dompurify: ^3.5.1
+  # electron-builder (app-builder-lib) and electron-updater still request js-yaml 4.
+  # GHSA-2xrw-5p2q-h55j (>=4.0.0 <4.3.3) is fixed in 4.3.3.
+  js-yaml@4: 4.3.3
   serialize-javascript: ^7.0.7
-  tar: ^7.5.22
+  # Only electron-builder and node-gyp still request tar 7. Follow the root tar so a
+  # bump there also moves this build-time copy (GHSA-q6pp-gp3x-fc7h, GHSA-qxp6-2fh7-hvwj).
+  tar@7: $tar
   sharp: 0.35.5
   fast-xml-parser: 5.10.1
   fast-uri: 3.1.8
@@ -48,7 +52,38 @@ overrides:
   undici@8: 8.12.3
   source-map-js@<1.2.2: 1.2.2
   body-parser@2: 2.4.0
-  node-forge: 1.4.2
+  # @anthropic-ai/sandbox-runtime requests node-forge for its proxy CA and leaf
+  # certificates. GHSA-q5xr-2c22-5qfr (<=1.4.5) and GHSA-9qhm-wq3j-j774
+  # (>=1.4.3 <1.5.0) are both fixed in 1.5.0.
+  node-forge: 1.5.0
+  cross-spawn@7: 7.1.2
+  # GHSA-rwwr-mcmf-whxp (plist <5.0.1) concerns plist's binary parser, which
+  # 3.1.0 does not have; the audit flags 3.1.0 by version range alone.
+  # electron-builder (app-builder-lib), @electron/osx-sign and
+  # @electron/universal still request plist 3 to read and write Info.plist,
+  # entitlements and provisioning profiles while packaging for macOS. Pin
+  # 5.2.2 rather than ignore the advisory. plist 5 is ESM-only; those CommonJS
+  # callers load it through Node 24's require(esm) and call only parse and
+  # build. Copse's plists round-trip unchanged, but 5.x is stricter: parse
+  # throws on a byte-order mark or other text before the XML declaration and
+  # on mismatched tags, and returns <data> as a Uint8Array; build drops nulls.
+  # Remove when those packages request plist >=5.0.1.
+  plist@<5.0.1: 5.2.2
+  # GHSA-wp8c-jm64-5g84 (parse5 >=7.0.0 <8.1.1). cheerio 1.2.0, the latest,
+  # used by webdriverio's getHTML, still requires parse5 7 with its 7.x tree
+  # adapter and parser stream; @types/jsdom requests parse5 ^8.0.0 for types.
+  # Move them all to the patched 8.1.1 line. The 8.0.0 adapter keeps
+  # cheerio's domhandler 5. Remove when cheerio requests parse5 >=8.1.1.
+  parse5@<8.1.1: 8.1.1
+  parse5-htmlparser2-tree-adapter@7: 8.0.0
+  parse5-parser-stream@7: 8.1.1
+  # GHSA-42h4-gpjh-8xhf and GHSA-67qx-9g9r-35qr have no fix on domutils 3.
+  # WebdriverIO's cheerio, cheerio-select, css-select and htmlparser2 still
+  # request 3.x. pnpm 10 can skip a transitive patch under unchanged parents
+  # on incremental frozen installs. Reference the direct devDependency so it
+  # applies the patch on upgrades from main too. Remove the devDependency,
+  # override and patch when the Cheerio tree supports domutils >=4.1.0.
+  domutils@3: $domutils
 
 # Dependabot's `cooldown.default-days: 7` (.github/dependabot.yml) runs pnpm
 # with --config.minimumReleaseAge=10080, which makes pnpm refuse to resolve
@@ -80,13 +115,19 @@ minimumReleaseAgeExclude:
   - source-map-js
   - body-parser
   - node-forge
+  - cross-spawn
+  - plist
+  - parse5
+  - parse5-htmlparser2-tree-adapter
+  - parse5-parser-stream
+  - domutils
 
 # adm-zip 0.6.1 fixes the declared-size allocation advisory and includes the
 # destination-symlink protections previously carried as a local patch. The
 # regression test in scripts/adm-zip-symlink-patch.test.ts keeps that protection
 # pinned if a future release regresses it.
 
-# Five patches to @anthropic-ai/sandbox-runtime, all in one patch file. Drop
+# Six patches to @anthropic-ai/sandbox-runtime, all in one patch file. Drop
 # each once upstream does the same; the named test fails loudly if a version
 # bump silently drops the patch.
 #
@@ -122,8 +163,31 @@ minimumReleaseAgeExclude:
 #    needs trustd for TLS verification, but enabling it globally would also
 #    relax unrelated commands. Honor the overlay, retaining the global fallback.
 #    Guarded by `project-sandbox/acp-trustd.test.ts`.
+#
+# 6. Linux starts the in-namespace proxy listeners as unqualified `TCP-LISTEN`,
+#    which opens an AF_INET6 socket and exits at once on a kernel booted with
+#    `ipv6.disable=1` (Claude Code cloud containers), so no sandboxed command
+#    reaches the network. The patch uses `TCP4-LISTEN` when
+#    `/proc/net/if_inet6` is absent and keeps dual-stack otherwise (#4409).
+#    Guarded by `project-sandbox/sandbox-socat-ipv6.test.ts`.
 patchedDependencies:
+  # Remove when the packaging toolchain ships node-gyp with tar 8 stream support.
+  node-gyp@12.4.0: patches/node-gyp@12.4.0.patch
   '@anthropic-ai/sandbox-runtime@0.0.74': patches/@anthropic-ai__sandbox-runtime@0.0.74.patch
+  # domutils 4 dropped the isTag re-export used by cheerio-select 2 and
+  # css-select 5. Remove with the override above (webdriverio-cheerio.test.ts).
+  domutils@4.1.2: patches/domutils@4.1.2.patch
+  # electron-store -> conf -> atomically -> when-exit hooks a copy of signal-exit's list when main
+  # loads. That list includes SIGABRT, SIGIOT, SIGTRAP and SIGSYS, which the kernel raises in the
+  # thread that faulted. A JS listener makes libuv install a handler that queues the signal and
+  # returns. After Chromium's arm64 `brk #0` (CHECK failures, PartitionAlloc OOM), returning
+  # re-runs the trap, so main spun at 100% CPU for minutes instead of crashing and never wrote a
+  # crash report. abort() still dies (libc re-raises with the default action), but the hooks add
+  # nothing there, and their SIGIOT alias swallowed the re-raise after an external `kill -ABRT`.
+  # The patch drops those four. SIGINT/SIGTERM/SIGHUP and `exit` keep atomically's temp-file
+  # cleanup. Remove it once when-exit stops hooking them.
+  # Guarded by src/main/services/storage/fault-signal-listeners.test.ts.
+  when-exit@2.1.5: patches/when-exit@2.1.5.patch
   # 2.7.0 drops test-build defaults, misreports exports, hides profile errors,
   # and ignores MCP cancellation in native commands. Remove when upstream fixes
   # these plus the silently ignored profile-creation flag without a profile.
@@ -176,6 +240,7 @@ patchedDependencies:
 # type-coverage's micromatch -> picomatch 2.3.2. Any new picomatch caller fed a
 # non-developer pattern must go through the bounded helpers. Remove this once a
 # patched picomatch release replaces every copy in the lockfile.
+#
 auditConfig:
   ignoreGhsas:
     - GHSA-ch52-4w7c-c8xp

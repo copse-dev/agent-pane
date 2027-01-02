@@ -132,13 +132,28 @@ export function isThreadArchived(thread: Thread): boolean {
   return thread.archivedAt != null
 }
 
-/** Blank thread with no draft — safe to collapse when switching away. */
-function isPrunableBlankThread(store: AppStore, thread: Thread): boolean {
+const sessionDraftChecks = new WeakMap<AppStore, (threadId: string) => boolean>()
+
+/** The composer keeps attachment-only drafts in this window, not in thread metadata. */
+export function watchSessionThreadDrafts(
+  store: AppStore,
+  hasDraft: (threadId: string) => boolean,
+): () => void {
+  sessionDraftChecks.set(store, hasDraft)
+  return () => {
+    if (sessionDraftChecks.get(store) === hasDraft) sessionDraftChecks.delete(store)
+  }
+}
+
+/** Renderer-side veto only; main independently proves a discarded thread is unused. */
+export function isPrunableBlankThread(store: AppStore, thread: Thread): boolean {
   return (
     isBlankThread(thread) &&
     !hasUnsubmittedPrompt(thread) &&
+    sessionDraftChecks.get(store)?.(thread.id) !== true &&
     !isThreadArchived(thread) &&
-    !isThreadSubmitting(store, thread.id)
+    !isThreadSubmitting(store, thread.id) &&
+    !store.getState().threads.some((row) => row.sideChat?.parentThreadId === thread.id)
   )
 }
 
@@ -161,7 +176,7 @@ export function normalizeBlankThreads(store: AppStore): void {
   const blanks = threads.filter(
     (t) => isBlankThread(t) && !isThreadArchived(t) && !isThreadSubmitting(store, t.id),
   )
-  const emptyBlanks = blanks.filter((t) => !hasUnsubmittedPrompt(t))
+  const emptyBlanks = blanks.filter((t) => isPrunableBlankThread(store, t))
   if (emptyBlanks.length <= 1) return
   const keepEmptyId =
     emptyBlanks.find((t) => t.id === activeThreadId)?.id ??
@@ -182,6 +197,8 @@ export interface CreateThreadOptions {
    * click does not navigate anywhere.
    */
   activate?: boolean
+  /** Main-reserved identity for a remotely requested new thread. */
+  id?: string
 }
 
 export function createThread(
@@ -190,7 +207,9 @@ export function createThread(
   options?: CreateThreadOptions,
 ): string {
   const activate = options?.activate ?? true
-  const id = randomUUID()
+  const id = options?.id ?? randomUUID()
+  if (store.getState().threads.some((thread) => thread.id === id))
+    throw new Error('Thread identity is already in use')
   const defaultModel = store.getState().settings?.model
   const threads = [
     {
@@ -279,6 +298,7 @@ export function openNewThread(store: AppStore): string {
 export function switchThread(store: AppStore, id: string): void {
   if (id === store.getState().activeThreadId) {
     markThreadRead(store, id)
+    store.emit('thread_reselected', id)
     return
   }
   store.emit('composer_draft_flush')
@@ -340,12 +360,19 @@ export function markThreadRead(store: AppStore, threadId: string): void {
   store.emit('threads_changed')
 }
 
-export function deleteThread(store: AppStore, id: string): void {
+export function deleteThread(
+  store: AppStore,
+  id: string,
+  scope: 'family' | 'single' = 'family',
+): void {
   const { threads, activeThreadId } = store.getState()
   // A side chat only makes sense beside its parent, and is hidden from thread
   // browsers: deleting the parent must not leave it behind, unreachable.
   const doomed = new Set([id])
-  for (const t of threads) if (t.sideChat?.parentThreadId === id) doomed.add(t.id)
+  // A durable deletion can retire only rows individually acknowledged by main.
+  if (scope === 'family') {
+    for (const t of threads) if (t.sideChat?.parentThreadId === id) doomed.add(t.id)
+  }
   const remaining = threads.filter((t) => !doomed.has(t.id))
   if (remaining.length === 0) {
     // Deleting the only thread: create a fresh replacement (which also becomes
@@ -491,6 +518,7 @@ export function addMessage(
     origin?: MessageOrigin
     startingCommit?: string
     dirty?: boolean
+    promptRepresentation?: Message['promptRepresentation']
     /** An id minted elsewhere — main's transcript writer — so both copies agree. */
     id?: string
   },
@@ -508,6 +536,9 @@ export function addMessage(
     ...(opts?.origin !== undefined ? { origin: opts.origin } : {}),
     ...(opts?.startingCommit !== undefined ? { startingCommit: opts.startingCommit } : {}),
     ...(opts?.dirty !== undefined ? { dirty: opts.dirty } : {}),
+    ...(opts?.promptRepresentation !== undefined
+      ? { promptRepresentation: opts.promptRepresentation }
+      : {}),
     toolCalls: [],
     createdAt: Date.now(),
   }
@@ -732,6 +763,43 @@ export function setMessageContent(store: AppStore, messageId: string, content: s
     m.content = content
   })
   store.emit('message_token', messageId, content)
+}
+
+/** Replace the canonical user prompt that a protected entry window reviewed. */
+export function setMessagePromptContent(
+  store: AppStore,
+  threadId: string,
+  messageId: string,
+  content: string,
+  images: string[] | undefined,
+  attachments?: TranscriptAttachment[],
+  promptRepresentation?: Message['promptRepresentation'],
+): void {
+  const existing = getThreadById(store, threadId)?.messages.find(
+    (candidate) => candidate.id === messageId,
+  )
+  if (!existing) return
+  const message: Message = { ...existing, content }
+  if (images === undefined) delete message.images
+  else message.images = images
+  // Attachment chips describe the pre-review composer expansion. Main passes
+  // them back only after an unchanged protected review; an edited review
+  // omits them so the transcript cannot claim context that was not sent.
+  if (attachments === undefined) delete message.attachments
+  else message.attachments = attachments.map((attachment) => ({ ...attachment }))
+  if (promptRepresentation === undefined) delete message.promptRepresentation
+  else message.promptRepresentation = promptRepresentation
+  // A protected review replaces an already rendered user row. Unlike streamed
+  // assistant tokens, that row has no incremental token painter. Replace its
+  // identity so transcript reconciliation sees the change even while running.
+  patchThreadAnywhere(store, threadId, (thread) => ({
+    ...thread,
+    messages: thread.messages.map((candidate) =>
+      candidate.id === messageId ? message : candidate,
+    ),
+  }))
+  store.emit('message_token', messageId, content)
+  store.emit('threads_changed')
 }
 
 export function addMessageCanvasArtefact(

@@ -2,5 +2,9 @@
   "v0.1.3": {
     "tauri-shell-linux-x86_64.tar.gz": "9ed40ce11714ba90a17d50c6c7a422ad7cbd32d2315efb6361c4e9964044ff04",
     "tauri-shell-macos-aarch64.tar.gz": "96ab0ddf66f3a79930485306c47283274e42739c1664c5a0f83367b8213d5925"
+  },
+  "v0.2.0": {
+    "tauri-shell-linux-x86_64.tar.gz": "c033891dc8988126f193d457a8fa890a8f530c7a5d803f1d519fc6b5492d76cf",
+    "tauri-shell-macos-aarch64.tar.gz": "703787b0d6321f433723ba609e64f7d0457a6fd41954b0f4d753a4db62b24ed5"
   }
 }

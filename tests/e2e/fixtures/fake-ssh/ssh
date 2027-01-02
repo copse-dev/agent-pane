@@ -11,6 +11,8 @@
 #   master     present while the control master is "up"
 #   host-down  present while the host is unreachable; a spec creates and
 #              removes it to drop and restore the link
+#   home       if present, the remote account's home directory (its contents
+#              are the path); otherwise the local $HOME is reported
 state="${COPSE_E2E_FAKE_SSH_STATE:?fake ssh needs COPSE_E2E_FAKE_SSH_STATE}"
 
 # Control commands talk to the local master only; they never reach the host.
@@ -24,6 +26,45 @@ case " $* " in
     exit 0
     ;;
   *" -O forward "* | *" -O cancel "*)
+    # A unix socket forward (`-L local.sock:remote.sock`) joins two paths on
+    # this one machine: a small relay listens on the local one, as OpenSSH's
+    # does, until it is cancelled. A TCP forward needs nothing.
+    action=
+    spec=
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -O) action="$2" ;;
+        -L) spec="$2" ;;
+      esac
+      shift
+    done
+    case "$spec" in
+      /*:/*)
+        local_socket="${spec%%:*}"
+        relay="$state/relay-$(printf %s "$local_socket" | cksum | cut -d' ' -f1)"
+        [ -e "$relay" ] && kill "$(cat "$relay")" 2>/dev/null
+        rm -f "$relay" "$local_socket"
+        if [ "$action" = forward ]; then
+          node -e '
+            const net = require("net")
+            const [local, remote] = process.argv.slice(1)
+            net.createServer((client) => {
+              const host = net.connect(remote)
+              client.pipe(host).on("error", () => host.destroy())
+              host.pipe(client).on("error", () => client.destroy())
+              client.on("error", () => host.destroy())
+              host.on("error", () => client.destroy())
+            }).listen(local)
+          ' "$local_socket" "${spec#*:}" </dev/null >/dev/null 2>&1 &
+          echo "$!" >"$relay"
+          tries=0
+          while [ ! -S "$local_socket" ] && [ "$tries" -lt 100 ]; do
+            tries=$((tries + 1))
+            sleep 0.05
+          done
+        fi
+        ;;
+    esac
     exit 0
     ;;
 esac
@@ -51,4 +92,18 @@ case "$remote_command" in
     ;;
 esac
 
-exec /bin/sh -c "$remote_command"
+if [ -e "$state/home" ]; then
+  HOME="$(cat "$state/home")"
+  export HOME
+fi
+# A real remote command shares no file descriptors with the app. Close what
+# the app left open beyond stdio (its DevTools sockets among them), so a
+# process left running here, such as the worker, cannot keep a killed app's
+# connections alive.
+exec bash -c '
+  for fd in /dev/fd/*; do
+    fd="${fd##*/}"
+    [ "$fd" -gt 2 ] && eval "exec $fd>&-" 2>/dev/null
+  done
+  exec /bin/sh -c "$1"
+' fake-ssh "$remote_command"

@@ -1,3 +1,4 @@
+import { deleteThreadAfterNativeReview } from './delete-thread.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { expectRecord } from '@shared/unknown-value.ts'
@@ -24,6 +25,7 @@ import { createStore } from '@shared/store/store.ts'
 import { transcriptMeta } from '@shared/store/transcript-state.ts'
 import type {
   Message,
+  NativeSteeringResult,
   ReviewFindingRecord,
   StreamChunk,
   Thread,
@@ -40,14 +42,24 @@ import { dismissReviewFinding, dismissReviewReport, startReview } from './review
 import type { ApiClient } from '../../preload/api.d.ts'
 import { createFakeApi } from '../fake-api.test-support.ts'
 import { optionalRecord } from '@shared/unknown-value.ts'
+import {
+  deleteQueuedMessage,
+  queuedSteeringIsBusy,
+  releaseHeldMessage,
+  steerQueuedMessage,
+  updateQueuedMessageText,
+} from './message-queue.ts'
 import { startProposedThread } from './thread-proposals.ts'
 import {
   createThread,
+  getThreadById,
   isBlankThread,
   markThreadHasSavedPlan,
   normalizeBlankThreads,
+  setThreadDraftPrompt,
   switchThread,
 } from '@shared/store/thread-helpers.ts'
+import { storedToolImageUrl } from '@shared/threads/stored-tool-image.ts'
 
 // attachAutosave registers a pagehide listener; provide a minimal window stub
 // (node test env has no DOM).
@@ -74,6 +86,7 @@ function fakeApi(
   handlers: {
     set?: (key: string, value: unknown) => Promise<void>
     create?: (projectId: string, thread: Thread) => Promise<void>
+    appendMessage?: (projectId: string, threadId: string, message: Message) => Promise<void>
     updateMeta?: (projectId: string, threadId: string, patch: unknown) => Promise<void>
     delete?: (projectId: string, threadId: string) => Promise<void>
   } = {},
@@ -113,13 +126,11 @@ function fakeApi(
           (async (projectId: string, thread: Thread): Promise<void> => {
             calls.creates.push({ projectId, thread })
           }),
-        appendMessage: async (
-          projectId: string,
-          threadId: string,
-          message: Message,
-        ): Promise<void> => {
-          calls.appends.push({ projectId, threadId, message })
-        },
+        appendMessage:
+          handlers.appendMessage ??
+          (async (projectId: string, threadId: string, message: Message): Promise<void> => {
+            calls.appends.push({ projectId, threadId, message })
+          }),
         updateMeta:
           handlers.updateMeta ??
           (async (projectId: string, threadId: string, patch: unknown): Promise<void> => {
@@ -793,6 +804,144 @@ test('a new user message sends thread creation before an agent run can be dispat
   autosave.detach()
 })
 
+test('autosave restores a refused prune without changing selection or escalating to permanent deletion', async () => {
+  __resetPersistenceForTest()
+  const { api } = fakeApi()
+  const retained = thread('occupied', { title: 'New Thread' })
+  const other = thread('other', { messages: [userMsg('saved')] })
+  const store = createStore({
+    activeProjectId: 'p1',
+    activeThreadId: retained.id,
+    threads: [retained, other],
+  })
+  const calls: unknown[][] = []
+  api.threads.delete = async (...args): Promise<void> => {
+    calls.push(args)
+    throw new Error('The conversation is not an unused new thread.')
+  }
+  api.threads.loadProject = async (): Promise<Thread[]> => [other, retained]
+  const autosave = attachAutosave(store, api)
+  try {
+    store.emit('threads_changed')
+    await autosave.flush()
+    switchThread(store, other.id)
+    await autosave.flush()
+    await autosave.flush()
+    assert.deepEqual(calls, [['p1', retained.id, 'blank-only']])
+    assert.equal(store.getState().activeThreadId, other.id)
+    assert.equal(getThreadById(store, retained.id)?.messagesLoaded, false)
+  } finally {
+    autosave.detach()
+  }
+})
+
+test('explicit parent deletion retains separate reviewed side-chat deletion', async () => {
+  __resetPersistenceForTest()
+  const { api } = fakeApi()
+  const parent = thread('parent', { messages: [userMsg('anchor')] })
+  const child = thread('child', {
+    sideChat: { parentThreadId: parent.id, anchorMessageId: 'anchor' },
+  })
+  const keep = thread('keep', { messages: [userMsg('keep')] })
+  const store = createStore({
+    activeProjectId: 'p1',
+    activeThreadId: parent.id,
+    threads: [parent, child, keep],
+  })
+  const calls: unknown[][] = []
+  api.threads.delete = async (...args): Promise<void> => {
+    calls.push(args)
+  }
+  const autosave = attachAutosave(store, api)
+  try {
+    store.emit('threads_changed')
+    await autosave.flush()
+    await deleteThreadAfterNativeReview(store, api, 'p1', parent.id)
+    await autosave.flush()
+    assert.deepEqual(calls, [
+      ['p1', parent.id],
+      ['p1', child.id],
+    ])
+    assert.deepEqual(
+      store.getState().threads.map((row) => row.id),
+      [keep.id],
+    )
+  } finally {
+    autosave.detach()
+  }
+})
+
+test('a missing side chat during autosave can never trigger a confirmed delete', async () => {
+  __resetPersistenceForTest()
+  const { api } = fakeApi()
+  const parent = thread('parent', { messages: [userMsg('anchor')] })
+  const child = thread('child', {
+    draftPrompt: 'keep',
+    sideChat: { parentThreadId: parent.id, anchorMessageId: 'anchor' },
+  })
+  const store = createStore({
+    activeProjectId: 'p1',
+    activeThreadId: parent.id,
+    threads: [parent, child],
+  })
+  const calls: unknown[][] = []
+  api.threads.delete = async (...args): Promise<void> => {
+    calls.push(args)
+    throw new Error('The conversation is not an unused new thread.')
+  }
+  api.threads.loadProject = async (): Promise<Thread[]> => [parent, child]
+  const autosave = attachAutosave(store, api)
+  try {
+    store.emit('threads_changed')
+    await autosave.flush()
+    store.setState({ threads: [parent] })
+    store.emit('threads_changed')
+    await autosave.flush()
+    await autosave.flush()
+    assert.deepEqual(calls, [['p1', child.id, 'blank-only']])
+    assert.equal(getThreadById(store, child.id)?.draftPrompt, 'keep')
+    assert.equal(store.getState().activeThreadId, parent.id)
+  } finally {
+    autosave.detach()
+  }
+})
+
+test('declining the child review retains its draft and never retries through autosave', async () => {
+  __resetPersistenceForTest()
+  const { api } = fakeApi()
+  const parent = thread('parent', { messages: [userMsg('anchor')] })
+  const child = thread('child', {
+    draftPrompt: 'keep',
+    sideChat: { parentThreadId: parent.id, anchorMessageId: 'anchor' },
+  })
+  const keep = thread('keep', { messages: [userMsg('other')] })
+  const store = createStore({
+    activeProjectId: 'p1',
+    activeThreadId: parent.id,
+    threads: [parent, child, keep],
+  })
+  const calls: unknown[][] = []
+  api.threads.delete = async (...args): Promise<void> => {
+    calls.push(args)
+    if (args[1] === child.id) throw new Error('Thread deletion was cancelled')
+  }
+  const autosave = attachAutosave(store, api)
+  try {
+    store.emit('threads_changed')
+    await autosave.flush()
+    await assert.rejects(deleteThreadAfterNativeReview(store, api, 'p1', parent.id), /cancelled/)
+    await autosave.flush()
+    assert.deepEqual(calls, [
+      ['p1', parent.id],
+      ['p1', child.id],
+    ])
+    assert.equal(getThreadById(store, child.id)?.draftPrompt, 'keep')
+    assert.equal(store.getState().activeThreadId, keep.id)
+  } finally {
+    autosave.detach()
+  }
+})
+
 test('a removed thread emits delete', async () => {
   __resetPersistenceForTest()
   const { api, calls } = fakeApi()
@@ -869,6 +1018,70 @@ test('flush() awaits an in-flight new-thread create started by threads_changed',
     store.emit('threads_changed')
     await autosave.flush()
     assert.equal(resolved, true)
+  } finally {
+    autosave.detach()
+  }
+})
+
+test('points a copied thread at its own stored images once main has created it', async () => {
+  __resetPersistenceForTest()
+  const created: Thread[] = []
+  let land = (): void => undefined
+  const { api } = fakeApi({
+    create: (_projectId, value) => {
+      created.push(value)
+      return new Promise<void>((resolve) => {
+        land = resolve
+      })
+    },
+  })
+  const image = { ref: 'blobs/a1.tool-0-img-0.dataurl', sha256: 'a'.repeat(64) }
+  const source = storedToolImageUrl({ projectId: 'p1', threadId: 'source', ...image })
+  const own = storedToolImageUrl({
+    projectId: 'p1',
+    threadId: 'fork',
+    ref: 'blobs/m1.tool-0-img-0.dataurl',
+    sha256: image.sha256,
+  })
+  const copied: Message = {
+    id: 'm1',
+    role: 'assistant',
+    content: '',
+    createdAt: 1,
+    toolCalls: [
+      {
+        id: 'c1',
+        name: 'image_gen',
+        args: {},
+        status: 'done',
+        result: null,
+        images: [{ dataUrl: source }],
+        content: [
+          { type: 'content', content: { type: 'image', dataUrl: source, mimeType: 'image/png' } },
+        ],
+      },
+    ],
+  }
+  const shown = (): string[] =>
+    (getThreadById(store, 'fork')?.messages[0]?.toolCalls[0]?.content ?? []).flatMap((item) =>
+      item.type === 'content' && item.content.type === 'image' ? [item.content.dataUrl] : [],
+    )
+  const store = createStore({
+    activeProjectId: 'p1',
+    threads: [thread('fork', { messages: [copied] })],
+    projects: [],
+  })
+  const autosave = attachAutosave(store, api)
+
+  try {
+    store.emit('threads_changed')
+    // Main reads the source's images to create the copy, so they stay until it has.
+    assert.equal(created[0]?.messages[0]?.toolCalls[0]?.images?.[0]?.dataUrl, source)
+    assert.deepEqual(shown(), [source])
+    land()
+    await awaitPendingThreadPersistence()
+    assert.equal(getThreadById(store, 'fork')?.messages[0]?.toolCalls[0]?.images?.[0]?.dataUrl, own)
+    assert.deepEqual(shown(), [own])
   } finally {
     autosave.detach()
   }
@@ -967,6 +1180,36 @@ test('pagehide flush triggers a final reconcile', async () => {
       ['t1'],
     )
   } finally {
+    autosave.detach()
+  }
+})
+
+test('pagehide persists the composer edit still waiting for draft autosave', async () => {
+  __resetPersistenceForTest()
+  pagehideHandlers.clear()
+  const { api, calls } = fakeApi()
+  const store = createStore({ activeProjectId: 'p1', threads: [thread('t1')], projects: [] })
+  const autosave = attachAutosave(store, api)
+  const stop = store.on('composer_draft_flush', () => {
+    setThreadDraftPrompt(store, 't1', 'Keep the final edit.')
+  })
+
+  try {
+    await autosave.flush()
+    pagehideHandlers.forEach((handler) => {
+      handler()
+    })
+    await autosave.whenIdle()
+    assert.deepEqual(calls.metas.at(-1), {
+      projectId: 'p1',
+      threadId: 't1',
+      patch: {
+        draftPrompt: 'Keep the final edit.',
+        updatedAt: store.getState().threads[0]?.updatedAt,
+      },
+    })
+  } finally {
+    stop()
     autosave.detach()
   }
 })
@@ -1180,6 +1423,495 @@ test('a turn starts only after the thread writes queued before it', async () => 
     ranSync = true
   })
   assert.equal(ranSync, true)
+  autosave.detach()
+})
+
+test('steering flushes a debounced hold and waits for its durable acknowledgement', async () => {
+  __resetPersistenceForTest()
+  let release: () => void = () => undefined
+  const durable = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const order: string[] = []
+  const { api, calls } = fakeApi({
+    updateMeta: async (_project, _thread, patch) => {
+      const record = expectRecord(patch)
+      assert.equal(Object.hasOwn(record, 'nativeSteeringRunId'), false)
+      if (!Object.hasOwn(record, 'pendingMessages')) return
+      order.push('holding')
+      await durable
+      order.push('held')
+    },
+  })
+  api.agent.steer = async (_p, _t, _m, runId): Promise<NativeSteeringResult> => {
+    assert.equal(runId, 'run')
+    order.push('steer')
+    return { state: 'held', draft: 'Edited in the protected review.' }
+  }
+  const store = createStore({
+    activeProjectId: 'p',
+    threads: [
+      thread('t', {
+        status: 'running',
+        nativeSteeringRunId: 'run',
+        currentEpoch: 'human',
+        continuationUsed: 5,
+        messages: [
+          {
+            id: 'note',
+            role: 'user',
+            content: 'Correction',
+            toolCalls: [],
+            createdAt: 1,
+          },
+        ],
+        pendingMessages: [{ messageId: 'note', payload: { content: 'Correction' }, createdAt: 1 }],
+      }),
+    ],
+  })
+  const autosave = attachAutosave(store, api)
+  store.emit('threads_changed')
+  await autosave.flush()
+  assert.ok(calls.creates.every((call) => call.thread.nativeSteeringRunId === undefined))
+  const steering = steerQueuedMessage(store, api, 't', 'note')
+  await tick()
+  assert.deepEqual(order, ['holding'])
+  release()
+  await steering
+  assert.deepEqual(order, ['holding', 'held', 'steer', 'holding', 'held'])
+  const restored = store.getState().threads[0]
+  assert.ok(restored)
+  assert.equal(
+    restored.messages.find((message) => message.id === 'note')?.content,
+    'Edited in the protected review.',
+  )
+  const restoredPending = restored.pendingMessages?.[0]
+  assert.ok(restoredPending)
+  assert.deepEqual(restoredPending.payload.content, 'Edited in the protected review.')
+  assert.equal(restoredPending.steeringRequested, undefined)
+  const error = restored.messages.find((message) => message.role === 'error')
+  assert.ok(error)
+  assert.match(error.content, /saved as a held note/)
+  autosave.detach()
+})
+
+test('an interrupted steering draft is durable before immediate reload', async () => {
+  __resetPersistenceForTest()
+  let markBodyStarted = (): void => {}
+  const bodyStarted = new Promise<void>((resolve) => {
+    markBodyStarted = resolve
+  })
+  let finishBodyWrite = (): void => {}
+  const releaseBody = new Promise<void>((resolve) => {
+    finishBodyWrite = resolve
+  })
+  let persistedMessage: Message | undefined
+  let persistedPending: unknown
+  const initial = thread('t', {
+    status: 'running',
+    nativeSteeringRunId: 'run',
+    messages: [
+      {
+        id: 'note',
+        role: 'user',
+        content: 'Correction',
+        toolCalls: [],
+        createdAt: 1,
+      },
+    ],
+    pendingMessages: [{ messageId: 'note', payload: { content: 'Correction' }, createdAt: 1 }],
+  })
+  const { api } = fakeApi({
+    appendMessage: async (_projectId, _threadId, message): Promise<void> => {
+      markBodyStarted()
+      await releaseBody
+      persistedMessage = structuredClone(message)
+    },
+    updateMeta: async (_projectId, _threadId, patch): Promise<void> => {
+      const record = expectRecord(patch)
+      if (Object.hasOwn(record, 'pendingMessages')) {
+        persistedPending = structuredClone(record['pendingMessages'])
+      }
+    },
+  })
+  api.agent.steer = async (): Promise<NativeSteeringResult> => ({
+    state: 'held',
+    draft: 'Edited immediately before Stop.',
+  })
+  let releaseRuns = 0
+  api.agent.run = async (): Promise<void> => {
+    releaseRuns++
+  }
+  let deleteRuns = 0
+  api.threads.deleteQueuedMessage = async (): Promise<void> => {
+    deleteRuns++
+  }
+  const store = createStore({ activeProjectId: 'p', threads: [initial] })
+  const autosave = attachAutosave(store, api)
+  store.emit('threads_changed')
+  await autosave.flush()
+
+  let settled = false
+  const steering = steerQueuedMessage(store, api, 't', 'note').then(() => {
+    settled = true
+  })
+  await bodyStarted
+  assert.equal(settled, false, 'the saved-draft result waits for its canonical body write')
+  store.setState({
+    threads: store.getState().threads.map((current) => {
+      if (current.id !== 't') return current
+      const { nativeSteeringRunId: _endedRun, ...ended } = current
+      return { ...ended, status: 'idle' as const }
+    }),
+  })
+  store.emit('threads_changed')
+  updateQueuedMessageText(store, 't', 'note', 'Racing local edit')
+  releaseHeldMessage(store, api, 't', 'note')
+  await deleteQueuedMessage(store, api, 't', 'note')
+  const inProgress = store.getState().threads[0]?.pendingMessages?.[0]
+  assert.ok(inProgress)
+  assert.equal(inProgress.payload.content, 'Edited immediately before Stop.')
+  assert.equal(inProgress.steeringRequested, 'run')
+  assert.equal(releaseRuns, 0, 'Release stays blocked until body and metadata are durable')
+  assert.equal(deleteRuns, 0, 'Delete stays blocked until body and metadata are durable')
+  assert.equal(
+    store
+      .getState()
+      .threads[0]?.messages.some(
+        (message) => message.role === 'error' && /edits were saved/.test(message.content),
+      ),
+    false,
+    'the UI must not report saved before the body is durable',
+  )
+
+  finishBodyWrite()
+  await steering
+  releaseHeldMessage(store, api, 't', 'note')
+  assert.equal(releaseRuns, 1, 'Release becomes available after durability settles')
+  autosave.detach()
+  assert.ok(persistedMessage)
+  const persisted = parseThreadValue({
+    ...initial,
+    messages: [persistedMessage],
+    pendingMessages: persistedPending,
+  })
+  assert.ok(persisted)
+  api.threads.loadProject = async (): Promise<Thread[]> => [persisted]
+  invalidateProjectThreadLoads(api, 'p')
+  const reloaded = await loadPersistedThread(api, 'p', 't')
+  assert.ok(reloaded)
+  assert.equal(reloaded.messages[0]?.content, 'Edited immediately before Stop.')
+  const reloadedPending = reloaded.pendingMessages?.[0]
+  assert.ok(reloadedPending)
+  assert.equal(reloadedPending.payload.content, 'Edited immediately before Stop.')
+  assert.equal(reloadedPending.steeringRequested, undefined)
+})
+
+test('an interrupted draft persists from its captured owner after the source leaves live state', async () => {
+  __resetPersistenceForTest()
+  const initial = thread('source-thread', {
+    status: 'running',
+    nativeSteeringRunId: 'source-run',
+    messages: [
+      {
+        id: 'source-note',
+        role: 'user',
+        content: 'Original source note',
+        toolCalls: [],
+        createdAt: 1,
+      },
+    ],
+    pendingMessages: [
+      { messageId: 'source-note', payload: { content: 'Original source note' }, createdAt: 1 },
+    ],
+  })
+  const { api, calls } = fakeApi()
+  let markReviewStarted = (): void => {}
+  const reviewStarted = new Promise<void>((resolve) => {
+    markReviewStarted = resolve
+  })
+  let finishReview = (_result: NativeSteeringResult): void => {}
+  const reviewResult = new Promise<NativeSteeringResult>((resolve) => {
+    finishReview = resolve
+  })
+  api.agent.steer = async (): Promise<NativeSteeringResult> => {
+    markReviewStarted()
+    return reviewResult
+  }
+  const store = createStore({
+    activeProjectId: 'source-project',
+    activeThreadId: 'source-thread',
+    threads: [initial],
+  })
+  const autosave = attachAutosave(store, api)
+  store.emit('threads_changed')
+  await autosave.flush()
+  calls.appends.length = 0
+  calls.metas.length = 0
+
+  const steering = steerQueuedMessage(store, api, 'source-thread', 'source-note')
+  await reviewStarted
+  const source = store.getState().threads[0]
+  assert.ok(source)
+  const { nativeSteeringRunId: _endedRun, ...sourceWithoutRun } = source
+  const stoppedSource: Thread = { ...sourceWithoutRun, status: 'idle' }
+  const stoppedMetadata: Thread = { ...stoppedSource, messages: [], messagesLoaded: false }
+  let messageLoads = 0
+  api.threads.loadProject = async (projectId): Promise<Thread[]> =>
+    projectId === 'source-project' ? [stoppedMetadata] : []
+  api.threads.loadMessages = async (projectId, threadId): Promise<Message[]> => {
+    messageLoads++
+    return projectId === 'source-project' && threadId === 'source-thread' ? source.messages : []
+  }
+  invalidateProjectThreadLoads(api, 'source-project')
+  const foreground = thread('source-thread', {
+    messages: [
+      {
+        id: 'source-note',
+        role: 'user',
+        content: 'Other project note',
+        toolCalls: [],
+        createdAt: 2,
+      },
+    ],
+    pendingMessages: [
+      { messageId: 'source-note', payload: { content: 'Other project note' }, createdAt: 2 },
+    ],
+  })
+  store.setState({
+    activeProjectId: 'other-project',
+    activeThreadId: 'source-thread',
+    threads: [foreground],
+    backgroundThreads: [],
+  })
+  store.emit('threads_changed')
+  const backgroundItem = source.pendingMessages?.[0]
+  const foregroundItem = foreground.pendingMessages?.[0]
+  assert.ok(backgroundItem)
+  assert.ok(foregroundItem)
+  assert.equal(
+    queuedSteeringIsBusy(store, 'source-project', source, backgroundItem),
+    true,
+    'the source project keeps its durability lease',
+  )
+  assert.equal(
+    queuedSteeringIsBusy(store, 'other-project', foreground, foregroundItem),
+    false,
+    'the colliding foreground ids do not inherit the source project lease',
+  )
+  finishReview({ state: 'held', draft: 'Reviewed background draft' })
+  await steering
+  autosave.detach()
+
+  const foregroundAfter = store.getState().threads[0]
+  assert.ok(foregroundAfter)
+  assert.equal(foregroundAfter.messages[0]?.content, 'Other project note')
+  assert.equal(foregroundAfter.pendingMessages?.[0]?.payload.content, 'Other project note')
+  assert.deepEqual(store.getState().backgroundThreads, [])
+  assert.equal(messageLoads, 1)
+
+  const bodyWrite = calls.appends.find(
+    (call) => call.projectId === 'source-project' && call.threadId === 'source-thread',
+  )
+  assert.ok(bodyWrite)
+  assert.equal(bodyWrite.message.content, 'Reviewed background draft')
+  const metadataWrite = calls.metas
+    .filter((call) => call.projectId === 'source-project' && call.threadId === 'source-thread')
+    .at(-1)
+  assert.ok(metadataWrite)
+  assert.equal(
+    calls.appends.some(
+      (call) => call.projectId === 'other-project' && call.threadId === 'source-thread',
+    ),
+    false,
+  )
+  assert.equal(
+    calls.metas.some(
+      (call) => call.projectId === 'other-project' && call.threadId === 'source-thread',
+    ),
+    false,
+  )
+  const pending = expectRecord(metadataWrite.patch)['pendingMessages']
+  const persisted = parseThreadValue({
+    ...stoppedSource,
+    messages: [bodyWrite.message],
+    pendingMessages: pending,
+  })
+  assert.ok(persisted)
+  api.threads.loadProject = async (): Promise<Thread[]> => [persisted]
+  invalidateProjectThreadLoads(api, 'source-project')
+  const reloaded = await loadPersistedThread(api, 'source-project', 'source-thread')
+  assert.ok(reloaded)
+  const reloadedPending = reloaded.pendingMessages?.[0]
+  assert.ok(reloadedPending)
+  assert.equal(reloaded.messages[0]?.content, 'Reviewed background draft')
+  assert.equal(reloadedPending.payload.content, 'Reviewed background draft')
+  assert.equal(reloadedPending.steeringRequested, undefined)
+  assert.equal(queuedSteeringIsBusy(store, 'source-project', reloaded, reloadedPending), false)
+})
+
+test('an interrupted draft does not recreate a source thread deleted during review', async () => {
+  __resetPersistenceForTest()
+  const initial = thread('deleted-thread', {
+    status: 'running',
+    nativeSteeringRunId: 'deleted-run',
+    messages: [
+      {
+        id: 'deleted-note',
+        role: 'user',
+        content: 'Delete with source',
+        toolCalls: [],
+        createdAt: 1,
+      },
+    ],
+    pendingMessages: [
+      { messageId: 'deleted-note', payload: { content: 'Delete with source' }, createdAt: 1 },
+    ],
+  })
+  const { api, calls } = fakeApi()
+  let markReviewStarted = (): void => {}
+  const reviewStarted = new Promise<void>((resolve) => {
+    markReviewStarted = resolve
+  })
+  let finishReview = (_result: NativeSteeringResult): void => {}
+  const reviewResult = new Promise<NativeSteeringResult>((resolve) => {
+    finishReview = resolve
+  })
+  api.agent.steer = async (): Promise<NativeSteeringResult> => {
+    markReviewStarted()
+    return reviewResult
+  }
+  const store = createStore({
+    activeProjectId: 'source-project',
+    activeThreadId: 'deleted-thread',
+    threads: [initial],
+  })
+  const autosave = attachAutosave(store, api)
+  store.emit('threads_changed')
+  await autosave.flush()
+
+  const steering = steerQueuedMessage(store, api, 'deleted-thread', 'deleted-note')
+  await reviewStarted
+  const source = store.getState().threads[0]
+  assert.ok(source)
+  let messageLoads = 0
+  api.threads.loadProject = async (): Promise<Thread[]> => []
+  api.threads.loadMessages = async (): Promise<Message[]> => {
+    messageLoads++
+    return source.messages
+  }
+  invalidateProjectThreadLoads(api, 'source-project')
+  store.setState({
+    activeProjectId: 'other-project',
+    activeThreadId: 'other-thread',
+    threads: [thread('other-thread')],
+    backgroundThreads: [],
+  })
+  calls.creates.length = 0
+  calls.appends.length = 0
+  calls.metas.length = 0
+  finishReview({ state: 'held', draft: 'Must not be restored' })
+  await steering
+  autosave.detach()
+
+  assert.equal(
+    calls.creates.some((call) => call.projectId === 'source-project'),
+    false,
+  )
+  assert.equal(
+    calls.appends.some((call) => call.projectId === 'source-project'),
+    false,
+  )
+  assert.equal(
+    calls.metas.some((call) => call.projectId === 'source-project'),
+    false,
+  )
+  assert.equal(messageLoads, 0)
+  assert.equal(store.getState().threads[0]?.id, 'other-thread')
+  assert.deepEqual(store.getState().backgroundThreads, [])
+  const { nativeSteeringRunId: _endedRun, ...sourceWithoutRun } = source
+  const stoppedSource: Thread = { ...sourceWithoutRun, status: 'idle' }
+  const stoppedPending = stoppedSource.pendingMessages?.[0]
+  assert.ok(stoppedPending)
+  assert.equal(queuedSteeringIsBusy(store, 'source-project', stoppedSource, stoppedPending), false)
+})
+
+test('a failed interrupted-draft write rolls back locally and a later retry succeeds', async () => {
+  __resetPersistenceForTest()
+  const initialMessage: Message = {
+    id: 'note',
+    role: 'user',
+    content: 'Original held note',
+    toolCalls: [],
+    createdAt: 1,
+  }
+  let persistedMessage = structuredClone(initialMessage)
+  let appendAttempts = 0
+  const { api } = fakeApi({
+    appendMessage: async (_projectId, _threadId, message): Promise<void> => {
+      appendAttempts++
+      if (appendAttempts === 1) throw new Error('simulated draft write failure')
+      persistedMessage = structuredClone(message)
+    },
+  })
+  let reviews = 0
+  api.agent.steer = async (): Promise<NativeSteeringResult> => {
+    reviews++
+    return {
+      state: 'held',
+      draft: reviews === 1 ? 'Unsaved interrupted edit' : 'Saved retry edit',
+    }
+  }
+  const store = createStore({
+    activeProjectId: 'p',
+    threads: [
+      thread('t', {
+        status: 'running',
+        nativeSteeringRunId: 'run',
+        messages: [initialMessage],
+        pendingMessages: [
+          { messageId: 'note', payload: { content: 'Original held note' }, createdAt: 1 },
+        ],
+      }),
+    ],
+  })
+  const autosave = attachAutosave(store, api)
+  store.emit('threads_changed')
+  await autosave.flush()
+
+  await steerQueuedMessage(store, api, 't', 'note')
+  const rolledBack = store.getState().threads[0]
+  assert.ok(rolledBack)
+  assert.equal(
+    rolledBack.messages.find((message) => message.id === 'note')?.content,
+    'Original held note',
+  )
+  const rolledBackPending = rolledBack.pendingMessages?.[0]
+  assert.ok(rolledBackPending)
+  assert.equal(rolledBackPending.payload.content, 'Original held note')
+  assert.equal(rolledBackPending.steeringRequested, undefined)
+  assert.equal(persistedMessage.content, 'Original held note')
+  assert.equal(
+    rolledBack.messages.some(
+      (message) =>
+        message.role === 'error' && /simulated draft write failure/.test(message.content),
+    ),
+    true,
+  )
+
+  await steerQueuedMessage(store, api, 't', 'note')
+  const retried = store.getState().threads[0]
+  assert.ok(retried)
+  assert.equal(
+    retried.messages.find((message) => message.id === 'note')?.content,
+    'Saved retry edit',
+  )
+  const retriedPending = retried.pendingMessages?.[0]
+  assert.ok(retriedPending)
+  assert.equal(retriedPending.payload.content, 'Saved retry edit')
+  assert.equal(retriedPending.steeringRequested, undefined)
+  assert.equal(persistedMessage.content, 'Saved retry edit')
+  assert.equal(appendAttempts, 3, 'failed edit, original rollback, then successful retry')
   autosave.detach()
 })
 
@@ -1969,4 +2701,36 @@ test('afterPendingThreadPersistence waits for a create the same write starts', a
   assert.deepEqual(ran, [['t1']], 'runs once the create has landed')
   unsubscribe()
   autosave.detach()
+})
+
+test('queued deletion flushes held metadata through autosave before main admission', async () => {
+  __resetPersistenceForTest()
+  const value = thread('queued-delete-flush', {
+    messages: [userMsg('queued')],
+    pendingMessages: [{ messageId: 'queued', payload: { content: 'hi' }, createdAt: 1 }],
+  })
+  await seedPersistedThread('p', value)
+  const store = createStore({ activeProjectId: 'p', threads: [value] })
+  const { api, calls } = fakeApi()
+  let deleted = false
+  api.threads.deleteQueuedMessage = async (projectId, threadId, messageId): Promise<void> => {
+    assert.deepEqual([projectId, threadId, messageId], ['p', value.id, 'queued'])
+    const last = calls.metas.at(-1)
+    assert.ok(last)
+    const patch = expectRecord(last.patch)
+    assert.deepEqual(patch['pendingMessages'], [
+      { messageId: 'queued', payload: { content: 'hi' }, createdAt: 1, autoDispatch: false },
+    ])
+    deleted = true
+  }
+  const autosave = attachAutosave(store, api)
+  try {
+    await deleteQueuedMessage(store, api, value.id, 'queued')
+    assert.equal(deleted, true)
+    assert.deepEqual(store.getState().threads[0]?.messages, [])
+    await autosave.flush()
+  } finally {
+    autosave.detach()
+    __resetPersistenceForTest()
+  }
 })

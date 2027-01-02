@@ -249,6 +249,10 @@ for (const ending of ['send-now', 'stop', 'run-timeout'] as const) {
         registry,
       })
       assert.ok(entry.bridge)
+      // Every agent is offered the bridge (over stdio when it lacks http MCP).
+      // This one mounts it at once, so the turn does not wait out the mount
+      // window, whose timer the run-timeout case has mocked.
+      t.mock.method(entry.bridge, 'whenToolsListed', () => Promise.resolve(true))
       const setTurnSignal = t.mock.method(entry.bridge, 'setTurnSignal')
       const pending = runWithThreadExecutionContext(context, () =>
         runWithActiveRunIdentity(threadId, () =>
@@ -374,7 +378,7 @@ for (const dispatched of [true, false]) {
     dispatched
       ? 'binds the dispatched turn tree to a turn the ACP agent starts itself'
       : 'binds no turn tree to a self-started ACP turn in a thread without a dispatched epoch',
-    async () => {
+    async (t) => {
       const previousWorkspace = process.env['COPSE_WORKSPACE_DIR']
       const root = await mkdtemp(join(tmpdir(), 'copse-agent-self-start-tree-'))
       process.env['COPSE_WORKSPACE_DIR'] = root
@@ -439,6 +443,9 @@ for (const dispatched of [true, false]) {
         })
         const bridge = entry.bridge
         assert.ok(bridge)
+        // This in-process agent mounts nothing; say it listed the tools so the
+        // turn does not wait out the 5 s mount window.
+        t.mock.method(bridge, 'whenToolsListed', () => Promise.resolve(true))
         // The Copse turn after which the ACP service installs its self-start lease.
         await runWithThreadExecutionContext(context, () =>
           runWithActiveRunIdentity(threadId, () =>
@@ -1065,12 +1072,10 @@ describe('runAgent AgentHost decoupling', () => {
       { role: 'user', content: 'earlier' },
       { role: 'user', content: 'why does this thread forget?' },
     ])
-    // Turn-local operator steering is stripped from every checkpoint, exactly
-    // as it is from the committed history.
+    // System messages are stripped from every checkpoint, exactly as they are
+    // from the committed history (developer steering is kept; decision 22).
     for (const snapshot of checkpoints) {
-      assert.ok(
-        !snapshot.some((message) => message.role === 'system' || message.role === 'developer'),
-      )
+      assert.ok(!snapshot.some((message) => message.role === 'system'))
     }
     assert.deepEqual(checkpoints.at(-1), result.messages.slice(0, checkpoints.at(-1)?.length))
   })
@@ -2246,7 +2251,18 @@ it('queued primary turns remain stoppable from mobile without launching a provid
     )
     assert.equal(agentService.mobileRunId(threadId), runId)
     assert.equal(agentService.stopMobileRun(threadId, 'stale-id'), false)
-    assert.equal(agentService.stopMobileRun(threadId, runId), true)
+    // A turn host ends the turn its own way (its Stop also ends a staged edit's wait).
+    const stopped: string[] = []
+    agentService.setMobileRunStopper((id) => {
+      stopped.push(id)
+      agentService.abortAgent(id)
+    })
+    try {
+      assert.equal(agentService.stopMobileRun(threadId, runId), true)
+    } finally {
+      agentService.setMobileRunStopper(null)
+    }
+    assert.deepEqual(stopped, [threadId])
     const result = await pending
     assert.deepEqual(chunks, [
       { type: 'text', text: AGENT_TURN_QUEUE_NOTICE },

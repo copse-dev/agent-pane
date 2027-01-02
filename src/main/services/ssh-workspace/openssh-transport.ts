@@ -17,6 +17,7 @@ import { buildRemoteArgvCommand, buildRemoteShellCommand } from './remote-exec.t
 import type { SshConnectOptions, SshExecOptions, SshTransport } from './transport.ts'
 import {
   appendFlatCapped,
+  FlatCappedText,
   COMMAND_OUTPUT_MAX_BYTES,
   COMMAND_RUNNER_DEFAULT_TIMEOUT_MS,
 } from '../exec/subprocess-output-cap.ts'
@@ -77,6 +78,26 @@ function strictHostKeyOption(): string {
   return mode === 'strict' ? 'yes' : 'accept-new'
 }
 
+/**
+ * Host-key options. A host with its own pinned `known_hosts` file (a Copse
+ * machine, whose host key Copse made) is checked strictly against that file
+ * alone, and offers only its own identity.
+ */
+export function hostKeyArgs(host: SshWorkspaceHost): string[] {
+  if (!host.knownHostsFile) return ['-o', `StrictHostKeyChecking=${strictHostKeyOption()}`]
+  // OpenSSH re-parses `-o` values as config lines, so a path with spaces is quoted.
+  return [
+    '-o',
+    'StrictHostKeyChecking=yes',
+    '-o',
+    `UserKnownHostsFile="${host.knownHostsFile.replaceAll('"', '')}"`,
+    '-o',
+    'GlobalKnownHostsFile=none',
+    '-o',
+    'IdentitiesOnly=yes',
+  ]
+}
+
 /** argv for `ssh … host <remoteCommand>` (local OpenSSH client). */
 export function sshExecArgs(host: SshWorkspaceHost, remoteCommand: string): string[] {
   return [...baseSshArgs(host, controlSocketPath(host.id)), remoteCommand]
@@ -91,7 +112,7 @@ export function sshPtyArgs(host: SshWorkspaceHost, remoteCommand: string): strin
 }
 
 function baseSshArgs(host: SshWorkspaceHost, controlPath: string): string[] {
-  const args = ['-o', `StrictHostKeyChecking=${strictHostKeyOption()}`, ...keepaliveArgs()]
+  const args = [...hostKeyArgs(host), ...keepaliveArgs()]
   if (supportsControlMaster()) {
     // Use `-S` (separate argv) for the socket path — never `-o ControlPath=…`.
     // OpenSSH re-parses `-o` values as config lines and splits on whitespace, so
@@ -142,8 +163,8 @@ async function runLocalSsh(
       return
     }
 
-    let stdout = ''
-    let stderr = ''
+    const stdout = new FlatCappedText(maxBytes)
+    const stderr = new FlatCappedText(maxBytes)
     let settled = false
 
     const settle = (fn: () => void): void => {
@@ -186,10 +207,10 @@ async function runLocalSsh(
     const stdoutDecoder = new StringDecoder('utf8')
     const stderrDecoder = new StringDecoder('utf8')
     proc.stdout?.on('data', (chunk: Buffer) => {
-      stdout = appendFlatCapped(stdout, stdoutDecoder.write(chunk), maxBytes)
+      stdout.append(stdoutDecoder.write(chunk))
     })
     proc.stderr?.on('data', (chunk: Buffer) => {
-      stderr = appendFlatCapped(stderr, stderrDecoder.write(chunk), maxBytes)
+      stderr.append(stderrDecoder.write(chunk))
     })
 
     proc.on('close', (code) => {
@@ -199,10 +220,10 @@ async function runLocalSsh(
       askpass.release()
       if (settled) return
       settled = true
-      stdout = appendFlatCapped(stdout, stdoutDecoder.end(), maxBytes)
-      stderr = appendFlatCapped(stderr, stderrDecoder.end(), maxBytes)
+      stdout.append(stdoutDecoder.end())
+      stderr.append(stderrDecoder.end())
       settle(() => {
-        resolve({ stdout, stderr, code: code ?? 1 })
+        resolve({ stdout: stdout.text(), stderr: stderr.text(), code: code ?? 1 })
       })
     })
 
@@ -373,7 +394,8 @@ export class OpenSshTransport implements SshTransport {
   private connected = false
   private readonly host: SshWorkspaceHost
   private readonly controlPath: string
-  private readonly forwards = new Map<number, SshForwardSpec>()
+  /** Open forwards by local port, or by local socket path. */
+  private readonly forwards = new Map<number | string, SshForwardSpec>()
 
   constructor(host: SshWorkspaceHost, controlPath = controlSocketPath(host.id)) {
     this.host = host
@@ -434,8 +456,7 @@ export class OpenSshTransport implements SshTransport {
         this.controlPath,
         '-o',
         `ControlPersist=${String(CONTROL_PERSIST_SECONDS)}`,
-        '-o',
-        `StrictHostKeyChecking=${strictHostKeyOption()}`,
+        ...hostKeyArgs(this.host),
         ...keepaliveArgs(),
       ]
       if (this.host.port) masterArgs.push('-p', String(this.host.port))
@@ -516,6 +537,36 @@ export class OpenSshTransport implements SshTransport {
       await this.runForwardControl('cancel', spec)
     } finally {
       this.forwards.delete(localPort)
+    }
+  }
+
+  async openSocketForward(localPath: string, remotePath: string): Promise<void> {
+    if (!supportsControlMaster()) {
+      throw new Error('SSH socket forwarding requires ControlMaster support on this platform')
+    }
+    if (!this.connected) throw new Error('SSH transport is not connected')
+    await this.closeSocketForward(localPath)
+    const spec = { localSocket: localPath, remoteSocket: remotePath }
+    // A master that outlived an earlier run of the app may still hold this
+    // very forward, whose socket file is about to go: asked for again, it
+    // answers that it has it, and binds nothing. Cancelled first, so the
+    // forward below binds the path afresh.
+    await this.runForwardControl('cancel', spec)
+    // A socket file left by an earlier forward would make the bind fail.
+    await rm(localPath, { force: true })
+    await mkdir(dirname(localPath), { recursive: true, mode: 0o700 })
+    await this.runForwardControl('forward', spec)
+    this.forwards.set(localPath, spec)
+  }
+
+  async closeSocketForward(localPath: string): Promise<void> {
+    const spec = this.forwards.get(localPath)
+    if (!spec) return
+    try {
+      await this.runForwardControl('cancel', spec)
+    } finally {
+      this.forwards.delete(localPath)
+      await rm(localPath, { force: true })
     }
   }
 

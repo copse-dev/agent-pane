@@ -99,7 +99,11 @@ jobs:
                 exit 1
               fi
               REVIEW_PROVIDER=openrouter
-              REVIEW_MODEL="openai/gpt-6-${REVIEW_PROFILE#openrouter-}"
+              if [[ "$REVIEW_PROFILE" == openrouter-sol ]]; then
+                REVIEW_MODEL=openai/gpt-6.2-sol
+              else
+                REVIEW_MODEL=openai/gpt-6-luna
+              fi
               REVIEW_BASE_URL=https://openrouter.ai/api/v1
               REVIEW_MAX_STEPS=12
               REVIEW_MAX_VERIFY=3

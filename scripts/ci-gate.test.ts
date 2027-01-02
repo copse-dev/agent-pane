@@ -47,6 +47,7 @@ const successfulPr = {
   BASELINES_RESULT: 'success',
   MERGE_GROUP: 'false',
   BUILD_RESULT: 'success',
+  DIST_BUILD_RESULT: 'success',
   REVIEW_CELL_REQUIRED: 'false',
   REVIEW_CELL_RESULT: 'skipped',
   QUEUE_BASE_REF: 'refs/heads/main',
@@ -90,6 +91,7 @@ describe('required CI gate bindings', () => {
       BASELINES_RESULT: '${{ needs.screenshot-baselines.result }}',
       MERGE_GROUP: "${{ github.event_name == 'merge_group' }}",
       BUILD_RESULT: '${{ needs.build.result }}',
+      DIST_BUILD_RESULT: '${{ needs.native-dist.result }}',
       REVIEW_CELL_REQUIRED: '${{ needs.precheck.outputs.review_cell_required }}',
       REVIEW_CELL_RESULT: '${{ needs.review-cell.result }}',
       QUEUE_BASE_REF: '${{ github.event.merge_group.base_ref }}',
@@ -105,6 +107,13 @@ describe('required CI gate bindings', () => {
 })
 
 describe('required CI gate decisions', { skip: process.platform === 'win32' }, () => {
+  it('cannot authorize native-only or browser-only validation', () => {
+    for (const mode of ['skip', 'subset', 'full']) {
+      assert.equal(gate({ MODE: mode, DIST_BUILD_RESULT: 'skipped' }), 1)
+      assert.equal(gate({ MODE: mode, BUILD_RESULT: 'skipped' }), 1)
+    }
+  })
+
   it('cannot authorize untested metadata even if a legacy metadata binding is injected', () => {
     const invalid = { ANY_FAILURE: 'true', PRECHECK_RESULT: 'skipped', CHECK_RESULT: 'skipped' }
     assert.equal(gate({ ...invalid, METADATA_ONLY: 'true' }), 1)
@@ -132,7 +141,7 @@ describe('required CI gate decisions', { skip: process.platform === 'win32' }, (
       { PRECHECK_RESULT: 'skipped' },
       { ANY_FAILURE: 'true' },
       { ANY_CANCELLED: 'true' },
-      { BUILD_RESULT: 'skipped' },
+      { BUILD_RESULT: 'skipped', DIST_BUILD_RESULT: 'skipped' },
       { E2E_RESULT: 'success' },
     ])
       assert.equal(gate({ ...reuse, ...invalid }), 1)

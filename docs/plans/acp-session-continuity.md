@@ -1,10 +1,13 @@
 # ACP session continuity
 
-Status: **In progress.** The changed-working-directory carry-over is implemented
-(see [below](#changed-working-directory)). The durable binding, replay
-reconciliation, discovery, and `copse --acp` phases are still proposed.
+**In progress.** Changed-directory carry-over, a stored local session ID and reattachment
+through the session pool are implemented. [#4497](https://github.com/copse-dev/agent-pane/pull/4497)
+also added Claude Code and Codex CLI session import. See
+[`acp-session-pool.ts`](../../src/main/services/acp/acp-session-pool.ts) and the
+[continuity tests](../../src/main/services/acp/acp-session-continuity.test.ts). Broader replay
+reconciliation, cross-adapter discovery and a durable `copse --acp` remain separate goals.
 
-Date: **2026-07-30**, updated **2026-09-26**
+Original design from 30 July 2026, revised 26 September. Delivery status checked 21 December 2026.
 
 ## Outcome
 
@@ -360,6 +363,15 @@ client-name branch.
 
 This phase delivers the central promise for agents that can resume or load while
 keeping the existing history-preamble fallback for all others.
+
+Imported CLI sessions (implemented) reuse this binding with
+`createdBy: "external"`: the thread is created from the CLI's own session file,
+its provider history is seeded with a labelled text record and a
+`transcriptCheckpoint`, so resuming sends nothing the agent already holds. See
+`importedSession` and `acp-session.json` in
+[thread-store-format.md](../thread-store-format.md) for the guards that keep a
+resume off the user's original Claude Code session and off a Codex session the
+CLI has carried on since.
 
 ### Phase 2 — Replay reconciliation
 

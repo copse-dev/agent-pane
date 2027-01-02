@@ -31,9 +31,11 @@ We design for that.
 - **The names device key** — the P-256 key in `~/.copse/names/device.json`, sealed by the
   keyring cipher, is the only credential for this Mac's label with the Copse names service
   ([remote-access.md](remote-access.md)). Whoever holds it can point `lan.<label>.u.copse.me` at
-  any private address and order certificates for `*.<label>.u.copse.me`. The TLS key for the
-  current certificate (`~/.copse/names/tls-key.pem`, 0600) can impersonate that name until the
-  certificate expires, about six days after issue.
+  any private address and order certificates for `*.<label>.u.copse.me`. It also authenticates the
+  label's relay tunnel, so its holder can take that tunnel over (the relay keeps the newest one).
+  The TLS key for the current certificate (`~/.copse/names/tls-key.pem`, 0600) can impersonate
+  that name, on the LAN and through the relay, until the certificate expires, about six days after
+  issue.
 
 ## Adversary model
 
@@ -66,6 +68,7 @@ human approval** before it can reach the host or the network, and should leave a
 | Session vs. runtime        | Durable thread and execution metadata   | Replaceable process, container, VM, or provider session |
 | This device vs. LAN peers  | Desktop approval and local thread store | Other devices on the selected private network           |
 | This Mac vs. names service | Device and TLS keys; checks on replies  | `api.copse.dev` records, DNS answers and issuance       |
+| This Mac vs. relay, shell  | Device and TLS keys; tokens; approval   | `relay.copse.dev` streams and client IPs; `copse.me`    |
 
 LAN model serving is not part of the ordinary custom-provider trust grant. Literal private and
 link-local IP addresses, single-label names, and mDNS hostnames remain denied before the
@@ -125,7 +128,9 @@ project-defined MCP servers are gated behind workspace trust, the
     _Backstop:_ Mobile Companion is off by default; when enabled it binds one chosen
     private IPv4 address and requires exact Host and Origin checks: `Host` must be that
     `ip:port` literal or, once registered, this Mac's own `lan.<label>.u.copse.me:port`, and
-    `Origin` must match the authority the request named. Desktop-approved
+    `Origin` must match the authority the request named. A request that arrived through the
+    Copse relay skips the private-peer check and must name exactly `web.<label>.u.copse.me`
+    (scenario 12). Desktop-approved
     pairing grants reads; a separate per-device control grant permits bounded chat,
     question, approve-once/deny, and exact-run Stop actions. Existing pairings stay
     read-only until upgraded. Every write rechecks access and project/thread ownership;
@@ -171,6 +176,32 @@ project-defined MCP servers are gated behind workspace trust, the
     checks to five minutes, and the service URL is not renderer-writable, so a captured request
     cannot be redirected and replayed later. A failure of the service stops renewal and
     resolution; the LAN-IP address and its local root keep working.
+12. **Relay or shell compromise, or a stranger through the relay.** The Copse relay
+    (`relay.copse.dev`), or someone who controls it, drops or stalls the tunnel, reports false
+    client addresses, hands connections from strangers to the Mac, or replays a browser's bytes; the
+    `copse.me` shell shows a fake interface around, or instead of, the framed Mac, or overlays the
+    framed page to trick taps on Approve (clickjacking); a phone paired on one route acts on the
+    other; or a stranger who learned `web.<label>.u.copse.me` tries to use it. _Backstop:_ the relay
+    is off until the user turns it on, and needs an active name with a valid certificate. Browsers'
+    TLS ends on the Mac with a key the relay and the names service never see, so the relay sees
+    ciphertext and connection metadata, and a replay fails the handshake; reading or altering
+    relayed traffic also needs a mis-issued certificate (scenario 11), which Certificate
+    Transparency records. The Mac accepts only `CONNECT` streams for its own
+    `web.<label>.u.copse.me:443`, at most 32 per tunnel and 16 open connections, and every route
+    past pairing needs a device token; pairing needs the desktop's approval, and the banner says the
+    phone came through the relay. Relayed pairing has its own slot and never displaces a pending
+    request from the local network. A false client address only skews the failed-token limit, which
+    remembers at most 1,024 addresses. The relay's own gate (an address a paired `copse.me` account
+    refreshed) keeps most strangers from the page at all, but the Mac does not rely on it. The shell
+    holds no device token: tokens live in the framed origin's storage, the page never reads messages
+    from the shell, and it posts the shell only a state and two counts. Only `https://copse.me` may
+    frame a trusted name, and only while the relay is chosen; the bare-IP origin may not be framed
+    at all. **Accepted gap:** framing relaxes the LAN plan's clickjacking rule (`frame-ancestors
+    'none'`) for one first-party origin, so a compromised shell could overlay the framed page and
+    trick taps on Approve or Stop, as well as phish with a fake page. Nothing in the framed page
+    detects that today. A device token is also accepted on every route: once the relay is on, phones
+    paired on the local network can act through it, and Settings does not show which route a phone
+    paired on; revoking a phone cuts it off on all.
 
 ## Internal Git execution
 
@@ -178,7 +209,8 @@ Git status/diff and worktree bookkeeping are automatic app operations.
 `services/security/git-invocation.ts` centralizes their execution policy, including
 binary image previews. Only enumerated built-in operations are accepted. Repository
 aliases, external `git-*` commands and executable config overrides are refused;
-the shared snapshot builder can supply only `user.name` and `user.email` overrides.
+the shared snapshot builder can supply only `user.name` and `user.email` overrides, and
+a caller can turn a named content filter off (an empty program, `required=false`).
 
 Execution-time overrides disable fsmonitor (GitSpawn), hooks, automatic maintenance,
 submodule recursion, signing, signature display and the alternate-refs command that
@@ -208,6 +240,20 @@ and `--` pathspecs, so no abbreviated or bundled spelling of `-O` names a pager
 program and textconv stays off. Guest-side Git
 (`worker-main.ts`, the hosted workers) runs on repositories the guest created, beside
 an agent that can already run any program there, so it keeps its own wrappers.
+
+Moving a thread to a Copse machine and back (R10, `ssh-worker/thread-checkout-carry.ts`)
+carries its worktree the same way, and brings back what the machine's unsandboxed
+commands wrote. Parking and unparking the worktree's own changes keep Git's filter
+semantics, as other carries do. What comes back from the machine is checked first: no
+path outside the checkout or under `.git`, no symlink or submodule added or changed, no
+file on the workspace-integrity guard list or the mandatory write denies, no
+`.gitattributes`, nothing over a file git ignores here, and under 256 MB. Its checkout
+then runs with every content filter the checkout's Git configuration defines turned off
+for that command (`filterOffArgs`: the only `-c` overrides besides identity that the
+policy admits, each an empty program or `required=false`), so no smudge, clean or
+process program, Git LFS's included, runs on the machine's files. A carry back that
+fails a check is fetched but never written to the worktree: it lands on a branch the
+user can inspect.
 
 Worktree bookkeeping uses the available project sandbox, with grants for Git
 administration, the selected destination and temporary indexes. Metadata and checkout

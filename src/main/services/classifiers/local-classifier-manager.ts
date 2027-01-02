@@ -54,6 +54,8 @@ interface Managed {
   child?: ChildProcess
   /** Whether the child has been started and not yet exited. */
   alive: boolean
+  /** Settings stops polling on 'running', so finish the initial profile save first. */
+  ready: boolean
   progress?: string
   error?: string
   tail: string[]
@@ -241,6 +243,7 @@ export class LocalClassifierManager {
       controller: new AbortController(),
       installing,
       alive: false,
+      ready: false,
       tail: [],
     }
     this.managed.set(id, state)
@@ -319,6 +322,7 @@ export class LocalClassifierManager {
       if (!isAlive(state)) return
       delete state.progress
       await this.ensureProfile(entry)
+      state.ready = true
     } catch (error) {
       this.fail(state, error)
       await this.terminate(state)
@@ -394,7 +398,7 @@ export class LocalClassifierManager {
     const installed = await this.deps.isInstalled(id, entry)
     let phase: LocalClassifierPhase
     if (state?.installing) phase = 'installing'
-    else if (state?.alive) phase = listening ? 'running' : 'starting'
+    else if (state?.alive) phase = listening && state.ready ? 'running' : 'starting'
     else if (listening) phase = 'external'
     else phase = installed ? 'installed' : 'not-installed'
     const missing = phase === 'not-installed' && !listening ? await this.missingPrograms(entry) : []

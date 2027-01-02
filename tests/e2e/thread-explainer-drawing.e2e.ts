@@ -16,6 +16,7 @@ import {
   E2E_SCREENSHOT_DIR,
   prepareE2eScreenshot,
   savePreparedAppScreenshot,
+  withCaptureFrame,
 } from './helpers/screenshot.ts'
 import { frameInTranscript, stickyPromptCollisions } from './helpers/sticky-prompt.ts'
 
@@ -57,44 +58,47 @@ async function guest(code: string, index = 0): Promise<unknown> {
   )
 }
 async function capture(index: number, name: string, playerName: string): Promise<void> {
-  await prepareE2eScreenshot()
-  const png = await browser.execute(async (item) => {
-    const card = document.querySelectorAll('.canvas-inline-artefact')[item]
-    if (!card) throw new Error('Expected a drawing card')
-    card.scrollIntoView({ block: 'center' })
-    const view = card.querySelector<Electron.WebviewTag>('webview')
-    if (!view) throw new Error('Expected live drawing guest')
-    const screenshot = await window.api.browser.captureScreenshot(view.getWebContentsId())
-    const image = card.querySelector('img')
-    if (!image) throw new Error('Expected card preview')
-    image.src = screenshot.dataUrl
-    await image.decode()
-    image.style.objectFit = 'contain'
-    image.style.visibility = 'visible'
-    view.style.opacity = '0'
-    return screenshot.dataUrl
-  }, index)
-  await writeFile(
-    join(E2E_SCREENSHOT_DIR, `${playerName}.png`),
-    Buffer.from(png.split(',')[1] ?? '', 'base64'),
-  )
-  // Frame the answer around the card below the pinned prompt (the capture's
-  // scrollIntoView above does not reserve its band), then prove it is clear.
-  await frameInTranscript(['.msg:has(.canvas-inline-artefact)'], index)
-  const pinned = await stickyPromptCollisions({
-    selector: '.msg:has(.canvas-inline-artefact)',
-    nth: index,
+  await withCaptureFrame(async () => {
+    await prepareE2eScreenshot({ width: 1280, height: 900 })
+    const png = await browser.execute(async (item) => {
+      const card = document.querySelectorAll('.canvas-inline-artefact')[item]
+      if (!card) throw new Error('Expected a drawing card')
+      card.scrollIntoView({ block: 'center' })
+      const view = card.querySelector<Electron.WebviewTag>('webview')
+      if (!view) throw new Error('Expected live drawing guest')
+      const screenshot = await window.api.browser.captureScreenshot(view.getWebContentsId())
+      const image = card.querySelector('img')
+      if (!image) throw new Error('Expected card preview')
+      image.src = screenshot.dataUrl
+      await image.decode()
+      image.style.objectFit = 'contain'
+      image.style.visibility = 'visible'
+      view.style.opacity = '0'
+      return screenshot.dataUrl
+    }, index)
+    await writeFile(
+      join(E2E_SCREENSHOT_DIR, `${playerName}.png`),
+      Buffer.from(png.split(',')[1] ?? '', 'base64'),
+    )
+    // Frame the answer around the card below the pinned prompt (the capture's
+    // scrollIntoView above does not reserve its band), then prove it is clear.
+    const framing = await frameInTranscript(['.msg:has(.canvas-inline-artefact)'], index)
+    assert.equal(framing.fits, true, `Entire explainer answer must fit: ${JSON.stringify(framing)}`)
+    const pinned = await stickyPromptCollisions({
+      selector: '.msg:has(.canvas-inline-artefact)',
+      nth: index,
+    })
+    assert.deepEqual(pinned.collisions, [], `${name}: ${JSON.stringify(pinned.geometry)}`)
+    await savePreparedAppScreenshot(`${name}.png`)
+    await browser.execute((item) => {
+      const card = document.querySelectorAll('.canvas-inline-artefact')[item]
+      if (!card) throw new Error('Expected a drawing card')
+      const view = card.querySelector<HTMLElement>('webview')
+      const image = card.querySelector('img')
+      if (view) view.style.opacity = ''
+      if (image) image.style.visibility = ''
+    }, index)
   })
-  assert.deepEqual(pinned.collisions, [], `${name}: ${JSON.stringify(pinned.geometry)}`)
-  await savePreparedAppScreenshot(`${name}.png`)
-  await browser.execute((item) => {
-    const card = document.querySelectorAll('.canvas-inline-artefact')[item]
-    if (!card) throw new Error('Expected a drawing card')
-    const view = card.querySelector<HTMLElement>('webview')
-    const image = card.querySelector('img')
-    if (view) view.style.opacity = ''
-    if (image) image.style.visibility = ''
-  }, index)
 }
 
 describe('original drawings in the thread player', function () {
@@ -109,6 +113,7 @@ describe('original drawings in the thread player', function () {
       theme: 'dark',
       autoPortraitRightPanel: false,
       rightPanelPosition: 'side',
+      windowBounds: { width: 1280, height: 900 },
     })
     await browser.reloadSession()
     await browser.execute(async () => {
@@ -294,6 +299,7 @@ if(!blocked)throw new Error('Drawing network policy is missing');
   })
 
   it('centres real glyphs, wraps without clipping and keeps transformed labels attached', async () => {
+    const index = await browser.$$('.canvas-inline-artefact').length
     await turn('Check text alignment.', 'mcp__copse-canvas__preview_explainer', textAlignmentStory)
     const preview = await lastCall()
     assert.equal(preview?.status, 'done', preview?.result ?? 'Explainer preview did not complete')
@@ -302,7 +308,7 @@ if(!blocked)throw new Error('Drawing network policy is missing');
     assert.ok(previewId)
     await turn('Publish the checked layout.', 'mcp__copse-canvas__render_explainer', { previewId })
     assert.equal((await lastCall())?.status, 'done')
-    const index = 2
+    assert.equal(await browser.$$('.canvas-inline-artefact').length, index + 1)
     await browser.waitUntil(
       async () => {
         try {

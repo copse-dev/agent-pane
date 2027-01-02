@@ -52,6 +52,7 @@ import { manifestChangedPaths } from './lib/screenshot-git.mts'
 import { parseScreenshotManifest, SCREENSHOT_MANIFEST } from './lib/screenshot-manifest.mts'
 import { producerPatterns } from './lib/screenshot-producers.mts'
 import { nativeScreenshotOutputs } from './lib/native-screenshot-outputs.mts'
+import { parseSmokeInventory } from './lib/smoke-inventory.mts'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { safeJsonParse } from './lib/safe-json.mts'
@@ -72,6 +73,7 @@ export const BROAD_PATTERNS: readonly RegExp[] = [
   /^tests\/e2e\/electron-shell\//,
   /^tests\/e2e\/fixtures\//,
   /^tests\/e2e\/scenarios\//,
+  /^tests\/e2e\/smoke-inventory\.json$/,
   /^tests\/demo\//,
   /^package(-lock)?\.json$/,
   // pnpm resolves dependencies from these, not package-lock.json. A pin through
@@ -269,13 +271,18 @@ export function defaultBase(): string {
  * is UNKNOWN, not empty: callers must fail closed rather than plan from the
  * working tree alone, which would read as "nothing changed".
  */
-export function changedFiles(base: string): string[] | null {
+export function changedFiles(
+  base: string,
+  baseSelectorHosts?: Map<string, string>,
+): string[] | null {
   const set = new Set<string>()
   const mergeBase = git(['merge-base', 'HEAD', base]).trim()
   if (!mergeBase) return null
-  for (const f of git(['diff', '--name-only', mergeBase]).split('\n')) add(f)
-  for (const f of git(['diff', '--name-only', 'HEAD']).split('\n')) add(f)
-  for (const f of git(['diff', '--name-only', '--cached']).split('\n')) add(f)
+  // A moved selector host has two relevant paths, not just the destination.
+  const diff = ['diff', '--name-only', ...(baseSelectorHosts ? ['--no-renames'] : [])]
+  for (const f of git([...diff, mergeBase]).split('\n')) add(f)
+  for (const f of git([...diff, 'HEAD']).split('\n')) add(f)
+  for (const f of git([...diff, '--cached']).split('\n')) add(f)
   for (const line of git(['ls-files', '--others', '--exclude-standard']).split('\n')) add(line)
   function add(f: string): void {
     const t = f.trim()
@@ -285,6 +292,12 @@ export function changedFiles(base: string): string[] | null {
   // from the change set merely because the current tree cannot read them.
   if (set.has(SCREENSHOT_MANIFEST))
     for (const path of manifestChangedPaths(mergeBase, undefined, ROOT)) set.add(path)
+  if (baseSelectorHosts)
+    for (const file of set)
+      if (isSelectorHost(file)) {
+        const body = git(['show', `${mergeBase}:${file}`])
+        if (body) baseSelectorHosts.set(file, body)
+      }
   return [...set]
 }
 
@@ -809,11 +822,20 @@ export function listSourceFiles(tree: OracleFiles = workingTree): string[] {
  */
 const E2E_SPEC = /^tests\/e2e\/.+\.e2e\.ts$/
 const SCREENSHOT_MANIFEST_FILE = /^tests\/e2e\/screenshots\/manifest\.json$/
+const E2E_SCREENSHOT_DIR = 'tests/e2e/screenshots'
 const DISK_READERS: readonly {
   what: string
   tests: readonly string[]
   inputs: readonly RegExp[]
 }[] = [
+  {
+    what: 'area-specific smoke selection and resize evidence',
+    tests: ['scripts/test-oracle.test.ts'],
+    inputs: [
+      /^tests\/e2e\/smoke-inventory\.json$/,
+      /^tests\/e2e\/acp-inline-visualization\.e2e\.ts$/,
+    ],
+  },
   {
     what: 'the CI spec list',
     tests: ['scripts/ci-workflow-invariants.test.ts', 'scripts/small-gate.test.ts'],
@@ -870,6 +892,7 @@ function selectorHits(body: string, tokens: Token[]): Token[] {
 export function computeSelection(
   changedInput: string[] | null,
   tree: OracleFiles = workingTree,
+  baseSelectorHosts?: ReadonlyMap<string, string>,
 ): Selection {
   const baseUnknown = changedInput === null
   const changed = (changedInput ?? []).map((f) => f.replace(/\\/g, '/'))
@@ -904,6 +927,20 @@ export function computeSelection(
   // a backend file covered only by unit tests is still an e2e blind spot.
   const e2eMappedFiles = new Set<string>()
 
+  const inventoryPath = 'tests/e2e/smoke-inventory.json'
+  const smokeAreas = tree.exists(inventoryPath)
+    ? parseSmokeInventory(tree.read(inventoryPath)).areas
+    : []
+  for (const area of smokeAreas)
+    for (const spec of area.affectedSmoke ?? []) {
+      if (!specs.includes(spec)) throw new Error(`Unknown area smoke spec: ${spec}`)
+      for (const file of changed)
+        if (file.startsWith(area.prefix))
+          addReason(e2eReasons, spec, `area smoke ${area.prefix} for ${file}`)
+    }
+  // A smoke is useful coverage, not evidence that every path in an area is
+  // exercised. Preserve unmapped files and the existing LOW/full fallback.
+
   for (const f of changed) {
     // A changed test file selects itself.
     if (f.endsWith('.e2e.ts') && specs.includes(f)) {
@@ -925,8 +962,10 @@ export function computeSelection(
     // Selector vocabulary: which specs' selectors appear in this changed file?
     if (isSelectorHost(f)) {
       const body = tree.read(f)
+      const baseBody = baseSelectorHosts?.get(f)
       for (const s of specs) {
-        const hits = selectorHits(body, specTokens.get(s) ?? [])
+        const tokens = specTokens.get(s) ?? []
+        const hits = selectorHits(body, tokens)
         if (hits.length) {
           addReason(
             e2eReasons,
@@ -934,10 +973,36 @@ export function computeSelection(
             `selector ${hits.map((h) => `${h.kind}:${h.value}`).join(', ')} in ${f}`,
           )
           e2eMappedFiles.add(f)
+        } else if (baseBody !== undefined) {
+          const oldHits = selectorHits(baseBody, tokens)
+          if (oldHits.length)
+            addReason(
+              e2eReasons,
+              s,
+              `removed selector ${oldHits.map((h) => `${h.kind}:${h.value}`).join(', ')} in ${f}`,
+            )
+          // A base-only hit must never promote an otherwise unmapped file to HIGH.
         }
       }
     }
   }
+
+  // A changed reference hash selects the specs that save that shot, so the
+  // branch renders it and the candidate filter can compare. Without this, a
+  // hash edited in a commit that touches nothing else the spec reaches was
+  // never rendered on its PR and merged unchecked (#4435).
+  const changedShots = new Set(
+    changed
+      .filter((f) => f.startsWith(`${E2E_SCREENSHOT_DIR}/`) && f.endsWith('.png'))
+      .map((f) => f.slice(`${E2E_SCREENSHOT_DIR}/`.length)),
+  )
+  if (changedShots.size > 0)
+    for (const [spec, names] of specScreenshots(tree))
+      for (const name of names)
+        if (changedShots.has(name)) {
+          addReason(e2eReasons, spec, `saves changed reference ${name}`)
+          e2eMappedFiles.add(`${E2E_SCREENSHOT_DIR}/${name}`)
+        }
 
   if (unitReasons.size > 0)
     for (const reader of DISK_READERS) {
@@ -980,13 +1045,12 @@ export function computeSelection(
 }
 
 // ── Reference-screenshot gate ────────────────────────────────────────────────
-const E2E_SCREENSHOT_DIR = 'tests/e2e/screenshots'
 
 /** spec → the reference-screenshot filenames it (re)generates. */
-export function specScreenshots(): Map<string, string[]> {
+export function specScreenshots(tree: OracleFiles = workingTree): Map<string, string[]> {
   const m = new Map<string, string[]>()
-  for (const s of listSpecs()) {
-    const source = read(s)
+  for (const s of listSpecs(tree)) {
+    const source = tree.read(s)
     const screenshots = extractSpecScreenshots(source)
     // Preserve existing helper discovery and add hash-audited native outputs.
     // Helpers such as saveSettingsSection do not match save*Screenshot calls.
@@ -1139,13 +1203,23 @@ export type ScreenshotGate = {
  * #3949 a `src/mobile/app.css` change owned 193 e2e shots and none of the
  * mobile companion demo's.
  */
-export function computeScreenshotGate(changed: string[], labeled: boolean): ScreenshotGate {
+export function computeScreenshotGate(
+  changed: string[],
+  labeled: boolean,
+  baseSelectorHosts?: ReadonlyMap<string, string>,
+): ScreenshotGate {
+  // A reference screenshot's hash cannot change a pixel. computeSelection maps
+  // a changed reference to its producer spec so the e2e plan renders it, but
+  // here that would make the PR own every sibling shot the spec saves, and
+  // their unrelated drift would reach review as candidates. A hand-committed
+  // shot is owned through the filter's branch check instead.
   const renderAffecting = changed.filter(
     (f) =>
       (f.startsWith('src/') || f.startsWith('packages/') || f.startsWith(`${E2E_DIR}/`)) &&
+      !f.startsWith(`${E2E_SCREENSHOT_DIR}/`) &&
       !f.endsWith('.test.ts'),
   )
-  const sel = computeSelection(renderAffecting)
+  const sel = computeSelection(renderAffecting, workingTree, baseSelectorHosts)
   const shots = specScreenshots()
   // Demo specs and their helpers live under tests/demo/, which owns only the
   // demos it reaches (see selectDemoSpecs), never every e2e shot.
@@ -1172,6 +1246,11 @@ export function computeScreenshotGate(changed: string[], labeled: boolean): Scre
     labeled,
     ok: labeled || missing.length === 0,
   }
+}
+
+export function selectChangesWithBase(base: string): Selection {
+  const baseSelectorHosts = new Map<string, string>()
+  return computeSelection(changedFiles(base, baseSelectorHosts), workingTree, baseSelectorHosts)
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────────
@@ -1219,7 +1298,7 @@ async function main(): Promise<void> {
     console.log(listCiSpecs().join('\n'))
     return
   }
-  const sel = computeSelection(args.files ?? changedFiles(args.base))
+  const sel = args.files ? computeSelection(args.files) : selectChangesWithBase(args.base)
 
   if (args.plan) {
     emitCiPlan(sel)

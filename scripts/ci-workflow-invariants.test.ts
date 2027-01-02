@@ -17,6 +17,12 @@ import { load } from 'js-yaml'
 import { z } from 'zod'
 import { parseScreenshotManifest } from './lib/screenshot-manifest.mts'
 import { readShardWeights } from './test-oracle.mts'
+import { CHECK_LOCAL_GATES } from './check-local.mts'
+import { CI_PENDING_STEP, RELEASE_PREFLIGHT_JOB } from './release-dispatch.mts'
+import {
+  RELEASE_ARTIFACT_RETENTION_DAYS,
+  publishedArtifactNames,
+} from './release-publication-window.mts'
 
 /**
  * Structural pins for workflow contracts that unit tests can enforce without
@@ -281,7 +287,15 @@ describe('ci.yml workflow invariants', () => {
 
   it('keeps queue candidate jobs read-only and excludes privileged model and write jobs', () => {
     assert.match(workflow, /^permissions:\n {2}contents: read$/m)
-    for (const name of ['precheck', 'check', 'bench', 'build', 'e2e', 'review-cell']) {
+    for (const name of [
+      'precheck',
+      'check',
+      'bench',
+      'build',
+      'native-dist',
+      'e2e',
+      'review-cell',
+    ]) {
       const job = jobBlock(name)
       assert.doesNotMatch(job, /secrets\.|contents: write|statuses: write|pull-requests: write/)
       const credentials = job.match(/persist-credentials: ([^\n]+)/)?.[1]
@@ -632,6 +646,24 @@ describe('ci.yml workflow invariants', () => {
     )
   })
 
+  it('lets Electron shards start from the unchanged dist transport while browser evidence stays required', () => {
+    const native = jobBlock('native-dist')
+    const browser = jobBlock('build')
+    const normalize = (job: string): string | undefined =>
+      job.match(/^ {4}if: >-\n(?: {6}[^\n]+\n)+/m)?.[0]
+    assert.ok(normalize(native))
+    assert.equal(normalize(native), normalize(browser))
+    assert.match(native, /needs: precheck/)
+    assert.match(native, /npm run build\n/)
+    assert.match(native, /tar -cf dist.tar dist/)
+    assert.match(native, /name: dist-tar/)
+    assert.doesNotMatch(browser, /name: dist-tar/)
+    assert.doesNotMatch(native, /npm run test:demo|screenshot-r2-v1/)
+    assert.match(jobBlock('e2e'), /needs: \[native-dist, precheck\]/)
+    assert.match(jobBlock('e2e'), /name: dist-tar/)
+    assert.match(jobBlock('screenshot-artifacts'), /needs: \[precheck, build, e2e\]/)
+  })
+
   it('runs the strict streaming motion eval once after the parallel browser suite', () => {
     const build = jobBlock('build')
     const commands = [...build.matchAll(/^ {6}(?:- | {2})run: (npm run test:demo.*)$/gm)].map(
@@ -664,7 +696,7 @@ describe('ci.yml workflow invariants', () => {
     const aggregate = jobBlock('ci-passed')
     assert.match(
       aggregate,
-      /needs:\s+\[\s*verification-reuse,\s*precheck,\s*screenshot-baselines,\s*check,\s*review-cell,\s*bench,\s*build,\s*e2e,\s*screenshot-artifacts,?\s*\]/,
+      /needs:\s+\[\s*verification-reuse,\s*precheck,\s*screenshot-baselines,\s*check,\s*review-cell,\s*bench,\s*build,\s*native-dist,\s*e2e,\s*screenshot-artifacts,?\s*\]/,
       'the aggregate must wait until immutable screenshot evidence is published',
     )
   })
@@ -1100,6 +1132,26 @@ describe('ci.yml workflow invariants', () => {
       `every ci.yml job needs timeout-minutes; missing on: ${uncapped.join(', ')}`,
     )
   })
+
+  it('runs every check:local gate in precheck', () => {
+    // docs/type-safety.md promises CI runs the check:local gates. type-coverage,
+    // demo:site:check and check:e2e-syntax were members that no PR job ran
+    // (#4387), so a member added later without a precheck step fails here.
+    const scripts = z
+      .object({ scripts: z.record(z.string(), z.string()) })
+      .parse(JSON.parse(readFileSync(resolve('package.json'), 'utf8'))).scripts
+    // scripts/check-local.mts runs these package scripts (in parallel parts).
+    const members = [...CHECK_LOCAL_GATES]
+    const precheck = jobBlock('precheck')
+    const missing = members.filter((name) => {
+      if (precheck.includes(`npm run ${name}\n`)) return false
+      // Some gates take CI-only arguments (`--base`), so precheck calls their
+      // script directly: accept the script's own `node scripts/<file>` command.
+      const direct = scripts[name]?.match(/^node scripts\/\S+\.mts$/)?.[0]
+      return direct === undefined || !precheck.includes(direct)
+    })
+    assert.deepEqual(missing, [], `check:local gates no precheck step runs: ${missing.join(', ')}`)
+  })
 })
 
 describe('publish-screenshot-candidates.yml workflow invariants', () => {
@@ -1422,30 +1474,38 @@ describe('release-cut.yml workflow invariants', () => {
     assert.ok(guard >= 0 && create > guard, 'the existing-tag check must precede tag creation')
   })
 
-  it('starts the signed build by dispatch, because a GITHUB_TOKEN tag raises no push event', () => {
-    // `push: tags` on release-mac.yml cannot fire for a tag this token created,
-    // so dropping the dispatch would silently cut tags nothing ever publishes.
-    assert.match(workflow, /createWorkflowDispatch/)
-    assert.match(workflow, /workflow_id: 'release-mac\.yml'/)
+  it('hands the cut commit to Release dispatch instead of starting the build itself', () => {
+    // Release dispatch is the one place that starts the build, one evaluation
+    // per commit at a time. A cut and CI's completion that both dispatched the
+    // build directly could each see no run yet and build the tag twice. A
+    // GITHUB_TOKEN dispatch fires where a GITHUB_TOKEN tag push would not.
+    const handOver = workflow.slice(
+      workflow.indexOf('- name: Hand the release commit to Release dispatch'),
+    )
+    assert.match(handOver, /^ {8}if: steps\.tag\.outputs\.tag != ''$/m)
+    assert.match(handOver, /workflow_id: 'release-dispatch\.yml'/)
+    assert.match(handOver, /ref: context\.payload\.repository\.default_branch/)
+    assert.match(handOver, /inputs: \{ sha: process\.env\.RELEASE_SHA \}/)
+    assert.match(handOver, /RELEASE_SHA: \$\{\{ steps\.target\.outputs\.sha \}\}/)
+    assert.doesNotMatch(
+      workflow,
+      /release-mac\.yml'|import\(|startRelease|verify-release-validation|sleep /,
+    )
     assert.match(workflow, /^ {2}actions: write/m)
     assert.match(workflow, /^ {2}contents: write/m)
   })
 
-  it('recovers when tag creation succeeded but dispatch did not', () => {
-    // The tag is immutable release state. If createRef succeeds and dispatch
-    // transiently fails, a rerun must not strand that version behind the
-    // ordinary existing-tag no-op. Running the signed build at the tag gives its
-    // workflow run the release SHA, which also makes duplicate detection exact.
+  it('recovers when tag creation succeeded but the hand-over did not', () => {
+    // The tag is immutable release state. If createRef succeeds and the job
+    // then fails, a rerun must not strand that version behind the ordinary
+    // existing-tag no-op: a tag at this exact commit continues to the hand-over.
     assert.match(workflow, /existing\.data\.object\.sha !== sha/)
-    assert.match(workflow, /listWorkflowRuns\(\{/)
-    assert.match(workflow, /head_sha: sha/)
-    assert.match(workflow, /ref: tag/)
     const sameCommitGuard = workflow.indexOf('existing.data.object.sha !== sha')
-    const existingRunLookup = workflow.indexOf('listWorkflowRuns')
-    const dispatch = workflow.indexOf('createWorkflowDispatch')
+    const output = workflow.indexOf("core.setOutput('tag', tag)")
+    const handOver = workflow.indexOf("workflow_id: 'release-dispatch.yml'")
     assert.ok(
-      sameCommitGuard >= 0 && existingRunLookup > sameCommitGuard && dispatch > existingRunLookup,
-      'an exact-tag rerun must check for an existing release run before dispatching',
+      sameCommitGuard >= 0 && output > sameCommitGuard && handOver > output,
+      'a tag at the release commit, new or existing, must reach the hand-over',
     )
   })
 
@@ -1464,6 +1524,163 @@ describe('release-cut.yml workflow invariants', () => {
       workflow,
       /if \[ -z "\$existing" \] \|\| \[ "\$existing" = "\$RELEASE_SHA" \]; then\n\s+node scripts\/release-notes\.mts "\$version"/,
     )
+  })
+})
+
+describe('release-dispatch.yml workflow invariants', () => {
+  const workflow = readFileSync(resolve('.github/workflows/release-dispatch.yml'), 'utf8')
+
+  it('starts from CI completion on release commits and hand-pushed tags', () => {
+    assert.match(
+      workflow,
+      /^ {2}workflow_run:\n {4}workflows: \[CI\]\n {4}types: \[completed\]\n {4}branches: \[release, 'v\*'\]$/m,
+    )
+    const ci = readFileSync(resolve('.github/workflows/ci.yml'), 'utf8')
+    assert.match(ci, /^name: CI$/m, 'workflow_run matches the CI workflow by name')
+    const push = ci.slice(ci.indexOf('\n  push:\n'), ci.indexOf('\n  pull_request:\n'))
+    assert.match(push, /^ {4}branches: \[release, main\]$/m)
+    assert.match(push, /^ {4}tags: \['v\*'\]$/m)
+  })
+
+  it("acts only on this repository's push runs, whatever their conclusion", () => {
+    // A failed run must still reach preflight so the failure issue opens.
+    assert.match(workflow, /github\.event\.workflow_run\.event == 'push'/)
+    assert.match(
+      workflow,
+      /github\.event\.workflow_run\.head_repository\.full_name == github\.repository/,
+    )
+    assert.doesNotMatch(workflow, /workflow_run\.conclusion/)
+  })
+
+  it('serialises the cut hand-over and CI completion per commit', () => {
+    // Both triggers share one concurrency group per commit, so two evaluations
+    // of one commit never run at once; the dispatch record then covers a run
+    // list that has not caught up (scripts/release-dispatch.test.ts).
+    assert.match(
+      workflow,
+      /^ {2}workflow_dispatch:\n {4}inputs:\n {6}sha:\n(?: {8}.*\n)*? {8}required: true\n {8}type: string$/m,
+    )
+    assert.match(workflow, /^ {2}group: >-\n(?: {4}.+\n)+ {2}cancel-in-progress: false$/m)
+    // Every reader of the commit takes it from the same expression.
+    const shas = workflow.match(/RELEASE_SHA: .*/g) ?? []
+    assert.equal(shas.length, 2)
+    for (const sha of shas) {
+      assert.equal(sha, 'RELEASE_SHA: ${{ github.event.workflow_run.head_sha || inputs.sha }}')
+    }
+    // A hand-over runs the default branch's scripts, as workflow_run does.
+    assert.match(
+      workflow,
+      /\(github\.event_name == 'workflow_dispatch' &&\n\s+github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)\) \|\|\n\s+\(github\.event_name == 'workflow_run' &&/,
+    )
+  })
+
+  it("keeps runs the job would skip out of a commit's concurrency group", () => {
+    // GitHub keeps one pending run per group. An untrusted run sharing a
+    // commit's group (a fork PR's CI on a branch named `release` matches
+    // `branches:`) could replace a pending trusted evaluation and then be
+    // skipped by the job guard, leaving nothing to start the build. Evaluate
+    // the real group and guard expressions: they must agree on every event.
+    const folded = (pattern: RegExp): string => {
+      const lines = workflow.match(pattern)?.[1]
+      assert.ok(lines, String(pattern))
+      // A folded scalar joins its lines with single spaces.
+      return lines.trim().split(/\n\s*/).join(' ')
+    }
+    const group = folded(/^ {2}group: >-\n((?: {4}.+\n)+)/m)
+    assert.ok(group.startsWith('${{ ') && group.endsWith(' }}'))
+    const guard = folded(/^ {4}if: >-\n((?: {6}.+\n)+) {4}runs-on:/m)
+    const sha = 'a'.repeat(40)
+    const evaluate = (expression: string, github: Record<string, unknown>, sha_: string): unknown =>
+      runInNewContext(
+        expression,
+        {
+          github: { repository: 'copse-dev/agent-pane', run_id: 7001, ...github },
+          inputs: { sha: sha_ },
+          format: (template: string, ...values: unknown[]): string =>
+            template.replace(/\{(\d+)\}/g, (_, index: string) => String(values[Number(index)])),
+        },
+        { timeout: 100 },
+      )
+    const run = (event: string, repo: string): Record<string, unknown> => ({
+      event_name: 'workflow_run',
+      ref: 'refs/heads/main',
+      event: {
+        repository: { default_branch: 'main' },
+        workflow_run: { event, head_sha: sha, head_repository: { full_name: repo } },
+      },
+    })
+    const handOver = (ref: string): Record<string, unknown> => ({
+      event_name: 'workflow_dispatch',
+      ref,
+      event: { repository: { default_branch: 'main' }, workflow_run: {} },
+    })
+    const cases: [string, Record<string, unknown>, boolean][] = [
+      ['CI completion on release', run('push', 'copse-dev/agent-pane'), true],
+      ['hand-over from main', handOver('refs/heads/main'), true],
+      ['fork PR CI on a branch named release', run('pull_request', 'fork/agent-pane'), false],
+      ['same-repo PR CI', run('pull_request', 'copse-dev/agent-pane'), false],
+      ['push CI in a fork', run('push', 'fork/agent-pane'), false],
+      ['hand-over from another branch', handOver('refs/heads/feature'), false],
+    ]
+    for (const [name, github, trusted] of cases) {
+      assert.equal(evaluate(guard, github, sha), trusted, `${name}: job guard`)
+      assert.equal(
+        evaluate(group.slice(4, -3), github, sha),
+        trusted ? `release-dispatch-${sha}` : 'release-dispatch-untrusted-7001',
+        `${name}: concurrency group`,
+      )
+    }
+  })
+
+  it('runs trusted default-branch scripts with read, dispatch and status permissions only', () => {
+    const dispatch = workflow.slice(
+      workflow.indexOf('\n  dispatch:\n'),
+      workflow.indexOf('\n  report-failure:\n'),
+    )
+    assert.match(workflow, /^permissions: \{\}$/m)
+    assert.match(dispatch, /^ {6}actions: write/m)
+    assert.match(dispatch, /^ {6}contents: read/m)
+    assert.match(dispatch, /^ {6}statuses: write/m)
+    assert.doesNotMatch(dispatch, /contents: write|issues: write/)
+    assert.doesNotMatch(workflow, /contents: write|secrets\./)
+    assert.match(dispatch, /ref: \$\{\{ github\.workflow_sha \}\}/)
+    assert.match(dispatch, /persist-credentials: false/)
+    for (const path of ['scripts/release-dispatch.mts', 'scripts/lib/safe-json.mts']) {
+      assert.ok(dispatch.includes(`            ${path}\n`), path)
+    }
+  })
+
+  it('starts the build only for a tag at this commit and only once CI has finished', () => {
+    const tag = workflow.indexOf('await releaseTagAt(')
+    const empty = workflow.indexOf('if (tag === null) return;')
+    const output = workflow.indexOf("core.setOutput('tag', tag);")
+    const start = workflow.indexOf('await startReleaseWhenCiFinished(')
+    assert.ok(tag >= 0 && empty > tag && output > empty && start > output)
+    assert.doesNotMatch(workflow, /verify-release-validation|startReleaseBuild\(|sleep /)
+    // The event's SHA reaches the scripts through the environment only.
+    const scripts = workflow.split('script: |\n').slice(1)
+    assert.equal(scripts.length, 1)
+    for (const script of scripts) {
+      const lines = script.split('\n')
+      const end = lines.findIndex((line) => line.trim() !== '' && !line.startsWith(' '.repeat(12)))
+      const body = lines.slice(0, end === -1 ? lines.length : end).join('\n')
+      assert.match(body, /startReleaseWhenCiFinished/)
+      assert.doesNotMatch(body, /\$\{\{/)
+    }
+  })
+
+  it('opens an issue when a dispatch fails, from a job that holds only issue access', () => {
+    // For an ordinary promotion this is the only thing that starts the build,
+    // so a failed run must not be silent.
+    const report = workflow.slice(workflow.indexOf('\n  report-failure:\n'))
+    assert.match(report, /^ {4}needs: dispatch\n {4}if: failure\(\)$/m)
+    assert.match(report, /^ {4}permissions:\n {6}issues: write\n {4}steps:/m)
+    assert.match(report, /TAG: \$\{\{ needs\.dispatch\.outputs\.tag \}\}/)
+    assert.match(workflow, /^ {6}tag: \$\{\{ steps\.release\.outputs\.tag \}\}$/m)
+    assert.match(report, /title="Release dispatch failed for \$subject"/)
+    assert.match(report, /gh issue create --repo "\$GITHUB_REPOSITORY" .*--label area:release/)
+    // Event values reach the shell through the environment only.
+    assert.doesNotMatch(report.slice(report.indexOf('run: |')), /\$\{\{/)
   })
 })
 
@@ -1535,10 +1752,84 @@ describe('release-bump.yml workflow invariants', () => {
     assert.match(workflow, /REQUESTED_VERSION: \$\{\{ inputs\.version \}\}/)
     assert.equal(workflow.split('${{ inputs.version }}').length - 1, 1)
   })
+
+  it('checks how long a skipped version can still be published, in a job of its own', () => {
+    // A skip for an unpublished version is otherwise silent until the build's
+    // artifacts expire, and then it repeats every week for good (beta.16).
+    const skip = workflow.slice(
+      workflow.indexOf('if [ -z "$REQUESTED_VERSION" ]; then'),
+      workflow.indexOf('args+=(--carry-forward)'),
+    )
+    assert.match(skip, /echo "unpublished=\$current" >> "\$GITHUB_OUTPUT"\n\s+exit 0\n/)
+    const { jobs } = z
+      .object({
+        jobs: z.object({
+          bump: z.object({
+            permissions: z.unknown().optional(),
+            outputs: z.record(z.string(), z.string()),
+          }),
+          'publication-window': z.object({
+            needs: z.string(),
+            if: z.string(),
+            permissions: z.record(z.string(), z.string()),
+            steps: z.array(z.object({ run: z.string().optional() })),
+          }),
+        }),
+      })
+      .parse(load(workflow))
+    assert.equal(jobs.bump.outputs['unpublished'], '${{ steps.bump.outputs.unpublished }}')
+    // Issue and Actions access stay off the job that edits files and opens the PR.
+    assert.equal(jobs.bump.permissions, undefined)
+    assert.doesNotMatch(workflow, /^ {2}(issues|actions): /m)
+    const check = jobs['publication-window']
+    assert.equal(check.needs, 'bump')
+    assert.equal(check.if, "needs.bump.outputs.unpublished != ''")
+    assert.deepEqual(check.permissions, { actions: 'read', contents: 'read', issues: 'write' })
+    const script = check.steps.map((step) => step.run ?? '').join('\n')
+    assert.match(script, /node "\$window" report /)
+    assert.match(script, /gh issue create --repo "\$GITHUB_REPOSITORY" .*--label area:release/)
+    // It reports and files; cutting past an unpublished version stays a dispatch.
+    assert.doesNotMatch(script, /release-bump\.mts|create-pull-request|gh workflow run/)
+    // Values reach the shell through `env`, never interpolated into the script.
+    assert.doesNotMatch(script, /\$\{\{/)
+  })
 })
 
 describe('release-mac.yml workflow invariants', () => {
   const workflow = readFileSync(resolve('.github/workflows/release-mac.yml'), 'utf8')
+
+  it('starts by dispatch once CI finished and reads the evidence once', () => {
+    // A tag trigger would start before CI finished; release-dispatch.yml and
+    // release-cut.yml dispatch it after. Nothing here waits for CI.
+    assert.match(workflow, /^on:\n {2}workflow_dispatch:\n/m)
+    assert.doesNotMatch(workflow, /^ {2}push:/m)
+    assert.doesNotMatch(workflow, /sleep |seq 1 180/)
+    const evidence = workflow.slice(
+      workflow.indexOf('bash scripts/verify-release-validation.sh "$release_sha"'),
+      workflow.indexOf('- name: Preserve the validation used for packaging'),
+    )
+    assert.match(
+      evidence,
+      /if \[ "\$result" = 75 \]; then\n +echo "ci_pending=true" >> "\$GITHUB_OUTPUT"\n +exit 0\n +fi\n +exit "\$result"\n/,
+    )
+  })
+
+  it('stops a dispatch made before CI finished in the step release-dispatch recognises', () => {
+    // An early manual dispatch made no release decision. release-dispatch.mts
+    // finds this step by name in the run's jobs and does not count the run, so
+    // CI's completion still starts the build; the step name is the contract.
+    assert.equal(RELEASE_PREFLIGHT_JOB, 'preflight')
+    assert.match(workflow, /^ {2}preflight:\n/m)
+    const step = workflow.slice(
+      workflow.indexOf(`- name: '${CI_PENDING_STEP}'`),
+      workflow.indexOf('- name: Preserve the validation used for packaging'),
+    )
+    assert.ok(step.length > 0, 'the stop step must sit between the evidence read and the upload')
+    assert.match(step, /^ {8}if: steps\.release\.outputs\.ci_pending == 'true'$/m)
+    assert.match(step, /\n {10}exit 1\n/)
+    assert.doesNotMatch(step.slice(step.indexOf('run: |')), /\$\{\{/)
+    assert.match(workflow, /^ {6}ci_pending: \$\{\{ steps\.release\.outputs\.ci_pending \}\}$/m)
+  })
 
   it('requires the tagged commit to be reachable from release, not trunk', () => {
     // A promotion merge is a commit ON `release` and is not reachable from
@@ -1615,6 +1906,40 @@ describe('release-mac.yml workflow invariants', () => {
     assert.match(workflow, /if: github\.event\.repository\.private/)
   })
 
+  it('keeps the published artifacts for the retention the bump window check assumes', () => {
+    // release-publication-window.mts reads these artifacts by name, and dates
+    // an expired build from this retention once GitHub stops listing them.
+    const step = z.object({
+      uses: z.string().optional(),
+      with: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+    })
+    const { jobs } = z
+      .object({
+        jobs: z.object({
+          'build-test': z.object({
+            strategy: z.object({ matrix: z.object({ arch: z.array(z.string()) }) }),
+            steps: z.array(step),
+          }),
+          assemble: z.object({ steps: z.array(step) }),
+        }),
+      })
+      .parse(load(workflow))
+    const uploaded: string[] = []
+    for (const upload of [...jobs['build-test'].steps, ...jobs.assemble.steps]) {
+      const name = upload.with?.['name']
+      if (!upload.uses?.startsWith('actions/upload-artifact@')) continue
+      if (typeof name !== 'string' || !name.startsWith('copse-macos-')) continue
+      assert.equal(upload.with?.['retention-days'], RELEASE_ARTIFACT_RETENTION_DAYS, name)
+      for (const arch of jobs['build-test'].strategy.matrix.arch) {
+        uploaded.push(name.replace('${{ matrix.arch }}', arch))
+      }
+    }
+    assert.deepEqual(
+      [...new Set(uploaded)].sort(),
+      publishedArtifactNames('${{ needs.preflight.outputs.release_sha }}').sort(),
+    )
+  })
+
   it('packages on a runner that can run an LSMinimumSystemVersion 26.0 build', () => {
     assert.match(workflow, /^ {4}runs-on: macos-26$/m)
     assert.doesNotMatch(workflow, /runs-on: macos-14/)
@@ -1626,7 +1951,8 @@ describe('release-mac.yml workflow invariants', () => {
     const report = workflow.slice(workflow.indexOf('\n  report-failure:'))
     assert.match(
       report,
-      /needs: \[preflight, verify-clean-release-build, build-test, assemble\]\n {4}if: failure\(\)/,
+      /needs: \[preflight, verify-clean-release-build, build-test, assemble\]\n(?: {4}#.*\n)* {4}if: failure\(\) && needs\.preflight\.outputs\.ci_pending != 'true'\n/,
+      'a run stopped because CI had not finished is not a failed release',
     )
     assert.match(report, /^ {6}issues: write$/m)
     assert.doesNotMatch(report, /contents: write/)
@@ -2398,7 +2724,7 @@ describe('Copse Reviewer workflow invariants', () => {
     assert.match(modelBenchWorkflow, /REVIEW_PROVIDER=openrouter/)
     assert.match(
       modelBenchWorkflow,
-      /REVIEW_MODEL="openai\/gpt-6-\$\{REVIEW_PROFILE#openrouter-\}"/,
+      /if \[\[ "\$REVIEW_PROFILE" == openrouter-sol \]\]; then\s+REVIEW_MODEL=openai\/gpt-6\.2-sol\s+else\s+REVIEW_MODEL=openai\/gpt-6-luna\s+fi/,
     )
     assert.match(modelBenchWorkflow, /REVIEW_MAX_STEPS=12/)
     assert.match(modelBenchWorkflow, /REVIEW_MAX_VERIFY=3/)
@@ -2577,6 +2903,182 @@ describe('shared Monaco publishing invariants', () => {
       /base=\/\$\{?REPO|base=\/agent-pane\//,
       'copse.dev has no /agent-pane prefix; adding one makes every Monaco worker 404',
     )
+  })
+})
+
+describe('demo preview opt-in', () => {
+  const workflow = readFileSync(resolve('.github/workflows/demo-preview.yml'), 'utf8')
+  const triggers = workflow.slice(
+    workflow.indexOf('\non:'),
+    workflow.indexOf('# No pages/id-token'),
+  )
+  const parsed = z
+    .object({
+      jobs: z.object({
+        publish: z.object({
+          steps: z.array(
+            z.object({
+              id: z.string().optional(),
+              with: z.object({ script: z.string().optional() }).optional(),
+            }),
+          ),
+        }),
+      }),
+    })
+    .parse(load(workflow))
+  const branch = 'work/demo'
+  const sha = '0123456789abcdef0123456789abcdef01234567'
+  const owner = 'copse-dev'
+  const repo = 'agent-pane'
+  const label = 'demo-preview'
+  const requested = {
+    number: 42,
+    state: 'open',
+    head: { ref: branch, sha, repo: { full_name: `${owner}/${repo}` } },
+    labels: [{ name: label }],
+  }
+
+  async function runGate(
+    step: 'target' | 'confirm',
+    options: {
+      ref?: string
+      candidates?: Array<typeof requested>
+      current?: typeof requested
+      claim?: string
+    } = {},
+  ): Promise<Record<string, string>> {
+    const source = parsed.jobs.publish.steps.find(({ id }) => id === step)?.with?.script
+    assert.ok(source, `expected the actual workflow script for ${step}`)
+    const outputs: Record<string, string> = {}
+    await runInNewContext(
+      `(async () => {
+${source}
+})()`,
+      {
+        context: { ref: options.ref ?? `refs/heads/${branch}`, sha, repo: { owner, repo } },
+        core: {
+          setOutput: (key: string, value: string) => {
+            outputs[key] = value
+          },
+        },
+        github: {
+          paginate: (_method: unknown, query: unknown) => {
+            assert.equal(
+              JSON.stringify(query),
+              JSON.stringify({
+                owner,
+                repo,
+                head: `${owner}:${branch}`,
+                state: 'open',
+                per_page: 100,
+              }),
+            )
+            return options.candidates ?? []
+          },
+          rest: {
+            pulls: {
+              list: () => assert.fail('use pagination to find a unique request'),
+              get: (query: unknown) => {
+                assert.equal(
+                  JSON.stringify(query),
+                  JSON.stringify({ owner, repo, pull_number: 42 }),
+                )
+                return { data: options.current ?? requested }
+              },
+            },
+          },
+        },
+        process: {
+          env: { DEMO_PREVIEW_LABEL: label, PREVIEW_PR: options.claim ?? '42' },
+        },
+        console: { log: () => {} },
+      },
+    )
+    return outputs
+  }
+
+  it('uses existing trusted push and manual triggers without widening permissions', () => {
+    assert.match(triggers, /^ {2}push:/m)
+    assert.match(triggers, /^ {2}workflow_dispatch:/m)
+    assert.doesNotMatch(
+      triggers,
+      /^ {2}(?:pull_request(?:_target)?|workflow_run|repository_dispatch):/m,
+    )
+    assert.match(workflow, /^ {2}DEMO_PREVIEW_LABEL: demo-preview$/m)
+    assert.match(workflow, /if: github.repository == 'copse-dev\/agent-pane'/)
+    assert.match(workflow, /if: steps.target.outputs.found == 'true'\n {8}uses: actions\/checkout@/)
+    assert.match(workflow, /- id: confirm\n {8}if: steps.target.outputs.found == 'true'/)
+    assert.match(workflow, /- id: commit\n {8}if: steps.confirm.outputs.allowed == 'true'/)
+    assert.match(workflow, /^permissions:\n {2}contents: write\n {2}pull-requests: write$/m)
+    const cleanup = readFileSync(resolve('.github/workflows/demo-preview-cleanup.yml'), 'utf8')
+    assert.match(cleanup, /types: \[closed\]/)
+    assert.doesNotMatch(cleanup, /DEMO_PREVIEW_LABEL/)
+  })
+
+  it('keeps main and release automatic; skips tags and ignored branches', async () => {
+    for (const path of ['main', 'release']) {
+      assert.deepEqual(await runGate('target', { ref: `refs/heads/${path}` }), {
+        found: 'true',
+        path,
+        label: path,
+        pr: '',
+      })
+    }
+    assert.deepEqual(await runGate('confirm', { ref: 'refs/heads/main', claim: '' }), {
+      allowed: 'true',
+    })
+    assert.deepEqual(await runGate('confirm', { ref: 'refs/heads/release', claim: '' }), {
+      allowed: 'true',
+    })
+    for (const claim of ['', '0', 'not-a-number']) {
+      assert.deepEqual(await runGate('confirm', { claim }), { allowed: 'false' })
+    }
+    for (const ref of ['refs/tags/v1', 'refs/heads/demo-previews', 'refs/heads/promote/main']) {
+      assert.deepEqual(await runGate('target', { ref, candidates: [requested] }), {
+        found: 'false',
+      })
+    }
+  })
+
+  it('builds only one requested same-repo PR at the exact head', async () => {
+    const unlabeled = { ...requested, labels: [] }
+    const closed = { ...requested, state: 'closed' }
+    const fork = {
+      ...requested,
+      head: { ...requested.head, repo: { full_name: 'other/agent-pane' } },
+    }
+    const stale = { ...requested, head: { ...requested.head, sha: 'stale' } }
+    const wrong = { ...requested, head: { ...requested.head, ref: 'other' } }
+    for (const candidates of [
+      [],
+      [unlabeled],
+      [closed],
+      [fork],
+      [stale],
+      [wrong],
+      [requested, requested],
+    ]) {
+      assert.deepEqual(await runGate('target', { candidates }), { found: 'false' })
+    }
+    assert.deepEqual(await runGate('target', { candidates: [unlabeled, requested] }), {
+      found: 'true',
+      path: 'pr-42',
+      label: 'PR #42',
+      pr: '42',
+    })
+  })
+
+  it('stops a completed build from publishing after label removal, close, head or repo change', async () => {
+    assert.deepEqual(await runGate('confirm'), { allowed: 'true' })
+    for (const current of [
+      { ...requested, labels: [] },
+      { ...requested, state: 'closed' },
+      { ...requested, head: { ...requested.head, sha: 'different' } },
+      { ...requested, head: { ...requested.head, ref: 'other' } },
+      { ...requested, head: { ...requested.head, repo: { full_name: 'other/agent-pane' } } },
+    ]) {
+      assert.deepEqual(await runGate('confirm', { current }), { allowed: 'false' })
+    }
   })
 })
 

@@ -6,6 +6,10 @@
 const INTERNAL_GIT_COMMANDS = new Set([
   '--version',
   'add',
+  // Changes pane hunk staging. Only the shape `assertIndexApply` admits: the
+  // patch comes on stdin and is applied to the index alone (`--cached`), so no
+  // working-tree file is written and no smudge/clean filter or hook runs.
+  'apply',
   'branch',
   // Carry-in/carry-out and hosted transfer bundles; `assertBundle` admits
   // create, verify and list-heads. Packing and reading a bundle consult no
@@ -65,12 +69,15 @@ const INTERNAL_GIT_COMMANDS = new Set([
  * Do not replace them with a preflight scan: config can change after inspection.
  * In particular, hooksPath does NOT disable core.fsmonitor (GitSpawn).
  */
-const INTERNAL_GIT_CONFIG = [
+export const INTERNAL_GIT_CONFIG = [
   'core.fsmonitor=false',
   'core.hooksPath=/dev/null',
   // fetch and push run this program to list an alternate object store's refs
-  // when the checkout has `objects/info/alternates`. Empty means unset: Git
-  // lists those refs itself, which only feeds negotiation.
+  // when the checkout has `objects/info/alternates`. Empty does not restore
+  // Git's built-in listing: Git tries to run an empty command, fails, and
+  // offers none of the alternate's refs to the negotiation. A caller that
+  // borrows objects through alternates must seed its own refs (see
+  // default-branch-fetch.ts), or the fetch downloads the full history (#4407).
   'core.alternateRefsCommand=',
   'core.pager=cat',
   'color.ui=false',
@@ -86,6 +93,26 @@ const INTERNAL_GIT_CONFIG = [
 
 export type GitConfigPolicy = 'internal' | 'internal-network' | 'user-command'
 
+/** A filter driver name `filterOffArgs` can write as a `-c` override. */
+const FILTER_NAME = /^[^\s=]{1,200}$/
+const FILTER_OFF = /^filter\.[^\s=]{1,200}\.(?:(?:smudge|clean|process)=|required=false)$/
+
+/**
+ * `-c` overrides that turn off every named content filter for one internal
+ * command: no smudge, clean or process program runs, and a missing one is no
+ * error. Git LFS is a filter like any other. Throws for a name that cannot be
+ * written as an override, so a caller never runs with a filter left on.
+ */
+export function filterOffArgs(names: readonly string[]): string[] {
+  return names.flatMap((name) => {
+    if (!FILTER_NAME.test(name)) throw new Error('A content filter’s name cannot be turned off.')
+    return ['smudge=', 'clean=', 'process=', 'required=false'].flatMap((setting) => [
+      '-c',
+      `filter.${name}.${setting}`,
+    ])
+  })
+}
+
 /** Host-created signer bridge, never model-supplied configuration. */
 export interface GitSigningBridge {
   program: string
@@ -100,8 +127,13 @@ export function withGitInvocationArgs(
   const identity: string[] = []
   let remaining = args
   // The shared snapshot builder supplies identity with -c. These two data
-  // values cannot select an executable; no other global override is accepted.
-  while (remaining[0] === '-c' && /^user\.(name|email)=/.test(remaining[1] ?? '')) {
+  // values cannot select an executable. A content filter turned off for one
+  // command (`filterOffArgs`) is the only other override accepted: an empty
+  // program or `required=false` selects nothing to run.
+  while (
+    remaining[0] === '-c' &&
+    (/^user\.(name|email)=/.test(remaining[1] ?? '') || FILTER_OFF.test(remaining[1] ?? ''))
+  ) {
     identity.push(...remaining.slice(0, 2))
     remaining = remaining.slice(2)
   }
@@ -137,6 +169,7 @@ export function withGitInvocationArgs(
   if (command === 'clone') assertLocalSubmoduleClone(rest)
   if (command === 'check-attr') assertAttributeRead(rest)
   if (command === 'cherry-pick') assertCherryPick(rest)
+  if (command === 'apply') assertIndexApply(rest)
   if (command === 'bundle') assertBundle(rest)
   if (command === 'grep') assertGrep(rest)
   // A caller cannot prepend -c/--config-env to undo the policy. Diff flags go
@@ -256,6 +289,20 @@ function assertGrep(args: string[]): void {
     throw new Error('Unsupported internal Git grep')
 }
 
+/**
+ * Admit exactly `apply --cached --unidiff-zero --whitespace=nowarn [--reverse] -`.
+ * Every other option is refused rather than enumerated: none of these reads a
+ * patch from a path or writes outside the index.
+ */
+function assertIndexApply(args: string[]): void {
+  const expected = ['--cached', '--unidiff-zero', '--whitespace=nowarn']
+  const reverse = args[3] === '--reverse'
+  const tail = args.slice(reverse ? 4 : 3)
+  if (expected.some((flag, i) => args[i] !== flag) || tail.length !== 1 || tail[0] !== '-') {
+    throw new Error('Unsupported internal Git apply')
+  }
+}
+
 /** Admit `bundle create|verify|list-heads`; `unbundle` and future subcommands are refused. */
 function assertBundle(args: string[]): void {
   const [subcommand] = args
@@ -296,6 +343,9 @@ export function internalGitEnv(
         'GIT_DIR',
         'GIT_COMMON_DIR',
         'GIT_WORK_TREE',
+        'GIT_NAMESPACE',
+        'GIT_OBJECT_DIRECTORY',
+        'GIT_ALTERNATE_OBJECT_DIRECTORIES',
       ].includes(key)
     ) {
       // Spawn merges this overlay over its inherited base. An explicit unset

@@ -11,7 +11,7 @@ import {
   writeSeedConfig,
   writeSettings,
 } from './helpers/seed-config.ts'
-import { setComposerValue } from './helpers/composer.ts'
+import { setComposerValue, submitComposer } from './helpers/composer.ts'
 import { waitForAgentIdle, waitForPromptReady } from './helpers.ts'
 import { startConversationServer, type ConversationServer } from './helpers/conversation-server.ts'
 import {
@@ -19,6 +19,7 @@ import {
   saveAppScreenshot,
   saveElementScreenshot,
   savePreparedAppScreenshot,
+  withCaptureFrame,
 } from './helpers/screenshot.ts'
 import { removeE2eTree } from './helpers/remove-tree.ts'
 
@@ -39,7 +40,7 @@ function git(cwd: string, args: string[]): string {
  */
 async function sendAndAwaitReply(prompt: string, reply: string): Promise<void> {
   await setComposerValue(prompt)
-  await $('.submit-btn').click()
+  await submitComposer()
   await browser.waitUntil(
     async () =>
       (
@@ -130,6 +131,22 @@ describe('deferred thread worktree', () => {
   it('answers a question from the user checkout without creating a worktree', async function () {
     this.timeout(120_000)
     await waitForPromptReady()
+    const choice = $('.footer-checkout-btn')
+    await expect(choice).toHaveText('Worktree as needed', { wait: 15_000 })
+    const help = await choice.getAttribute('aria-description')
+    assert.ok(help && help.includes('reading your checkout'))
+    assert.ok(help.includes('base branch'))
+    await saveAppScreenshot('thread-deferred-worktree-preview.png')
+    await choice.moveTo()
+    await withCaptureFrame(async () => {
+      const tooltip = $('.app-tooltip')
+      await expect(tooltip).toBeDisplayed()
+      await expect(tooltip).toHaveText(help)
+      await savePreparedAppScreenshot('thread-deferred-worktree-preview-help.png')
+    })
+    await $('.prompt-input').moveTo()
+    await expect($('.app-tooltip')).not.toBeDisplayed()
+    assert.equal(existsSync(worktreeRoot), false, 'a preview must not allocate a worktree')
     const prompt = 'What does the README say?'
     const reply = 'The README introduces the deferred worktree fixture.'
     server.enqueue(

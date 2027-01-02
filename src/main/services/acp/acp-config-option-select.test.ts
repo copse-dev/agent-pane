@@ -2,6 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   agent,
+  methods,
   ndJsonStream,
   PROTOCOL_VERSION,
   type AgentApp,
@@ -11,10 +12,18 @@ import type { StreamChunk } from '@shared/types'
 import type { AcpClientHandlers, AcpTransportFactory } from './acp-client.ts'
 import {
   configOptionsFrom,
+  getAcpSessionModelCatalog,
   modelSelectorFrom,
   openAcpSession,
   runAcpSessionPrompt,
 } from './acp-client.ts'
+import {
+  hasAcpLiveCatalogModel,
+  recordAcpLiveCatalog,
+  rememberAcpCatalog,
+} from './acp-model-catalog.ts'
+import { listAcpAgents } from './acp-agent-registry.ts'
+import { setSetting } from '../storage/settings.ts'
 
 /**
  * ACP session **config options** beyond the model — reasoning level
@@ -140,7 +149,10 @@ interface SetConfigCall {
 function makeConfigAgent(opts: {
   configOptions: SessionConfigOption[]
   calls: SetConfigCall[]
-  prompts: number[]
+  promptModels: string[]
+  driftAfterFirstPrompt?: boolean
+  captureCatalogUpdate?: (send: () => Promise<void>) => void
+  switchResult?: 'reject' | 'ignore'
 }): AgentApp {
   let advertised = opts.configOptions
   return agent({ name: 'config-option-test-agent' })
@@ -155,6 +167,10 @@ function makeConfigAgent(opts: {
     .onRequest('session/set_config_option', (ctx) => {
       const { configId, value } = ctx.params
       opts.calls.push({ configId, value })
+      if (configId === 'model') {
+        if (opts.switchResult === 'reject') throw new Error('fixture switch rejected')
+        if (opts.switchResult === 'ignore') return { configOptions: advertised }
+      }
       // ACP has the agent echo the full, updated option set back.
       advertised = advertised.map((option) =>
         option.id === configId && option.type === 'select' && typeof value === 'string'
@@ -163,8 +179,30 @@ function makeConfigAgent(opts: {
       )
       return { configOptions: advertised }
     })
-    .onRequest('session/prompt', () => {
-      opts.prompts.push(1)
+    .onRequest('session/prompt', async (ctx) => {
+      opts.promptModels.push(modelSelectorFrom({ configOptions: advertised })?.currentValue ?? '')
+      const reportDrift = async (): Promise<void> => {
+        advertised = advertised.map((option) =>
+          option.id === 'model' && option.type === 'select'
+            ? {
+                ...option,
+                currentValue: 'sonnet',
+                options: [
+                  { value: 'sonnet', name: 'Sonnet' },
+                  { value: 'opus', name: 'Opus', description: 'Opus 9.1' },
+                ],
+              }
+            : option,
+        )
+        await ctx.client.notify(methods.client.session.update, {
+          sessionId: ctx.params.sessionId,
+          update: { sessionUpdate: 'config_option_update', configOptions: advertised },
+        })
+      }
+      if (opts.promptModels.length === 1) {
+        if (opts.driftAfterFirstPrompt) await reportDrift()
+        opts.captureCatalogUpdate?.(reportDrift)
+      }
       return { stopReason: 'end_turn' }
     })
 }
@@ -186,16 +224,24 @@ function transportFor(app: AgentApp): AcpTransportFactory {
 async function openWith(
   configOptions: Record<string, string> | undefined,
   advertised: SessionConfigOption[] = SESSION_CONFIG,
-): Promise<{ calls: SetConfigCall[]; open: Awaited<ReturnType<typeof openAcpSession>> }> {
+  options: Pick<
+    Parameters<typeof makeConfigAgent>[0],
+    'driftAfterFirstPrompt' | 'switchResult' | 'captureCatalogUpdate'
+  > = {},
+): Promise<{
+  calls: SetConfigCall[]
+  promptModels: string[]
+  open: Awaited<ReturnType<typeof openAcpSession>>
+}> {
   const calls: SetConfigCall[] = []
-  const prompts: number[] = []
-  const app = makeConfigAgent({ configOptions: advertised, calls, prompts })
+  const promptModels: string[] = []
+  const app = makeConfigAgent({ configOptions: advertised, calls, promptModels, ...options })
   const open = await openAcpSession(
     { command: 'x', cwd: '/tmp/config-option-test', ...(configOptions ? { configOptions } : {}) },
     { current: null },
     transportFor(app),
   )
-  return { calls, open }
+  return { calls, promptModels, open }
 }
 
 describe('openAcpSession applies stored config options', () => {
@@ -349,6 +395,201 @@ describe('runAcpSessionPrompt and a stale per-turn model pick', () => {
       assert.match(notices[0] ?? '', /continuing on \*\*Opus\*\*/)
     } finally {
       await open.dispose()
+    }
+  })
+})
+
+describe('explicit model on a pooled session', () => {
+  it('reasserts the selection after the adapter reports drift on the same session', async () => {
+    const { calls, open, promptModels } = await openWith(undefined, SESSION_CONFIG, {
+      driftAfterFirstPrompt: true,
+    })
+    try {
+      await runAcpSessionPrompt(open, 'first', 'opus')
+      const advertised = modelSelectorFrom(open.session.response)
+      assert.equal(advertised?.currentValue, 'sonnet')
+      // The agent can change the version label without changing the model ID.
+      assert.deepEqual(
+        advertised.choices.find((choice) => choice.value === 'opus'),
+        {
+          value: 'opus',
+          label: 'Opus',
+          description: 'Opus 9.1',
+        },
+      )
+      await runAcpSessionPrompt(open, 'second', 'opus')
+      await runAcpSessionPrompt(open, 'third', 'opus')
+      assert.deepEqual(promptModels, ['opus', 'opus', 'opus'])
+      assert.deepEqual(calls, [
+        { configId: 'model', value: 'opus' },
+        { configId: 'model', value: 'opus' },
+      ])
+    } finally {
+      await open.dispose()
+    }
+  })
+
+  for (const switchResult of ['reject', 'ignore'] as const) {
+    it(`stops before prompting when an advertised switch returns ${switchResult}`, async () => {
+      const { open, promptModels } = await openWith(undefined, SESSION_CONFIG, { switchResult })
+      try {
+        await assert.rejects(runAcpSessionPrompt(open, 'not sent', 'opus'), /No prompt was sent/)
+        assert.deepEqual(promptModels, [])
+      } finally {
+        await open.dispose()
+      }
+    })
+  }
+
+  it('does not let a saved generic model option override an explicit per-turn model', async () => {
+    const { calls, open, promptModels } = await openWith({ model: 'opus' })
+    try {
+      await runAcpSessionPrompt(open, 'first', 'sonnet')
+      open.desiredConfigOptions = { model: 'opus', thinking: 'low' }
+      await runAcpSessionPrompt(open, 'second', 'sonnet')
+      // When no per-turn model is supplied the saved generic option can take
+      // effect again, even if a previous app memo still says it was applied.
+      await runAcpSessionPrompt(open, 'saved model', undefined)
+      assert.deepEqual(promptModels, ['sonnet', 'sonnet', 'opus'])
+      assert.deepEqual(calls, [
+        { configId: 'model', value: 'opus' },
+        { configId: 'model', value: 'sonnet' },
+        { configId: 'thinking', value: 'low' },
+        { configId: 'model', value: 'opus' },
+      ])
+    } finally {
+      await open.dispose()
+    }
+  })
+})
+
+describe('live ACP model evidence', () => {
+  it('persists a revised catalogue on a pooled session, not unchanged or late observations', async (t) => {
+    let now = 1000
+    t.mock.method(Date, 'now', () => now)
+    const config = { id: 'claude-acp', title: 'Claude', command: 'claude-acp', enabled: true }
+    await setSetting('registeredAcpAgents', [config])
+    const update = Promise.withResolvers<() => Promise<void>>()
+    const { open } = await openWith(undefined, SESSION_CONFIG, {
+      captureCatalogUpdate: update.resolve,
+    })
+    try {
+      await runAcpSessionPrompt(open, 'first', 'opus')
+      const initial = getAcpSessionModelCatalog(open.session)
+      assert.ok(initial)
+      assert.equal(
+        await rememberAcpCatalog(
+          config,
+          { models: initial.models, modes: null },
+          initial.observedAt,
+        ),
+        true,
+      )
+      now += 1
+      await (
+        await update.promise
+      )()
+      await runAcpSessionPrompt(open, 'second', 'opus')
+      const revised = getAcpSessionModelCatalog(open.session)
+      assert.ok(revised)
+      assert.ok(revised.observedAt > initial.observedAt)
+      assert.equal(
+        await rememberAcpCatalog(
+          config,
+          { models: revised.models, modes: null },
+          revised.observedAt,
+        ),
+        true,
+      )
+      assert.equal(listAcpAgents()[0]?.availableModels?.[1]?.description, 'Opus 9.1')
+      now += 1
+      // Switching the effective choice echoes the same catalogue but isn't
+      // new catalogue evidence.
+      await runAcpSessionPrompt(open, 'third', 'sonnet')
+      assert.equal(getAcpSessionModelCatalog(open.session)?.observedAt, revised.observedAt)
+      assert.equal(
+        await rememberAcpCatalog(
+          config,
+          { models: initial.models, modes: null },
+          initial.observedAt,
+        ),
+        false,
+      )
+      assert.equal(listAcpAgents()[0]?.availableModels?.[1]?.description, 'Opus 9.1')
+    } finally {
+      await open.dispose()
+      await setSetting('registeredAcpAgents', [])
+    }
+  })
+
+  it('makes an explicit choice unconfirmed when the replacement session omits the selector', async () => {
+    const config = {
+      id: 'claude-acp',
+      title: 'Claude',
+      command: 'fixture-live-catalog',
+      enabled: true,
+    }
+    const earlier = await openWith(undefined)
+    try {
+      await runAcpSessionPrompt(earlier.open, 'verified', 'opus')
+      assert.deepEqual(earlier.promptModels, ['opus'])
+      const catalog = getAcpSessionModelCatalog(earlier.open.session)
+      assert.ok(catalog)
+      recordAcpLiveCatalog(
+        config,
+        catalog.models.choices.map(({ value }) => value),
+        catalog.observedAt,
+      )
+    } finally {
+      await earlier.open.dispose()
+    }
+
+    const later = await openWith(undefined, [])
+    const notices: string[] = []
+    const changed = {
+      ...config,
+      command: 'other-fixture',
+      availableModels: [{ value: 'opus', label: 'Opus' }],
+    }
+    assert.equal(hasAcpLiveCatalogModel(changed, 'opus'), false)
+    const options = {
+      onStaleModel: (notice: string): void => {
+        notices.push(notice)
+      },
+    }
+    try {
+      await runAcpSessionPrompt(later.open, 'never advertised', 'opus', undefined, undefined, {
+        ...options,
+        previouslyAdvertisedModel: hasAcpLiveCatalogModel(changed, 'opus'),
+      })
+      assert.equal(notices.length, 0)
+      const withEvidence = {
+        ...options,
+        previouslyAdvertisedModel: hasAcpLiveCatalogModel(config, 'opus'),
+      }
+      await runAcpSessionPrompt(
+        later.open,
+        'unverified',
+        'opus',
+        undefined,
+        undefined,
+        withEvidence,
+      )
+      await runAcpSessionPrompt(
+        later.open,
+        'still unverified',
+        'opus',
+        undefined,
+        undefined,
+        withEvidence,
+      )
+      assert.deepEqual(later.calls, [])
+      assert.deepEqual(later.promptModels, ['', '', ''])
+      assert.equal(notices.length, 1)
+      assert.match(notices[0] ?? '', /could not confirm \*\*opus\*\*/)
+      assert.doesNotMatch(notices[0] ?? '', /Sonnet|default model/i)
+    } finally {
+      await later.open.dispose()
     }
   })
 })

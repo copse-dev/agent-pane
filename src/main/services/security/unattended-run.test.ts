@@ -29,6 +29,7 @@ import {
   currentRunIsUnattendedContainer,
   disarmUnattendedRun,
   getUnattendedRunState,
+  setUnattendedRunAttended,
 } from './unattended-run.ts'
 
 const THREAD = 'unattended-run-test-thread'
@@ -180,6 +181,21 @@ describe('runtime containment declaration', () => {
 })
 
 describe('unattended-run ledger', () => {
+  it('attending moves only deferral, and only for an armed run', () => {
+    setUnattendedRunAttended(THREAD, true)
+    assert.equal(isDeferralModeActive(THREAD), false)
+    setUnattendedRunAttended(THREAD, false)
+    assert.equal(isDeferralModeActive(THREAD), false, 'no run, nothing to defer')
+    armUnattendedRun(THREAD, { runtimeId: 'rt', budgets: BUDGETS })
+    setUnattendedRunAttended(THREAD, true)
+    assert.equal(isDeferralModeActive(THREAD), false)
+    assert.equal(getUnattendedRunState(THREAD).phase, 'armed', 'the run stays armed')
+    setUnattendedRunAttended(THREAD, false)
+    assert.equal(isDeferralModeActive(THREAD), true)
+    disarmUnattendedRun(THREAD)
+    assert.equal(isDeferralModeActive(THREAD), false)
+  })
+
   it('arming switches the thread into deferral mode; disarming switches it back', () => {
     assert.equal(isDeferralModeActive(THREAD), false)
     armUnattendedRun(THREAD, { runtimeId: 'rt', budgets: BUDGETS })

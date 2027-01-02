@@ -30,6 +30,7 @@ import {
 import { syncConciseMessageClasses } from './concise-thread.ts'
 import { createDisclosureModel, type DisclosureModel } from './disclosure-model.ts'
 import { renderSignature } from './render-signature.ts'
+import { transcriptRowElement } from './transcript-row-element.ts'
 import { isThreadProposalCall, threadProposalCardSignature } from './thread-proposal-tool-card.ts'
 import { interruptionCause, type InterruptionCause } from './turn-interruption.ts'
 
@@ -436,6 +437,14 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
     }
   }
 
+  function isPolicyDenial(call: ToolCall): boolean {
+    if (call.status !== 'error' || !call.result) return false
+    return (
+      call.result.includes('This action was rejected due to unacceptable risk.') ||
+      call.result.includes('Status: Denied')
+    )
+  }
+
   function applyToolCardOpenState(
     card: HTMLDetailsElement,
     item: ToolCallDisplayItem,
@@ -447,8 +456,11 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
     if (card.classList.contains('thread-proposal')) return
     const key = `${threadId}:${messageId}:${toolCardKey(item)}`
     // Keep dataset.status aligned with the live tool status for styling.
-    const itemStatus =
-      item.type === 'individual' ? cardStatus([item.toolCall]) : cardStatus(item.toolCalls)
+    const calls = item.type === 'individual' ? [item.toolCall] : item.toolCalls
+    const itemStatus = cardStatus(calls)
+    const failures = calls.filter(
+      (call) => call.status === 'error' && userInterruption(call) === undefined,
+    )
     card.dataset['status'] = itemStatus
     bindDisclosure(card, threadId, key)
     const container = item.type === 'rollup' || item.type === 'step'
@@ -458,6 +470,7 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
       kind: container ? 'container' : 'tool',
       status: subagentRunning ? 'running' : itemStatus,
       autoRevealEligible,
+      compactError: failures.length > 0 && failures.every(isPolicyDenial),
     })
     if (card.open) ensureToolCardBodyRendered(card)
 
@@ -487,6 +500,7 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
             kind: 'entry',
             status: cardStatus([call]),
             autoRevealEligible: false,
+            compactError: isPolicyDenial(call),
           })
           if (entry.open) ensureToolCardBodyRendered(entry)
         })
@@ -516,8 +530,7 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
     // (see finalizeMessageEl), rather than hiding its tools in the meantime.
     const run =
       opts.run &&
-      (opts.run.anchorId === msgId ||
-        list.querySelector(`[data-message-id="${opts.run.anchorId}"]`) !== null)
+      (opts.run.anchorId === msgId || transcriptRowElement(list, opts.run.anchorId) !== null)
         ? opts.run
         : undefined
     const isRunMember = run !== undefined && run.anchorId !== msgId
@@ -669,7 +682,7 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
    */
   function renderRunAnchor(thread: Thread | undefined, run: ToolRun): void {
     const anchor = thread?.messages.find((m) => m.id === run.anchorId)
-    const anchorEl = list.querySelector<HTMLElement>(`[data-message-id="${run.anchorId}"]`)
+    const anchorEl = transcriptRowElement(list, run.anchorId)
     if (!anchor || !anchorEl) return
     renderToolCards(anchorEl, anchor.toolCalls, {
       ...messageToolCardOpts(anchor),
@@ -686,7 +699,7 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
   function releaseRunMembers(thread: Thread | undefined, run: ToolRun): void {
     for (const id of run.memberIds) {
       if (id === run.anchorId) continue
-      const memberEl = list.querySelector<HTMLElement>(`[data-message-id="${id}"]`)
+      const memberEl = transcriptRowElement(list, id)
       if (!memberEl?.querySelector(':scope > .tool-card-rollup')) continue
       const msg = thread?.messages.find((m) => m.id === id)
       if (!msg) continue
@@ -731,7 +744,7 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
     // above. Unless the message now anchors a run of its own (where the trail
     // lives on its step again), hand the trail back to its bubble.
     const msg = thread?.messages.find((m) => m.id === msgId)
-    const msgEl = list.querySelector<HTMLElement>(`[data-message-id="${msgId}"]`)
+    const msgEl = transcriptRowElement(list, msgId)
     if (!msg || !msgEl || multiStepRunFor(thread, msgId)) return
     syncReasoningEl(msgEl, msg, isReasoningDisclosureLive(thread, msg), acpWorkspaceRoot(store))
     // A fresh build registers the trail with the disclosure model, which keeps
@@ -764,7 +777,7 @@ export function createToolCardRefresher(host: ToolCardRefreshHost): ToolCardRefr
   function refreshToolCards(msgId: string): void {
     const thread = store.getState().threads.find((t) => t.messages.some((m) => m.id === msgId))
     const msg = thread?.messages.find((m) => m.id === msgId)
-    const msgEl = list.querySelector<HTMLElement>(`[data-message-id="${msgId}"]`)
+    const msgEl = transcriptRowElement(list, msgId)
     if (!msg || !msgEl) return
     host.keepReadingPosition(() => {
       const run = multiStepRunFor(thread, msgId)

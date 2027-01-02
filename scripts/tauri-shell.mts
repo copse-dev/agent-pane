@@ -34,26 +34,45 @@ import { expectRecord } from '../src/shared/unknown-value.mts'
  * src/sidecar/shell-link.ts, so a bump and a protocol change belong in the
  * same pull request.
  */
-export const SHELL_RELEASE = 'v0.1.3'
+export const SHELL_RELEASE = 'v0.2.0'
 const REPO = 'copse-dev/tauri-shell'
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const CHECKSUMS_PATH = join(SCRIPT_DIR, 'tauri-shell-checksums.json')
 
-/** Release asset names, keyed by `${process.platform}-${process.arch}`. */
-const ASSETS: Record<string, string> = {
-  'darwin-arm64': 'tauri-shell-macos-aarch64.tar.gz',
-  'linux-x64': 'tauri-shell-linux-x86_64.tar.gz',
+/**
+ * The shell's engine. `servo` is the app's shell. `system-webview` is the
+ * same shell on the OS's webview (WebKitGTK), which `tauri-driver` can drive:
+ * the windowed e2e suite runs that one (`wdio.shell.conf.ts`).
+ */
+export type ShellEngine = 'servo' | 'system-webview'
+
+/** Release asset names, by engine, keyed by `${process.platform}-${process.arch}`. */
+const ASSETS: Record<ShellEngine, Record<string, string>> = {
+  servo: {
+    'darwin-arm64': 'tauri-shell-macos-aarch64.tar.gz',
+    'linux-x64': 'tauri-shell-linux-x86_64.tar.gz',
+  },
+  'system-webview': {
+    'linux-x64': 'tauri-shell-webview-linux-x86_64.tar.gz',
+  },
 }
 
-function assetFor(platform = process.platform, arch = process.arch): string {
+/** The env var that points at a locally built shell of `engine`, instead of the release. */
+export const SHELL_BIN_OVERRIDE: Record<ShellEngine, string> = {
+  servo: 'COPSE_TAURI_SHELL_BIN',
+  'system-webview': 'COPSE_TAURI_SHELL_WEBVIEW_BIN',
+}
+
+function assetFor(engine: ShellEngine, platform = process.platform, arch = process.arch): string {
   const key = `${platform}-${arch}`
-  const asset = ASSETS[key]
+  const assets = ASSETS[engine]
+  const asset = assets[key]
   if (asset === undefined) {
     throw new Error(
-      `no tauri-shell release asset for ${key} — the shell is built for ${Object.keys(ASSETS).join(
-        ' and ',
-      )}. ` + `Add the target to .github/workflows/release.yml in ${REPO} first.`,
+      `no ${engine} tauri-shell release asset for ${key} — it is built for ${Object.keys(
+        assets,
+      ).join(' and ')}. ` + `Add the target to .github/workflows/release.yml in ${REPO} first.`,
     )
   }
   return asset
@@ -137,16 +156,24 @@ async function exists(path: string): Promise<boolean> {
 /**
  * Absolute path to the shell binary, downloading it on first use.
  *
- * `COPSE_TAURI_SHELL_BIN` overrides entirely, for running a locally built
+ * `COPSE_TAURI_SHELL_BIN` (`COPSE_TAURI_SHELL_WEBVIEW_BIN` for the
+ * system-webview engine) overrides entirely, for running a locally built
  * shell against this checkout — which is how you would develop the shell
  * itself.
  */
-export async function ensureTauriShell(): Promise<string> {
-  const override = process.env['COPSE_TAURI_SHELL_BIN']?.trim()
+export async function ensureTauriShell(engine: ShellEngine = 'servo'): Promise<string> {
+  const override = process.env[SHELL_BIN_OVERRIDE[engine]]?.trim()
   if (override !== undefined && override !== '') return resolve(override)
 
-  const asset = assetFor()
-  const cacheDir = join(homedir(), '.copse', 'cache', 'tauri-shell', SHELL_RELEASE)
+  const asset = assetFor(engine)
+  const cacheDir = join(
+    homedir(),
+    '.copse',
+    'cache',
+    'tauri-shell',
+    SHELL_RELEASE,
+    ...(engine === 'servo' ? [] : [engine]),
+  )
   const binary = join(cacheDir, 'tauri-shell')
   if (await exists(binary)) {
     return process.platform === 'darwin' ? await macAppBundle(binary, cacheDir) : binary

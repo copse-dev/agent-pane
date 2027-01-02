@@ -61,6 +61,8 @@ export interface AutomationSchedule {
   prompt: string
   model: string
   enabled: boolean
+  /** Conservative catalogue-priced model allowance for each new run, in USD. */
+  maxRunCostUsd?: number
   /** Maximum unresolved linked checkouts, or no retention cap. Defaults to 1. */
   maxLiveWorktrees?: AutomationLiveWorktreeLimit
   /** Exact tools/actions explicitly allowed to run unattended for this schedule. */
@@ -69,6 +71,10 @@ export interface AutomationSchedule {
   updatedAt: number
   lastRunAt?: number
   lastCreatedThreadId?: string
+  /** Main-owned digest of the exact prompt and model used to create the latest run. */
+  lastRunPromptDigest?: string
+  /** Main-owned one-time claim for that run's unattended permission scope. */
+  lastRunGrantClaimed?: boolean
   /** Most recent trigger skipped because retained worktrees filled the limit. */
   lastWorktreeLimitAt?: number
   /** The runs that held the worktree slots at that skip, so the user can act on them. */
@@ -113,6 +119,8 @@ export interface AutomationScheduleInput {
   prompt: string
   model: string
   enabled: boolean
+  /** null removes the limit for future runs; omission preserves an existing value. */
+  maxRunCostUsd?: number | null
   maxLiveWorktrees?: AutomationLiveWorktreeLimit
   permissions?: AutomationPermission[]
 }
@@ -140,8 +148,43 @@ export type EventAutomationTrigger =
       transition: PullRequestTransition
     }
   | { kind: 'github-issue-labeled'; repository: string; label: string }
+  | {
+      kind: 'github-pr-ci-failed'
+      repository: string
+      /** Open pull requests into this branch are watched; each PR's current head counts. */
+      baseBranch: string
+      /** Whose pull requests count. `mine`: only those `viewer` opened. */
+      authors: PullRequestAuthors
+      /** The GitHub account `gh` was signed in as when the trigger was saved. */
+      viewer: string
+      /** Workflow names that may trigger a run. Absent or empty means every workflow. */
+      checks?: string[] | undefined
+    }
+  | {
+      kind: 'github-pr-review-comment'
+      repository: string
+      baseBranch: string
+      authors: PullRequestAuthors
+      viewer: string
+      /** Whose comments count; see `ReviewCommenters`. */
+      commenters: ReviewCommenters
+    }
 
 export type PullRequestTransition = 'ready-for-review' | 'new-commits'
+export type PullRequestAuthors = 'mine' | 'anyone'
+/**
+ * Whose comments start a run. `collaborators` (default): GitHub's OWNER, MEMBER or COLLABORATOR
+ * association (MEMBER is any member of the owning organization), never bots and never `viewer`, so a stranger cannot start a run that acts as
+ * the user, and a run's own replies cannot restart it. `others`: any account but `viewer`,
+ * bots included. `anyone`: every comment, including `viewer`'s.
+ */
+export type ReviewCommenters = 'collaborators' | 'others' | 'anyone'
+
+/** Triggers that watch every open pull request into a base branch, so limits apply per pull request. */
+export const MULTI_PULL_REQUEST_TRIGGERS = [
+  'github-pr-ci-failed',
+  'github-pr-review-comment',
+] as const
 
 export type EventAutomationTriggerInput =
   | {
@@ -152,6 +195,18 @@ export type EventAutomationTriggerInput =
     }
   | { kind: 'github-pr-changed'; baseBranch: string; transition: PullRequestTransition }
   | { kind: 'github-issue-labeled'; label: string }
+  | {
+      kind: 'github-pr-ci-failed'
+      baseBranch: string
+      authors: PullRequestAuthors
+      checks?: string[] | undefined
+    }
+  | {
+      kind: 'github-pr-review-comment'
+      baseBranch: string
+      authors: PullRequestAuthors
+      commenters: ReviewCommenters
+    }
 
 /** Versioned event workflow. Existing cron schedules keep their stored shape until migrated. */
 export interface BranchCiAutomation {
@@ -171,6 +226,16 @@ export interface BranchCiAutomation {
   seenDeliveries: string[]
   /** Pull requests last observed as drafts, so a later non-draft observation is a transition. */
   draftPullRequests?: number[] | undefined
+  /**
+   * Newest comment id already accounted for, per GitHub comment family (ids are increasing
+   * within each). Review-comment triggers only; comments at or below it are history.
+   */
+  commentCursor?: { review: number; conversation: number } | undefined
+  /**
+   * When the trigger's source was baselined. CI triggers over every open pull request ignore
+   * runs that completed before it, so saving never replays failures that already existed.
+   */
+  watchingSince?: number | undefined
   lastRunAt?: number | undefined
   lastCreatedThreadId?: string | undefined
   /** Latest unresolved failure to start or poll, cleared by the next run that starts. */

@@ -102,7 +102,11 @@ describe('new-thread project selection', () => {
         expect(picker.transform).toBe(expectedTransform)
       }
     }
-    await saveAppScreenshot('new-thread-selected-project.png')
+    await saveAppScreenshot('new-thread-selected-project.png', undefined, async () => {
+      // Project selection re-arms the activity pane's safety pause. Capture
+      // the settled action rather than racing its 500 ms disabled state.
+      await expect($('.activity-approve')).toBeEnabled()
+    })
     await $('.projects-filter-btn').click()
     await choose('All projects')
     await expectProject('docs-site', 'demo-activity-other-docs')

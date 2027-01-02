@@ -12,12 +12,15 @@ import { buildMobileAssets } from './scripts/mobile-build.mts'
 import { MOBILE_CONTENT_SECURITY_POLICY } from './src/shared/mobile-content-security-policy.ts'
 import { mobileAssetRoutes } from './src/shared/mobile-asset-routes.ts'
 import { loadRemoteAssets } from './src/main/services/mobile/remote-assets.ts'
+import { CHATGPT_CALLBACK_PAGE } from './src/main/services/providers/chatgpt-plan-oauth.ts'
 import { createRemoteChatFixture } from './tests/demo/helpers/remote-chat-fixture.ts'
+import { installPageViewport } from './tests/demo/helpers/page-viewport.ts'
+import { DEMO_CHROME_PIN } from './scripts/lib/demo-chrome.mts'
+import { demoServerOrigin, listenDemoServer } from './scripts/lib/demo-server.mts'
 
 /** Cap how long afterTest may talk to a possibly-dead Chrome session. */
 const AFTER_TEST_SESSION_BUDGET_MS = 5_000
 
-const DEMO_PORT = 4173
 const DEMO_ROOT = resolve('dist/demo')
 const PROTOTYPE_ROOT = resolve('prototypes')
 const PROTOTYPE_MOUNT = '/prototypes'
@@ -32,6 +35,22 @@ const MARKETING_ROOT = resolve('site')
 const MARKETING_MOUNT = '/marketing'
 const MARKETING_DEMO_MOUNT = `${MARKETING_MOUNT}/demo/main`
 let server: Server | undefined
+
+/**
+ * The pinned Chrome for Testing build, its sha256 values and the bump steps
+ * live in `scripts/lib/demo-chrome.mts`: a bump changes the version and both
+ * hashes together. CI installs it with `scripts/install-demo-chrome.mts` and
+ * passes the verified binaries in through COPSE_DEMO_CHROME_BINARY /
+ * COPSE_DEMO_CHROMEDRIVER_BINARY, so WebdriverIO's own unverified download is
+ * never used there.
+ */
+const DEMO_CHROME_VERSION = DEMO_CHROME_PIN.version
+if (process.env['CI'] && !process.env['COPSE_DEMO_CHROME_BINARY']) {
+  throw new Error(
+    'CI must run the browser tier on the checksum-verified Chrome: run ' +
+      '`node scripts/install-demo-chrome.mts` before `test:demo`.',
+  )
+}
 
 const contentTypes: Readonly<Record<string, string>> = {
   '.css': 'text/css; charset=utf-8',
@@ -58,7 +77,7 @@ async function startDemoServer(): Promise<void> {
   const remoteAssets = await loadRemoteAssets(join(MOBILE_ROOT, 'remote'))
   const remoteFixture = createRemoteChatFixture()
   server = createServer((request, response) => {
-    const requestUrl = new URL(request.url ?? '/', `http://127.0.0.1:${String(DEMO_PORT)}`)
+    const requestUrl = new URL(request.url ?? '/', 'http://127.0.0.1')
     const pathname = decodeURIComponent(requestUrl.pathname)
     const remoteAsset = remoteAssets.get(pathname)
     if (remoteAsset) {
@@ -66,6 +85,15 @@ async function startDemoServer(): Promise<void> {
       return
     }
     if (remoteFixture(pathname, request, response)) return
+    if (pathname === '/fixtures/chatgpt-callback') {
+      // Render the shipped fallback over loopback. A top-level data URL can
+      // be blocked by the browser, and the real page tries to close its tab.
+      const page = CHATGPT_CALLBACK_PAGE.replace(/<script>[\s\S]*?<\/script>/, '')
+      response
+        .writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' })
+        .end(page)
+      return
+    }
     if (pathname === '/mobile-fixture/reset') {
       mobileStep = 0
       mobileText = ''
@@ -303,10 +331,7 @@ async function startDemoServer(): Promise<void> {
     })
     createReadStream(path).pipe(response)
   })
-  return new Promise((resolveStarted, reject) => {
-    server?.once('error', reject)
-    server?.listen(DEMO_PORT, '127.0.0.1', resolveStarted)
-  })
+  await listenDemoServer(server)
 }
 
 function normalizedPath(pathname: string): string {
@@ -353,10 +378,11 @@ export const config: WebdriverIO.Config = {
   waitforTimeout: 15_000,
   connectionRetryTimeout: 120_000,
   connectionRetryCount: 1,
-  baseUrl: `http://127.0.0.1:${String(DEMO_PORT)}`,
   capabilities: [
     {
       browserName: 'chrome',
+      // A local Chromium override brings its own version.
+      ...(process.env['COPSE_DEMO_CHROME_BINARY'] ? {} : { browserVersion: DEMO_CHROME_VERSION }),
       'wdio:enforceWebDriverClassic': true,
       'goog:chromeOptions': {
         args: [
@@ -388,12 +414,20 @@ export const config: WebdriverIO.Config = {
   // past 30s (develop tip 3f7a2961 / chat-layout-styling.demo.ts).
   mochaOpts: { ui: 'bdd', timeout: 90_000 },
   onPrepare: startDemoServer,
+  // Workers reload this file in separate processes. Forward the URL of this
+  // launcher's live server, never a fixed port that another build may own.
+  onWorkerStart(_cid, _caps, _specs, args) {
+    args.baseUrl = demoServerOrigin(server)
+  },
   onComplete: stopDemoServer,
-  before() {
+  async before() {
     // Demo Chrome can wedge on session DELETE the same way Electron e2e does
     // (#1134 tip b21d7f73 / markdown-list-indent.demo.ts). Cap + swallow so
     // teardown cannot flip a green demo suite red.
     installDeleteSessionSafety(browser)
+    // Chrome for Testing's headless window is taller than its page, so window
+    // sizes are page sizes in this tier, starting at 1280x800.
+    await installPageViewport(browser)
   },
   afterTest: async (_test, _context, result) => {
     if (!result.passed) {

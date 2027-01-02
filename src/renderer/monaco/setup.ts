@@ -1,3 +1,4 @@
+import { sharedDemoAssetUrl } from '../shared-demo-asset-url.js'
 import type * as Monaco from 'monaco-editor'
 import { createWorkerHandout } from './worker-handout.ts'
 import { installMonacoEditorTheme } from '../dom/editor-theme.ts'
@@ -135,7 +136,7 @@ let bundlePromise: Promise<typeof Monaco> | undefined
 // (it used to ride along in app.css). Pull it in alongside the script so the
 // editor isn't unstyled. Idempotent — only injected once.
 function ensureMonacoStylesheet(): void {
-  const href = new URL('./monaco-bundle.css', window.location.href).href
+  const href = sharedDemoAssetUrl('monaco', 'monaco-bundle.css')
   if (document.querySelector(`link[rel="stylesheet"][href="${href}"]`)) return
   const link = document.createElement('link')
   link.rel = 'stylesheet'
@@ -149,7 +150,7 @@ function loadMonacoBundle(): Promise<typeof Monaco> {
   ensureMonacoStylesheet()
   bundlePromise = new Promise((resolve, reject) => {
     const script = document.createElement('script')
-    script.src = new URL('./monaco-bundle.js', window.location.href).href
+    script.src = sharedDemoAssetUrl('monaco', 'monaco-bundle.js')
     script.onload = (): void => {
       const loaded = window.__copseMonaco
       if (loaded) resolve(loaded)

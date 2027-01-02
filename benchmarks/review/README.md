@@ -120,7 +120,8 @@ Its [coding-agent comparison](https://artificialanalysis.ai/articles/gpt-6-sol-a
 gives Sol 57 and Luna 41. This is a reason to test Luna's value, not evidence that it reviews better.
 
 OpenRouter lists [Luna](https://openrouter.ai/openai/gpt-6-luna) at $0.10/$0.50 and
-[Sol](https://openrouter.ai/openai/gpt-6-sol) at $2/$10 per million input/output tokens;
+[GPT-6.2 Sol](https://openrouter.ai/openai/gpt-6.2-sol) at $2/$10 per million input/output tokens
+(the same standard rates as GPT-6 Sol);
 [Scaleway Qwen](https://www.scaleway.com/en/generative-apis/) is EUR 0.60/3.30. Sol's token rates
 are higher; token use, caching and route determine actual cost per review. These rates exclude
 credit-purchase fees and taxes. AA's task costs use its own workload/provider pricing.
@@ -129,7 +130,7 @@ The existing OpenRouter provider can select either model:
 
 ```bash
 pnpm run bench:review --provider openrouter --model openai/gpt-6-luna --lenses correctness --max-steps 12 --max-verify 3 --out bench-results/review-luna
-pnpm run bench:review --provider openrouter --model openai/gpt-6-sol --lenses correctness --max-steps 12 --max-verify 3 --out bench-results/review-sol
+pnpm run bench:review --provider openrouter --model openai/gpt-6.2-sol --lenses correctness --max-steps 12 --max-verify 3 --out bench-results/review-sol
 pnpm run bench:review --compare bench-results/review-luna/summary.json bench-results/review-sol/summary.json
 ```
 
@@ -139,7 +140,8 @@ route; the benchmark CLI does not yet expose an effort override. No production m
 real-model quality claim is part of the corpus change.
 
 The manual **Copse Reviewer model benchmark** workflow accepts `profile: openrouter-luna` or
-`openrouter-sol`. OpenRouter profiles use the environment-only secret
+`openrouter-sol` (now pinned to GPT-6.2 Sol). Preserve the exact model ID when comparing historical runs.
+OpenRouter profiles use the environment-only secret
 `COPSE_REVIEW_OPENROUTER_API_KEY`, passed to the provider as `OPENROUTER_API_KEY`. They fail when
 that key is missing and never fall back to org-wide OpenRouter or Scaleway credentials.
 `configured` retains the repository's existing dogfood profile.

@@ -126,7 +126,13 @@ it('runs and reruns local verification in thread scratch through the real shell 
         cols: 120,
         rows: 24,
         cwd: root,
-        env: Object.fromEntries(tempKeys.map((key) => [key, humanTmp])),
+        requireSandbox: true,
+        shellArgs: ['--noprofile', '--norc', '-i'],
+        env: {
+          ...Object.fromEntries(tempKeys.map((key) => [key, humanTmp])),
+          COPSE_TEST_TOKEN: 'synthetic-test-value',
+          COPSE_TEST_MARKER: 'kept',
+        },
       })
       let ptyOutput = ''
       const lifecycle = { exited: false }
@@ -148,7 +154,11 @@ it('runs and reruns local verification in thread scratch through the real shell 
           const print = tempKeys
             .map((key) => `printf '__AGENT_${key}__:%s\\n' "\${${key}-unset}"`)
             .join('; ')
-          pty.write(`${print}; printf pty-evidence > "$TMPDIR/pty-evidence.txt"; exit\n`)
+          const verifyEnvironment =
+            'test -z "${COPSE_TEST_TOKEN+x}" && test "$COPSE_TEST_MARKER" = kept || exit 73'
+          pty.write(
+            `${verifyEnvironment}; ${print}; printf pty-evidence > "$TMPDIR/pty-evidence.txt"; exit\n`,
+          )
         })
         assert.equal(exitCode, 0, ptyOutput)
         for (const key of tempKeys) {

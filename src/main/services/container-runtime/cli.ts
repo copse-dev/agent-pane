@@ -41,6 +41,7 @@
  *   --list                  list containers this host started and exit
  *   --teardown <runtimeId>  remove a container by runtime id and exit
  *   --sweep                 remove every managed container and volume that is not running
+ *                           (a code-cell container once it is 10 minutes old)
  *   --forget-store          remove the shared pnpm store volume; the next install refills it
  */
 import { readFile, writeFile } from 'node:fs/promises'

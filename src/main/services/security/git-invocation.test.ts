@@ -5,7 +5,12 @@ import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { internalGitEnv, internalGitTransport, withGitInvocationArgs } from './git-invocation.ts'
+import {
+  filterOffArgs,
+  internalGitEnv,
+  internalGitTransport,
+  withGitInvocationArgs,
+} from './git-invocation.ts'
 import { internalGit } from './internal-git-exec.ts'
 import { runCommand } from '../exec/command-runner.ts'
 import {
@@ -75,6 +80,27 @@ describe('internal Git policy', () => {
     }
   })
 
+  it('admits a content filter turned off, and no filter program', () => {
+    const off = filterOffArgs(['lfs', 'a.b'])
+    assert.deepEqual(off.slice(0, 8), [
+      '-c',
+      'filter.lfs.smudge=',
+      '-c',
+      'filter.lfs.clean=',
+      '-c',
+      'filter.lfs.process=',
+      '-c',
+      'filter.lfs.required=false',
+    ])
+    assert.ok(withGitInvocationArgs([...off, 'read-tree', 'HEAD']).includes('filter.a.b.smudge='))
+    for (const setting of ['filter.x.smudge=touch /tmp/p', 'filter.x.required=true'])
+      assert.throws(
+        () => withGitInvocationArgs(['-c', setting, 'read-tree', 'HEAD']),
+        /Unsupported internal Git command/,
+      )
+    assert.throws(() => filterOffArgs(['x=y']), /cannot be turned off/)
+  })
+
   it('admits cherry-pick and bundle only in the shapes run adoption and transfer use', () => {
     const sha = 'a'.repeat(40)
     for (const args of [
@@ -101,6 +127,26 @@ describe('internal Git policy', () => {
     }
     for (const args of [['bundle'], ['bundle', 'unbundle', 'x.bundle']]) {
       assert.throws(() => withGitInvocationArgs(args), /Unsupported internal Git bundle/)
+    }
+  })
+
+  it('admits apply only to the index, with the patch on stdin', () => {
+    for (const args of [
+      ['apply', '--cached', '--unidiff-zero', '--whitespace=nowarn', '-'],
+      ['apply', '--cached', '--unidiff-zero', '--whitespace=nowarn', '--reverse', '-'],
+    ]) {
+      assert.deepEqual(withGitInvocationArgs(args).slice(-args.length), args)
+    }
+    for (const args of [
+      // Without --cached the patch would write working-tree files.
+      ['apply', '--unidiff-zero', '--whitespace=nowarn', '-'],
+      ['apply', '--index', '--unidiff-zero', '--whitespace=nowarn', '-'],
+      ['apply', '--cached', '--unidiff-zero', '--whitespace=nowarn', 'patch.diff'],
+      ['apply', '--cached', '--unidiff-zero', '--whitespace=nowarn', '-', 'extra.diff'],
+      ['apply', '--cached', '--unidiff-zero', '--whitespace=fix', '-'],
+      ['apply', '--cached', '--unidiff-zero', '--whitespace=nowarn', '--directory=x', '-'],
+    ]) {
+      assert.throws(() => withGitInvocationArgs(args), /Unsupported internal Git apply/)
     }
   })
 
@@ -263,6 +309,11 @@ describe('internal Git policy', () => {
       SSH_ASKPASS: '/payload/askpass',
       SSH_ASKPASS_REQUIRE: 'force',
       GIT_DIR: '/other-repo',
+      GIT_COMMON_DIR: '/other-common-dir',
+      GIT_WORK_TREE: '/other-work-tree',
+      GIT_NAMESPACE: 'other-namespace',
+      GIT_OBJECT_DIRECTORY: '/other-objects',
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: '/alternate-objects',
       GIT_INDEX_FILE: '/scratch/index',
       GIT_AUTHOR_NAME: 'Copse',
     })
@@ -278,6 +329,11 @@ describe('internal Git policy', () => {
     assert.equal(env['SSH_ASKPASS'], undefined)
     assert.equal(env['SSH_ASKPASS_REQUIRE'], undefined)
     assert.equal(env['GIT_DIR'], undefined)
+    assert.equal(env['GIT_COMMON_DIR'], undefined)
+    assert.equal(env['GIT_WORK_TREE'], undefined)
+    assert.equal(env['GIT_NAMESPACE'], undefined)
+    assert.equal(env['GIT_OBJECT_DIRECTORY'], undefined)
+    assert.equal(env['GIT_ALTERNATE_OBJECT_DIRECTORIES'], undefined)
     assert.equal(env['GIT_INDEX_FILE'], '/scratch/index')
     assert.equal(env['GIT_AUTHOR_NAME'], 'Copse')
     assert.equal(env['GIT_ALLOW_PROTOCOL'], '')

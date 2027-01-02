@@ -31,6 +31,11 @@ projects). The latency saving applies to every thread, because agents read befor
 
 ## Behaviour
 
+Before sending, the automatic checkout button says **Worktree as needed** when the
+project and model can start by reading the current checkout. Hover or focus the button
+for an explanation. The base branch can still require an immediate worktree at send
+time. Choosing **Isolated worktree** explicitly requests one up front.
+
 At the first message with the global setting enabled (or in an `on-write` project),
 with an automatic checkout choice and a native model, or an ACP agent that
 [can start read-only](#acp-agents):
@@ -182,6 +187,8 @@ bridged tools. That is the price of not guessing from the transcript whether it 
   allocation before its own code runs (and fails with it), while an inspection tool runs
   untouched.
 - `tests/e2e/thread-deferred-worktree.e2e.ts`: a real Electron turn against a fixture model.
+  - The blank composer shows the preview and explains it on hover. Neither creates a worktree.
+    See `thread-deferred-worktree-preview.png` and `thread-deferred-worktree-preview-help.png`.
   - A question turn reads the checkout, stays on `main`, and creates no worktree or branch.
   - The next turn calls `request_write_access` and `write_file`. The branch chip switches
     mid-turn to the agent-named `copse/readme-usage-abc123`. The model's tool result names its
@@ -199,10 +206,6 @@ bridged tools. That is the price of not guessing from the transcript whether it 
 
 ## Known gaps before this could become the default
 
-- **Pre-send preview.** Before the first message, the composer's checkout chip still previews
-  "Isolated worktree" (the eventual truth) rather than saying the worktree waits for the first
-  write. Once the thread starts, the footer says "Reading your checkout" (see
-  [Behaviour](#behaviour)).
 - **ACP deferral is unproven against real agents.** The pool, sandbox overlay, bridge and
   continuation are covered with fakes, and the continuity probe shows Claude Agent ACP and Codex
   ACP reattaching from another directory. No real-agent run has started read-only, asked for

@@ -251,6 +251,22 @@ export const SANDBOX_DENIAL_SIGNATURES: readonly SandboxDenialSignature[] = [
     }),
   },
   {
+    // With the experimental GitHub credential broker on, a contained `gh` reaches
+    // GitHub through a read-only grant (credential-broker/github-broker.ts). A
+    // write such as `gh pr create` connects to the grant's allowed socket, so the
+    // OS sandbox logs no violation; the broker answers 403 and gh prints
+    //   "gh: Copse credential broker: read-only grant: POST is not a read (HTTP 403)"
+    // A run outside the sandbox is not brokered; its gh uses the account's own login.
+    id: 'github-broker-read-only-grant',
+    pattern: /Copse credential broker: read-only grant: [A-Z]+ is not a read/,
+    classify: () => ({
+      operation: 'GitHub write through gh',
+      advice:
+        'gh inside the sandbox can only read from GitHub; this command writes, which needs a run ' +
+        'outside the sandbox.',
+    }),
+  },
+  {
     // The package firewall wraps every detected install. Inside the contained
     // sandbox it either cannot open its loopback proxy (macOS: it then runs the
     // command with registry downloads disabled, package-firewall/run.ts) or can
@@ -297,15 +313,32 @@ export function sandboxDenialRetryClassification(
   return classifySandboxDenial(output, command)
 }
 
-export type SandboxRetryEvidence = 'runner' | 'signature'
+/**
+ * Why a failed contained attempt is thought to have been blocked:
+ * - `runner`: the sandbox wrapper itself failed to start the command;
+ * - `violation`: the OS sandbox reported denying an operation the attempt made;
+ * - `signature`: only the command's own output looked like a denial.
+ */
+export type SandboxRetryEvidence = 'runner' | 'violation' | 'signature'
 export type SandboxForwardEscalationSource = 'model-hint' | 'denial-cache'
+
+/** Which {@link SandboxRetryEvidence} a failed attempt's runner-side detection gives. */
+export function sandboxRetryEvidence(runner: {
+  likely: boolean
+  spawnFailed: boolean
+}): SandboxRetryEvidence {
+  if (!runner.likely) return 'signature'
+  return runner.spawnFailed ? 'runner' : 'violation'
+}
 
 /**
  * Whether a retry may bypass its approval prompt in an explicitly unattended
- * mode. Guarded YOLO may trust the sandbox runner's own non-forgeable evidence,
- * but never a signature copied from command output: a sandboxed executable can
- * print that text itself and must not thereby earn an unsandboxed rerun. An
- * unattended container has no host sandbox to escape, so either evidence kind
+ * mode. Guarded YOLO may trust a wrapper that failed to start the command, but
+ * not a denial: a violation is non-forgeable evidence of an access the policy
+ * refused (a protected credential, say), so escaping it still asks, as a
+ * signature copied from command output does. A sandboxed executable can print
+ * that text itself and must not thereby earn an unsandboxed rerun. An
+ * unattended container has no host sandbox to escape, so any evidence kind
  * retries only inside the same disposable guest.
  */
 export function sandboxRetryMaySkipApproval(

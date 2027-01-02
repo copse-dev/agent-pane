@@ -15,6 +15,7 @@ import {
   paginateSidebarThreads,
   preloadSidebarThreads,
   refreshProjectThreadWorktrees,
+  reloadThreadFromDisk,
   dismissOrphanProject,
   listOrphanProjects,
   parseDismissedOrphanStores,
@@ -26,10 +27,17 @@ import {
   setThreadCacheForTest,
   SIDEBAR_THREADS_PAGE_SIZE,
   switchProject,
+  switchProjectAndWait,
   switchProjectThread,
 } from './projects.ts'
 import { prepareWorkspaceConnection } from '../../main/services/workspace-connection.ts'
 import { createWorkspaceNavigation } from '../../preload/workspace-navigation.ts'
+import { startAgentController } from './agent.ts'
+import {
+  recoverFailedTurn,
+  turnRecoveryForMessage,
+  INTERRUPTED_TURN_CONTINUATION,
+} from './turn-recovery.ts'
 import { createFakeApi } from '../fake-api.test-support.ts'
 import { collectActivityThreads } from './activity-model.ts'
 import { setThreadDraftPrompt } from '@shared/store/thread-helpers.ts'
@@ -38,6 +46,7 @@ import {
   __resetPersistenceForTest,
   invalidateProjectThreadLoads,
   markNavigationRestored,
+  projectThreadLoadRevision,
   saveNavigation,
 } from './persistence.ts'
 
@@ -150,6 +159,63 @@ async function waitUntil(fn: () => boolean, timeoutMs = 500): Promise<void> {
   }
 }
 
+for (const destination of ['b', 'a']) {
+  test(`an old restore reply cannot interrupt a live run after switching to ${destination === 'b' ? 'B' : 'B and back to A'}`, async () => {
+    resetProjectSwitchStateForTest()
+    const store = createStore({
+      projects: [
+        { id: 'a', path: '/a', name: 'A' },
+        { id: 'b', path: '/b', name: 'B' },
+      ],
+    })
+    const api = makeApi({
+      loadProjectThreads: async (id) => [{ ...thread(id + '-run'), status: 'running' }],
+    })
+    const replies: Array<(ids: string[]) => void> = []
+    api.agent.runningThreadIds = (): Promise<string[]> =>
+      new Promise((resolve) => replies.push(resolve))
+
+    await restoreProject(store, api, 'a')
+    const oldReply = replies.shift()
+    assert.ok(oldReply)
+    await switchProjectAndWait(store, api, 'b')
+    const bReply = replies.shift()
+    assert.ok(bReply)
+    bReply(['b-run'])
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    if (destination === 'a') {
+      await switchProjectAndWait(store, api, 'a')
+      const aReply = replies.shift()
+      assert.ok(aReply)
+      aReply(['a-run'])
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+    assert.equal(store.getState().activeProjectId, destination)
+    assert.equal(store.getState().threads[0]?.status, 'running')
+
+    oldReply([])
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const live = store.getState().threads[0]
+    assert.equal(live?.id, destination + '-run')
+    assert.equal(live.status, 'running')
+    assert.equal(live.interruptedTurnAt, undefined)
+  })
+}
+
+test('restoreProject marks a running thread interrupted on a current empty reply', async () => {
+  resetProjectSwitchStateForTest()
+  const store = createStore({ projects: [{ id: 'a', path: '/a', name: 'A' }] })
+  const api = makeApi({
+    loadProjectThreads: async () => [{ ...thread('orphan'), status: 'running' }],
+  })
+  api.agent.runningThreadIds = async (): Promise<string[]> => []
+  await restoreProject(store, api, 'a')
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  const orphan = store.getState().threads[0]
+  assert.equal(orphan?.status, 'idle')
+  assert.ok(orphan.interruptedTurnAt)
+})
+
 test('switchProject expands sidebar before workspace activation finishes', async () => {
   resetProjectSwitchStateForTest()
   const store = createStore({
@@ -229,6 +295,40 @@ test('switchProject uses cached threads in sidebar while activation is in flight
   releaseWorkspace()
   await new Promise((r) => setTimeout(r, 0))
   await new Promise((r) => setTimeout(r, 0))
+})
+
+test('a thread main rewrote on disk drops its transcript and reads it again, unless a turn streams into it', () => {
+  const read = thread('t-read')
+  read.messages = [{ id: 'old', role: 'assistant', content: 'old', toolCalls: [], createdAt: 1 }]
+  read.messagesLoaded = true
+  const running = { ...thread('t-run'), status: 'running' as const, messagesLoaded: true }
+  running.messages = read.messages
+  const store = createStore({
+    projects: [{ id: 'a', path: '/a', name: 'A' }],
+    activeProjectId: 'a',
+    activeThreadId: 't-read',
+    workspaceRoot: '/a',
+    threads: [read, running],
+  })
+  let changed = 0
+  store.on('threads_changed', () => {
+    changed += 1
+  })
+  const api = makeApi({})
+  const before = projectThreadLoadRevision(api, 'a')
+  reloadThreadFromDisk(store, api, 'a', 't-read')
+  reloadThreadFromDisk(store, api, 'a', 't-run')
+  const [again, stillRunning] = store.getState().threads
+  assert.ok(again && stillRunning)
+  assert.equal(again.messagesLoaded, false)
+  assert.deepEqual(again.messages, [])
+  assert.equal(stillRunning.messages.length, 1)
+  assert.equal(changed, 1)
+  assert.equal(projectThreadLoadRevision(api, 'a'), before + 2)
+  // Another project's thread only invalidates that project's resident copy.
+  reloadThreadFromDisk(store, api, 'b', 't-read')
+  assert.equal(store.getState().threads[0]?.messagesLoaded, false)
+  assert.equal(changed, 1)
 })
 
 test('switching away compacts the outgoing project, keeping its rows but not its transcripts', async () => {
@@ -1089,6 +1189,73 @@ test('restoreProject sends navigation before views hear the workspace', async ()
   await restoreProject(store, api, 'a')
 
   assert.deepEqual(sentBeforeSelection, ['a'])
+})
+
+test('restoreProject keeps a provider retry live when an older running-thread query returns', async () => {
+  resetProjectSwitchStateForTest()
+  const store = createStore({ projects: [{ id: 'a', path: '/a', name: 'A' }] })
+  const saved = thread('retry')
+  saved.messages.push({
+    id: 'partial',
+    role: 'assistant',
+    content: 'Saved progress',
+    toolCalls: [],
+    createdAt: 2,
+    turnOutcome: {
+      status: 'failed',
+      stopReason: 'error',
+      executor: 'local',
+      source: 'provider',
+      provider: 'test-provider',
+      model: 'test-model',
+      error: { message: 'disconnected' },
+      endedAt: 3,
+    },
+  })
+  const api = makeApi({ loadProjectThreads: async () => [saved] })
+  let answerQuery!: (ids: string[]) => void
+  api.agent.runningThreadIds = (): Promise<string[]> =>
+    new Promise((resolve) => {
+      answerQuery = resolve
+    })
+  const reply = api.agent.run
+  let finish!: () => void
+  let calls = 0
+  api.agent.run = async (...args): Promise<unknown> => {
+    calls++
+    await new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    return reply(...args)
+  }
+  const stop = startAgentController(store, api)
+  try {
+    await restoreProject(store, api, 'a', saved.id)
+    assert.equal(recoverFailedTurn(store, api, 'a', saved.id, 'partial', 'current-model'), true)
+    answerQuery([])
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const live = store.getState().threads[0]
+    assert.ok(live)
+    assert.equal(live.status, 'running')
+    assert.equal(live.interruptedTurnAt, undefined)
+    const retry = live.messages.at(-1)
+    assert.ok(retry)
+    assert.equal(turnRecoveryForMessage(live, retry.id), null)
+    finish()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const settled = store.getState().threads[0]
+    assert.ok(settled)
+    assert.equal(settled.status, 'idle')
+    assert.equal(calls, 1)
+    assert.deepEqual(
+      settled.messages.slice(0, 3).map((m) => m.content),
+      ['hello', 'Saved progress', INTERRUPTED_TURN_CONTINUATION],
+    )
+    assert.equal(settled.messages.length, 4)
+    assert.equal(settled.messages[3]?.role, 'assistant')
+  } finally {
+    stop()
+  }
 })
 
 test('restoreProject restores the window-preferred thread when it still exists', async () => {
@@ -2055,6 +2222,51 @@ test('preloaded project metadata can display a cold thread before workspace acti
   releaseWorkspace()
   await new Promise((resolve) => setTimeout(resolve, 5))
 })
+
+for (const live of [false, true]) {
+  test(`rollback after showing B rechecks A's ${live ? 'live' : 'orphaned'} run`, async () => {
+    resetProjectSwitchStateForTest()
+    __resetPersistenceForTest()
+    const store = createStore({
+      projects: [
+        { id: 'a', path: '/a', name: 'A' },
+        { id: 'b', path: '/b', name: 'B' },
+      ],
+    })
+    const folder = Promise.withResolvers<string>()
+    const original = Promise.withResolvers<string[]>()
+    const api = makeApi({
+      workspaceSet: async (path) => (path === '/b' ? folder.promise : path),
+      loadProjectThreads: async (id) =>
+        id === 'a' ? [{ ...thread('a-run'), status: 'running' }] : [thread('b-thread')],
+    })
+    const queries: Array<string | null> = []
+    api.agent.runningThreadIds = async (): Promise<string[]> => {
+      queries.push(store.getState().activeProjectId)
+      if (queries.length === 1) return original.promise
+      return live ? ['a-run'] : []
+    }
+    const run = mock.fn(async () => undefined)
+    api.agent.run = run
+
+    await restoreProject(store, api, 'a')
+    const switched = switchProjectAndWait(store, api, 'b')
+    await waitUntil(() => store.getState().activeThreadId === 'b-thread')
+    folder.reject(new Error('folder moved'))
+    await assert.rejects(switched, /folder/)
+    assert.equal(store.getState().activeThreadId, 'a-run')
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.deepEqual(queries, ['a', 'a'])
+    assert.equal(store.getState().threads[0]?.status, live ? 'running' : 'idle')
+
+    original.resolve([])
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const current = store.getState().threads[0]
+    assert.equal(current?.status, live ? 'running' : 'idle')
+    assert.equal(current.interruptedTurnAt !== undefined, !live)
+    assert.equal(run.mock.callCount(), 0)
+  })
+}
 
 test('a failed resident activation restores the previous selection and its transcript', async () => {
   resetProjectSwitchStateForTest()
